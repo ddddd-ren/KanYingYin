@@ -5,6 +5,7 @@ import 'package:kanyingyin/modules/local/local_file_item.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
+import 'package:kanyingyin/features/library/application/library_management.dart';
 import 'package:kanyingyin/features/library/application/media_category_runtime.dart';
 import 'package:kanyingyin/features/library/application/media_library_category.dart';
 import 'package:kanyingyin/features/library/presentation/library_toolbar.dart';
@@ -16,6 +17,7 @@ import 'package:kanyingyin/features/library/application/media_technical_badges.d
 import 'package:kanyingyin/features/library/presentation/immersive_media_card.dart';
 import 'package:kanyingyin/features/library/application/media_card_info.dart';
 import 'package:kanyingyin/features/library/presentation/library_media_grid.dart';
+import 'package:kanyingyin/features/library/presentation/library_management_panel.dart';
 import 'package:kanyingyin/features/library/presentation/media_library_details_dialog.dart';
 import 'package:kanyingyin/features/tv/presentation/tv_layout_policy.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
@@ -46,6 +48,7 @@ class MediaCategoryPage extends StatefulWidget {
     this.watchStatesProvider,
     this.onWatchedChanged,
     this.classificationModeProvider,
+    this.managementStore,
     this.onDispose,
   });
 
@@ -66,6 +69,7 @@ class MediaCategoryPage extends StatefulWidget {
   final Future<void> Function(List<MediaLibraryEpisode>, bool)?
       onWatchedChanged;
   final MediaClassificationMode Function()? classificationModeProvider;
+  final LibraryManagementStore? managementStore;
   final VoidCallback? onDispose;
 
   @override
@@ -90,13 +94,17 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
   bool _reconcilingStates = false;
   _MyLibraryTab _tab = _MyLibraryTab.favorite;
   String? _collection;
+  String? _smartCollectionId;
   LocalSortMode _sort = LocalSortMode.name;
   bool _ascending = true;
 
   bool get _myLibrary => widget.category == null;
   String get _title => widget.category?.label ?? '我的片库';
   bool get _showCollections =>
-      _myLibrary && _tab == _MyLibraryTab.collections && _collection == null;
+      _myLibrary &&
+      _tab == _MyLibraryTab.collections &&
+      _collection == null &&
+      _smartCollectionId == null;
 
   bool _matchesScope(MediaLibraryUserState state) =>
       !_myLibrary ||
@@ -186,6 +194,10 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
     final userStates = widget.userStatesProvider?.call() ??
         const <String, MediaLibraryUserState>{};
     final mode = _classificationMode;
+    final smartRules =
+        widget.managementStore?.rules ?? const <SmartCollection>[];
+    final watchStates =
+        widget.watchStatesProvider?.call() ?? const <String, MediaWatchState>{};
     final inputs = (
       library,
       sourceId,
@@ -193,7 +205,10 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
       widget.category,
       _tab,
       _collection,
+      _smartCollectionId,
       userStates,
+      watchStates,
+      smartRules,
       mode,
       _sort,
       _ascending
@@ -215,19 +230,37 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
       );
       if (_myLibrary) _queryResult.sort(_compareSeries);
     }
-    final series = _queryResult;
+    final activeSmartRule =
+        smartRules.where((rule) => rule.id == _smartCollectionId).firstOrNull;
+    final series = activeSmartRule == null
+        ? _queryResult
+        : _queryResult
+            .where((item) => activeSmartRule.matches(
+                  item,
+                  userState: userStates[item.key],
+                  watchStates: watchStates,
+                  mode: mode,
+                ))
+            .toList(growable: false);
     return Column(
       children: [
         _header(context, library, series.length, sourceId),
         if (_myLibrary) _tabs(),
-        if (_collection != null)
+        if (_collection != null || activeSmartRule != null)
           Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
-                onPressed: () => setState(() => _collection = null),
+                onPressed: () => setState(() {
+                  _collection = null;
+                  _smartCollectionId = null;
+                }),
                 icon: const Icon(Icons.arrow_back),
-                label: Text('合集 · $_collection',
-                    maxLines: 1, overflow: TextOverflow.ellipsis),
+                label: Text(
+                    activeSmartRule == null
+                        ? '合集 · $_collection'
+                        : '智能合集 · ${activeSmartRule.name}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis),
               )),
         if (_myLibrary &&
             !_showCollections &&
@@ -259,10 +292,18 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
                             setState(() {
                               _tab = tab;
                               _collection = null;
+                              _smartCollectionId = null;
                               _keyword = '';
                               _searchController.clear();
                             });
                           }),
+              if (_tab == _MyLibraryTab.collections &&
+                  widget.managementStore != null)
+                TextButton.icon(
+                  onPressed: _loading ? null : () => _editSmartCollection(),
+                  icon: const Icon(Icons.add),
+                  label: const Text('新建智能合集'),
+                ),
             ])),
       );
 
@@ -301,31 +342,119 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
     }
     final collections = counts.values.toList()
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    if (collections.isEmpty) {
+    final smartRules =
+        widget.managementStore?.rules ?? const <SmartCollection>[];
+    final watchStates =
+        widget.watchStatesProvider?.call() ?? const <String, MediaWatchState>{};
+    final matchingRules = smartRules.where((rule) =>
+        _keyword.isEmpty ||
+        rule.name.toLowerCase().contains(_keyword.toLowerCase()) ||
+        rule.description.toLowerCase().contains(_keyword.toLowerCase()));
+    if (collections.isEmpty && matchingRules.isEmpty) {
       if (_loading || _errorMessage != null) return _content(context, const []);
-      return Center(child: Text(_keyword.isEmpty ? '还没有合集' : '没有匹配的合集或作品'));
+      return Center(
+        child: Text(_keyword.isNotEmpty
+            ? '没有匹配的合集或作品'
+            : smartRules.isEmpty
+                ? '还没有合集'
+                : '还没有手动合集'),
+      );
     }
     return Column(children: [
       if (_errorMessage != null) _loadError(),
       Expanded(
-          child: ListView.builder(
-        itemCount: collections.length,
-        itemBuilder: (context, index) {
-          final item = collections[index];
-          return ListTile(
+          child: ListView(children: [
+        if (matchingRules.isNotEmpty)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 14, 16, 4),
+            child: Text('智能合集'),
+          ),
+        for (final rule in matchingRules)
+          SmartCollectionTile(
+            collection: rule,
+            count: library.series.where((item) {
+              if (sourceId != 'all' && item.sourceId != sourceId) return false;
+              if (_keyword.isNotEmpty &&
+                  !_queryService.matchesSeries(item, _keyword)) {
+                return false;
+              }
+              return rule.matches(
+                item,
+                userState: states[item.key],
+                watchStates: watchStates,
+                mode: _classificationMode,
+              );
+            }).length,
+            onOpen: () => setState(() {
+              _smartCollectionId = rule.id;
+              _collection = null;
+              _keyword = '';
+              _searchController.clear();
+            }),
+            onEdit: () => _editSmartCollection(rule),
+            onDelete: () => _deleteSmartCollection(rule),
+          ),
+        if (collections.isNotEmpty)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 14, 16, 4),
+            child: Text('手动合集'),
+          ),
+        for (final item in collections)
+          ListTile(
             leading: const Icon(Icons.video_library_outlined),
             title: Text(item.name),
             subtitle: Text('${item.count} 部作品'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => setState(() {
               _collection = item.name;
+              _smartCollectionId = null;
               _keyword = '';
               _searchController.clear();
             }),
-          );
-        },
-      )),
+          ),
+      ])),
     ]);
+  }
+
+  Future<void> _editSmartCollection([SmartCollection? initial]) async {
+    final store = widget.managementStore;
+    if (store == null) return;
+    final result = await showSmartCollectionEditor(
+      context: context,
+      series: _library().series,
+      initial: initial,
+      userStates: widget.userStatesProvider?.call() ?? const {},
+      mode: _classificationMode,
+    );
+    if (result == null || !mounted) return;
+    try {
+      await store.save(result);
+      if (mounted) setState(() {});
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content:
+              Text(error is FormatException ? error.message : '智能合集保存失败，请重试'),
+        ));
+      }
+    }
+  }
+
+  Future<void> _deleteSmartCollection(SmartCollection rule) async {
+    final store = widget.managementStore;
+    if (store == null) return;
+    try {
+      await store.remove(rule.id);
+      if (!mounted) return;
+      setState(() {
+        if (_smartCollectionId == rule.id) _smartCollectionId = null;
+      });
+    } on Object {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('智能合集删除失败，请重试')));
+      }
+    }
   }
 
   int _compareSeries(MediaLibrarySeries a, MediaLibrarySeries b) {

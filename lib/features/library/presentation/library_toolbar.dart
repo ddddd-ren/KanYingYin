@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:kanyingyin/features/library_tasks/library_tasks_page.dart';
 
 /// 媒体库页面共用的标题、搜索和操作排列。
 /// 页面仍负责提供筛选、排序、刷新等具体动作，工具栏只处理布局。
@@ -117,6 +118,17 @@ class LibraryToolbar extends StatelessWidget {
       if (sort != null) sort!,
       if (refresh != null) refresh!,
       ...this.actions,
+      IconButton(
+        tooltip: '识别任务与变动记录',
+        icon: const Icon(Icons.assignment_outlined),
+        onPressed: () {
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => const LibraryTasksPage(),
+            ),
+          );
+        },
+      ),
     ];
 
     return Padding(

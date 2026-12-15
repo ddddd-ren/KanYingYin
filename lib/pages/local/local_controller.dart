@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show mapEquals, setEquals;
 
 import 'package:kanyingyin/features/library/application/local_library_metadata_coordinator.dart';
+import 'package:kanyingyin/features/library_tasks/library_task_center.dart';
 import 'package:kanyingyin/features/library/application/local_library_preferences.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state_repository.dart';
 import 'package:kanyingyin/features/library/application/local_library_source_coordinator.dart';

@@ -25,8 +25,39 @@ import 'package:path/path.dart' as p;
 
 class CloudScanCancellationToken {
   bool _cancelled = false;
+  Completer<void>? _resumeSignal;
+  bool _paused = false;
   bool get isCancelled => _cancelled;
-  void cancel() => _cancelled = true;
+
+  void cancel() {
+    _cancelled = true;
+    _signalResume();
+  }
+
+  void pause() {
+    if (_cancelled) return;
+    _paused = true;
+    _resumeSignal ??= Completer<void>();
+  }
+
+  void resume() {
+    _paused = false;
+    _signalResume();
+  }
+
+  Future<bool> checkpoint() async {
+    while (_paused && !_cancelled) {
+      final signal = _resumeSignal ??= Completer<void>();
+      await signal.future;
+    }
+    return !_cancelled;
+  }
+
+  void _signalResume() {
+    final signal = _resumeSignal;
+    _resumeSignal = null;
+    if (signal != null && !signal.isCompleted) signal.complete();
+  }
 }
 
 class CloudScanInProgressException implements Exception {
@@ -54,6 +85,7 @@ class CloudMediaScanResult {
     this.failureTypes = const {},
     this.minSizeBytes = 1024 * 1024,
     this.matchedSubtitleCount = 0,
+    this.changes = const <CloudMediaIndexChange>[],
   });
   final int scanned;
   final int skipped;
@@ -66,6 +98,25 @@ class CloudMediaScanResult {
   final Set<CloudDriveErrorType> failureTypes;
   final int minSizeBytes;
   final int matchedSubtitleCount;
+  final List<CloudMediaIndexChange> changes;
+}
+
+enum CloudMediaIndexChangeKind { added, removed, updated, rematched, failed }
+
+class CloudMediaIndexChange {
+  const CloudMediaIndexChange({
+    required this.kind,
+    required this.path,
+    this.before,
+    this.after,
+    this.message,
+  });
+
+  final CloudMediaIndexChangeKind kind;
+  final String path;
+  final CloudMediaIndexItem? before;
+  final CloudMediaIndexItem? after;
+  final String? message;
 }
 
 class CloudMediaIndexer {
@@ -165,7 +216,7 @@ class CloudMediaIndexer {
         !_sameStringSet(previous.indexedRoots, roots) ||
         hasCachedPathsOutsideRoots;
 
-    while (queue.isNotEmpty && !token.isCancelled) {
+    while (queue.isNotEmpty && await token.checkpoint()) {
       final batch = <CloudRemoteRef>[];
       while (
           queue.isNotEmpty && batch.length < maxConcurrentDirectoryRequests) {
@@ -183,7 +234,7 @@ class CloudMediaIndexer {
           return _DirectoryResult(reference, null);
         }
       }));
-      if (token.isCancelled) break;
+      if (!await token.checkpoint()) break;
       for (final result in results) {
         onProgress?.call(CloudMediaScanProgress(
           scanned: scanned,
@@ -246,7 +297,7 @@ class CloudMediaIndexer {
       }
     }
 
-    if (token.isCancelled) {
+    if (!await token.checkpoint()) {
       return CloudMediaScanResult(
         scanned: scanned,
         filteredBySizeCount: filteredPaths.length,
@@ -516,6 +567,23 @@ class CloudMediaIndexer {
             old.copyWith(size: current.size, modifiedAt: current.modifiedAt);
       }
     }
+    if (!await token.checkpoint()) {
+      return CloudMediaScanResult(
+        scanned: scanned,
+        skipped: skipped,
+        failures: failedPaths.length,
+        failedPaths: failedPaths,
+        cancelled: true,
+        videoCount: previous.items.length,
+        matchedSubtitleCount: previous.items.fold<int>(
+          0,
+          (total, item) => total + item.subtitlePaths.length,
+        ),
+        filteredBySizeCount: filteredPaths.length,
+        failureTypes: Set.unmodifiable(failureTypes),
+        minSizeBytes: minSizeBytes,
+      );
+    }
     if (changed || failedPaths.isNotEmpty || episodeRulesApplied) {
       await _repository.replaceSource(
         source.id,
@@ -525,6 +593,7 @@ class CloudMediaIndexer {
         roots,
       );
     }
+    final changes = _buildChanges(previous.items, items.values, failedPaths);
     return CloudMediaScanResult(
       scanned: scanned,
       filteredBySizeCount: filteredPaths.length,
@@ -537,7 +606,74 @@ class CloudMediaIndexer {
       videoCount: visibleCount,
       indexChanged: changed || episodeRulesApplied,
       matchedSubtitleCount: matchedSubtitleCount,
+      changes: List<CloudMediaIndexChange>.unmodifiable(changes),
     );
+  }
+
+  List<CloudMediaIndexChange> _buildChanges(
+    Iterable<CloudMediaIndexItem> previous,
+    Iterable<CloudMediaIndexItem> current,
+    Iterable<String> failedPaths,
+  ) {
+    final oldByPath = <String, CloudMediaIndexItem>{
+      for (final item in previous) _normalizePath(item.remotePath): item,
+    };
+    final currentByPath = <String, CloudMediaIndexItem>{
+      for (final item in current) _normalizePath(item.remotePath): item,
+    };
+    final changes = <CloudMediaIndexChange>[];
+    for (final entry in currentByPath.entries) {
+      final old = oldByPath[entry.key];
+      final item = entry.value;
+      if (old == null) {
+        changes.add(CloudMediaIndexChange(
+          kind: CloudMediaIndexChangeKind.added,
+          path: item.remotePath,
+          after: item,
+        ));
+      } else if (old.remoteId != item.remoteId ||
+          old.tmdbId != item.tmdbId ||
+          old.tmdbTitle != item.tmdbTitle ||
+          old.tmdbOverview != item.tmdbOverview ||
+          old.mediaType != item.mediaType ||
+          old.seriesName != item.seriesName ||
+          old.seasonNumber != item.seasonNumber ||
+          old.episodeNumber != item.episodeNumber) {
+        changes.add(CloudMediaIndexChange(
+          kind: old.tmdbId != item.tmdbId && old.tmdbId != null
+              ? CloudMediaIndexChangeKind.rematched
+              : CloudMediaIndexChangeKind.updated,
+          path: item.remotePath,
+          before: old,
+          after: item,
+        ));
+      } else if (old.size != item.size ||
+          old.modifiedAt != item.modifiedAt ||
+          old.subtitlePaths.join('|') != item.subtitlePaths.join('|')) {
+        changes.add(CloudMediaIndexChange(
+          kind: CloudMediaIndexChangeKind.updated,
+          path: item.remotePath,
+          before: old,
+          after: item,
+        ));
+      }
+    }
+    for (final entry in oldByPath.entries) {
+      if (currentByPath.containsKey(entry.key)) continue;
+      changes.add(CloudMediaIndexChange(
+        kind: CloudMediaIndexChangeKind.removed,
+        path: entry.value.remotePath,
+        before: entry.value,
+      ));
+    }
+    for (final path in failedPaths) {
+      changes.add(CloudMediaIndexChange(
+        kind: CloudMediaIndexChangeKind.failed,
+        path: path,
+        message: '目录读取失败，已保留原有索引',
+      ));
+    }
+    return changes;
   }
 
   static bool _isSpecial(String path) => RegExp(

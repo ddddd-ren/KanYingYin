@@ -25,12 +25,14 @@ typedef LocalMediaIndexProgressCallback = void Function(
 );
 
 typedef LocalMediaIndexCancelChecker = bool Function();
+typedef LocalMediaIndexCheckpoint = Future<bool> Function();
 
 abstract class ILocalMediaIndexer {
   Future<LocalMediaIndexResult> indexSource(
     String sourcePath, {
     LocalMediaIndexProgressCallback? onProgress,
     LocalMediaIndexCancelChecker? isCancelled,
+    LocalMediaIndexCheckpoint? checkpoint,
     bool enrichMediaInfo,
     bool generateThumbnails,
   });
@@ -41,6 +43,7 @@ abstract interface class ILocalMediaLocationIndexer {
     MediaLocation sourceLocation, {
     LocalMediaIndexProgressCallback? onProgress,
     LocalMediaIndexCancelChecker? isCancelled,
+    LocalMediaIndexCheckpoint? checkpoint,
     bool enrichMediaInfo = false,
     bool generateThumbnails = false,
   });
@@ -64,11 +67,15 @@ class LocalMediaIndexChange {
   final LocalMediaIndexChangeKind kind;
   final String path;
   final String? message;
+  final LocalMediaIndexItem? before;
+  final LocalMediaIndexItem? after;
 
   const LocalMediaIndexChange({
     required this.kind,
     required this.path,
     this.message,
+    this.before,
+    this.after,
   });
 }
 
@@ -88,6 +95,7 @@ List<LocalMediaIndexChange> buildLocalMediaIndexChanges({
       changes.add(LocalMediaIndexChange(
         kind: LocalMediaIndexChangeKind.added,
         path: item.path,
+        after: item,
       ));
       continue;
     }
@@ -96,6 +104,8 @@ List<LocalMediaIndexChange> buildLocalMediaIndexChanges({
       changes.add(LocalMediaIndexChange(
         kind: LocalMediaIndexChangeKind.updated,
         path: item.path,
+        before: old,
+        after: item,
       ));
     }
   }
@@ -107,6 +117,7 @@ List<LocalMediaIndexChange> buildLocalMediaIndexChanges({
     changes.add(LocalMediaIndexChange(
       kind: LocalMediaIndexChangeKind.removed,
       path: item.path,
+      before: item,
     ));
   }
   for (final failure in failures) {
@@ -267,6 +278,7 @@ class LocalMediaIndexer
     String sourcePath, {
     LocalMediaIndexProgressCallback? onProgress,
     LocalMediaIndexCancelChecker? isCancelled,
+    LocalMediaIndexCheckpoint? checkpoint,
     bool enrichMediaInfo = false,
     bool generateThumbnails = false,
   }) async {
@@ -274,6 +286,7 @@ class LocalMediaIndexer
       MediaLocation.file(sourcePath),
       onProgress: onProgress,
       isCancelled: isCancelled,
+      checkpoint: checkpoint,
       enrichMediaInfo: enrichMediaInfo,
       generateThumbnails: generateThumbnails,
     );
@@ -284,6 +297,7 @@ class LocalMediaIndexer
     MediaLocation sourceLocation, {
     LocalMediaIndexProgressCallback? onProgress,
     LocalMediaIndexCancelChecker? isCancelled,
+    LocalMediaIndexCheckpoint? checkpoint,
     bool enrichMediaInfo = false,
     bool generateThumbnails = false,
   }) async {
@@ -293,6 +307,11 @@ class LocalMediaIndexer
     final provider = _providerFor(sourceLocation);
     final sourceSnapshot = _repository.captureSource(sourceLocation);
     final previousSourceItems = sourceSnapshot.items;
+    Future<bool> shouldStop() async {
+      if (isCancelled?.call() == true) return true;
+      return checkpoint != null && !await checkpoint();
+    }
+
     try {
       if (!await provider.canAccess(sourceLocation)) {
         if (sourceLocation.isDocument) {
@@ -358,7 +377,7 @@ class LocalMediaIndexer
       MediaLocation directory,
       String logicalDirectory,
     ) async {
-      if (isCancelled?.call() == true) return;
+      if (await shouldStop()) return;
       final dirId = _directoryId(directory);
       List<LocalMediaEntry> entries;
       try {
@@ -402,7 +421,7 @@ class LocalMediaIndexer
       }
 
       for (final entry in entries) {
-        if (isCancelled?.call() == true) return;
+        if (await shouldStop()) return;
         try {
           final name = entry.name;
           if (name.startsWith('.')) {
@@ -500,7 +519,7 @@ class LocalMediaIndexer
     }
 
     await collectDirectory(sourceLocation, '');
-    if (isCancelled?.call() == true) {
+    if (await shouldStop()) {
       return LocalMediaIndexResult(
         sourcePath: sourcePath,
         items: previousSourceItems,
@@ -574,7 +593,7 @@ class LocalMediaIndexer
     }
 
     for (var i = 0; i < files.length; i++) {
-      if (isCancelled?.call() == true) {
+      if (await shouldStop()) {
         return LocalMediaIndexResult(
           sourcePath: sourcePath,
           items: _repository.getBySourceLocation(sourceLocation),
@@ -777,7 +796,7 @@ class LocalMediaIndexer
       total: files.length,
       phase: LocalMediaIndexPhase.saving,
     ));
-    if (isCancelled?.call() == true) {
+    if (await shouldStop()) {
       return LocalMediaIndexResult(
         sourcePath: sourcePath,
         items: _repository.getBySourceLocation(sourceLocation),

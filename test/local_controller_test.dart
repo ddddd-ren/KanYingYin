@@ -2131,6 +2131,7 @@ class _FakeMediaIndexer implements ILocalMediaIndexer {
     bool enrichMediaInfo = false,
     bool generateThumbnails = false,
     LocalMediaIndexCancelChecker? isCancelled,
+    LocalMediaIndexCheckpoint? checkpoint,
   }) async {
     final file = Directory(sourcePath)
         .listSync()
@@ -2177,6 +2178,7 @@ class _RecordingLocationMediaIndexer
     bool enrichMediaInfo = false,
     bool generateThumbnails = false,
     LocalMediaIndexCancelChecker? isCancelled,
+    LocalMediaIndexCheckpoint? checkpoint,
   }) {
     throw StateError('Android 文档来源不应降级为文件路径');
   }
@@ -2188,6 +2190,7 @@ class _RecordingLocationMediaIndexer
     bool enrichMediaInfo = false,
     bool generateThumbnails = false,
     LocalMediaIndexCancelChecker? isCancelled,
+    LocalMediaIndexCheckpoint? checkpoint,
   }) async {
     locations.add(sourceLocation);
     return LocalMediaIndexResult(
@@ -2219,6 +2222,7 @@ class _DelayedMediaIndexer implements ILocalMediaIndexer {
     bool enrichMediaInfo = false,
     bool generateThumbnails = false,
     LocalMediaIndexCancelChecker? isCancelled,
+    LocalMediaIndexCheckpoint? checkpoint,
   }) async {
     started.complete();
     await _completion.future;
@@ -2242,6 +2246,7 @@ class _ThrowingMediaIndexer implements ILocalMediaIndexer {
     bool enrichMediaInfo = false,
     bool generateThumbnails = false,
     LocalMediaIndexCancelChecker? isCancelled,
+    LocalMediaIndexCheckpoint? checkpoint,
   }) async {
     throw StateError('模拟索引失败');
   }
@@ -2255,6 +2260,7 @@ class _CancelledMediaIndexer implements ILocalMediaIndexer {
     bool enrichMediaInfo = false,
     bool generateThumbnails = false,
     LocalMediaIndexCancelChecker? isCancelled,
+    LocalMediaIndexCheckpoint? checkpoint,
   }) async {
     return LocalMediaIndexResult(
       sourcePath: sourcePath,

@@ -917,6 +917,12 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
   @action
   Future<Map<String, int>> refreshLocalLibraryIndex({
     bool throwOnFailure = false,
+  }) =>
+      _refreshLocalLibraryIndex(throwOnFailure: throwOnFailure);
+
+  Future<Map<String, int>> _refreshLocalLibraryIndex({
+    bool throwOnFailure = false,
+    Set<String>? onlySourceIds,
   }) async {
     if (isIndexingLibrary) {
       if (throwOnFailure) {
@@ -925,7 +931,11 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       return const <String, int>{};
     }
 
-    final availableSources = mediaSources.toList(growable: false);
+    final availableSources = mediaSources
+        .where((source) =>
+            source.enabled &&
+            (onlySourceIds == null || onlySourceIds.contains(source.id)))
+        .toList(growable: false);
     if (availableSources.isEmpty) {
       libraryIndexSummary = '没有可扫描的媒体源';
       return const <String, int>{
@@ -950,6 +960,24 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     libraryIndexCurrentFile = '';
     libraryIndexProgress = '正在准备媒体库索引';
     libraryIndexSummary = '';
+    final task = LibraryTaskCenter.instance.start(
+      LibraryTaskKind.localScan,
+      '本地媒体库扫描',
+      scope: availableSources.length == 1
+          ? availableSources.single.name
+          : '${availableSources.length} 个本地来源',
+      retry: (keys) async {
+        final retryIds = keys.isEmpty
+            ? availableSources.map((source) => source.id).toSet()
+            : keys.intersection(availableSources.map((s) => s.id).toSet());
+        await _refreshLocalLibraryIndex(
+          throwOnFailure: true,
+          onlySourceIds: retryIds,
+        );
+      },
+      onCancel: () => cancelLibraryIndexRequested = true,
+    );
+    task.updateProgress(total: availableSources.length, completed: 0);
 
     var totalCount = 0;
     var addedCount = 0;
@@ -971,6 +999,14 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
             sourceIndex: sourceIndex,
             sourceCount: availableSources.length,
           );
+          task.updateProgress(
+            value: ((sourceIndex + progress.progress) / availableSources.length)
+                .clamp(0, 1)
+                .toDouble(),
+            completed: sourceIndex,
+            total: availableSources.length,
+            current: progress.currentPath,
+          );
         }
 
         final typedIndexer = _mediaIndexer is ILocalMediaLocationIndexer
@@ -983,6 +1019,7 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
             enrichMediaInfo: true,
             generateThumbnails: true,
             isCancelled: () => cancelLibraryIndexRequested,
+            checkpoint: task.checkpoint,
             onProgress: onProgress,
           );
         } else if (source.location.isFile) {
@@ -991,6 +1028,7 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
             enrichMediaInfo: true,
             generateThumbnails: true,
             isCancelled: () => cancelLibraryIndexRequested,
+            checkpoint: task.checkpoint,
             onProgress: onProgress,
           );
         } else {
@@ -1018,6 +1056,28 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
         filteredBySizeCount += result.filteredBySizeCount;
         libraryIndexFailures.addAll(result.failures);
         libraryIndexChanges.addAll(result.changes);
+        for (final failure in result.failures) {
+          task.failure(
+            p.basename(failure.path.replaceAll('\\', '/')),
+            failure.message,
+            key: source.id,
+          );
+        }
+        for (final change in result.changes) {
+          final label = _taskChangeLabel(change.after ?? change.before);
+          task.change(
+            switch (change.kind) {
+              LocalMediaIndexChangeKind.added => LibraryChangeKind.added,
+              LocalMediaIndexChangeKind.removed => LibraryChangeKind.removed,
+              LocalMediaIndexChangeKind.updated => LibraryChangeKind.updated,
+              LocalMediaIndexChangeKind.failed => LibraryChangeKind.failed,
+            },
+            label,
+            before:
+                change.before == null ? null : _taskChangeLabel(change.before),
+            after: change.after == null ? null : _taskChangeLabel(change.after),
+          );
+        }
         if (result.cancelled || cancelLibraryIndexRequested) {
           scanCancelled = true;
           libraryIndexSummary = '媒体库扫描已取消，已保留 $localLibraryVideoCount 个已索引视频';
@@ -1060,7 +1120,20 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
             '媒体库已更新：$totalCount 个视频，$filteredBySizeCount 个因大小过滤，$localLibrarySeriesCount 个系列$failureText${totalCount == 0 && filteredBySizeCount == 0 && libraryIndexFailures.isEmpty ? '，未发现视频文件' : ''}';
         _autoScrapeTmdbAfterScan();
       }
+      task.updateProgress(
+        value: scanCancelled ? task.progress : 1,
+        completed: availableSources.length,
+        total: availableSources.length,
+        current: scanCancelled ? '扫描已取消' : '本地媒体库扫描完成',
+      );
+      if (scanCancelled) {
+        task.cancel();
+      } else {
+        task.finish();
+      }
     } catch (e, stackTrace) {
+      task.failure('本地媒体库扫描', '索引读取或保存失败', key: 'local-scan');
+      task.fail('索引读取或保存失败');
       libraryIndexSummary = '媒体库索引失败，已保留原有资料，请重试';
       libraryIndexFailures.add(LocalMediaIndexFailure(
           path: currentPath, message: '索引读取或保存失败，请检查目录和磁盘后重试'));
@@ -1077,6 +1150,10 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       libraryIndexTotal = 0;
       libraryIndexProgressValue = 0;
       libraryIndexProgress = '';
+      if (task.status == LibraryTaskStatus.running ||
+          task.status == LibraryTaskStatus.paused) {
+        task.finish();
+      }
     }
 
     if (throwOnFailure && scanCancelled) {
@@ -1098,6 +1175,14 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     };
   }
 
+  String _taskChangeLabel(LocalMediaIndexItem? item) {
+    if (item == null) return '媒体条目';
+    final title = item.seriesName.trim();
+    if (title.isNotEmpty) return title;
+    final name = p.basename(item.path.replaceAll('\\', '/')).trim();
+    return name.isEmpty ? '媒体条目' : name;
+  }
+
   @override
   @action
   void cancelLocalLibraryIndex() {
@@ -1112,7 +1197,16 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     if (libraryIndexFailures.isEmpty) {
       return const <String, int>{};
     }
-    return refreshLocalLibraryIndex();
+    final failedSourceIds = <String>{};
+    for (final failure in libraryIndexFailures) {
+      final source = mediaSources.where((item) =>
+          failure.path == item.path ||
+          failure.path.startsWith('${item.path}${Platform.pathSeparator}'));
+      if (source.isNotEmpty) failedSourceIds.add(source.first.id);
+    }
+    return _refreshLocalLibraryIndex(
+      onlySourceIds: failedSourceIds.isEmpty ? null : failedSourceIds,
+    );
   }
 
   @override

@@ -6,6 +6,7 @@ import 'package:kanyingyin/features/library/application/media_watch_state.dart';
 import 'package:kanyingyin/features/player/application/player_bookmark.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state_repository.dart';
+import 'package:kanyingyin/features/library/application/library_management.dart';
 import 'package:kanyingyin/features/library/application/library_ports.dart';
 import 'package:kanyingyin/modules/cloud/cloud_hidden_video.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
@@ -98,6 +99,8 @@ class MediaCategoryRuntime extends ChangeNotifier {
       MediaWatchStateRepository(TypedSettingsPlayerBookmarkStorage(_settings,
           storageKey: SettingBoxKey.mediaWatchStates));
   Map<String, MediaWatchState> get watchStates => _watchRepository.loadAll();
+  late final LibraryManagementStore libraryManagement =
+      LibraryManagementStore(_settings);
   Future<void> setWatched(List<MediaLibraryEpisode> episodes, bool watched) =>
       _watchRepository.setWatched(
           episodes.map(mediaWatchKeyForEpisode), watched);

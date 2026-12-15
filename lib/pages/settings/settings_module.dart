@@ -31,6 +31,7 @@ import 'package:kanyingyin/pages/settings/tmdb_settings.dart';
 import 'package:kanyingyin/pages/settings/cloud_sources_settings.dart';
 import 'package:kanyingyin/pages/settings/media_recognition_settings.dart';
 import 'package:kanyingyin/pages/settings/storage_settings_page.dart';
+import 'package:kanyingyin/pages/settings/device_sync_settings_page.dart';
 import 'package:kanyingyin/services/storage/storage_path_resolver.dart';
 import 'package:kanyingyin/pages/cloud/openlist_source_editor.dart';
 import 'package:kanyingyin/pages/cloud/quark/quark_source_editor.dart';
@@ -132,6 +133,11 @@ class SettingsModule extends Module {
     );
     _child(r, "/interface", child: (_) => const InterfaceSettingsPage());
     _child(r, "/history", child: (_) => const HistoryPage());
+    _child(
+      r,
+      "/device-sync",
+      child: (_) => const DeviceSyncSettingsPage(),
+    );
     _child(
       r,
       "/player/super",

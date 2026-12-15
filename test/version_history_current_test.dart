@@ -34,16 +34,30 @@ Future<void> _openVersionChangelogDialog(WidgetTester tester) async {
 }
 
 void main() {
+  test('当前版本按平台展示，未知版本保留原版本号', () {
+    expect(
+        displayVersionForPlatform(AppVersion.current, AppPlatformKind.windows),
+        '1.0.19');
+    expect(
+        displayVersionForPlatform(AppVersion.current, AppPlatformKind.android),
+        '1.0.15');
+    expect(
+        displayVersionForPlatform('9.8.7', AppPlatformKind.android), '9.8.7');
+  });
+
   testWidgets('当前正式版展示本轮 Windows 更新', (tester) async {
-    expect(AppVersion.current, '1.0.18');
+    expect(AppVersion.current, '1.0.19');
     final entries = versionHistoryForCurrent(AppVersion.current);
+    expect(entries, hasLength(1));
+    expect(entries.single.isPrerelease, isFalse);
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(body: VersionChangelogContent(versions: entries)),
     ));
-    expect(find.text('v1.0.18  正式版  2026-11-20'), findsOneWidget);
-    for (final text in ['我的片库', '分类', '首页']) {
+    expect(find.text('v1.0.19  正式版  2026-12-15'), findsOneWidget);
+    for (final text in ['智能合集', '待关联记录', '优先播放', '识别任务', '设备同步']) {
       expect(find.textContaining(text), findsWidgets);
     }
+    expect(tester.takeException(), isNull);
   });
 
   test('当前 Android 正式版只展示手机版更新', () {
@@ -52,12 +66,13 @@ void main() {
       platform: AppPlatformKind.android,
     );
     expect(entries, hasLength(1));
-    expect(entries.single.version, '1.0.14');
+    expect(entries.single.version, '1.0.15');
     expect(entries.single.isPrerelease, isFalse);
     final changes = entries.single.changes.join('\n');
-    for (final text in ['我的片库', '本地媒体库', '个人网盘', 'MediaCodec']) {
+    for (final text in ['智能合集', '待关联记录', '优先播放', '识别任务', '设备同步', '重新配对']) {
       expect(changes, contains(text));
     }
+    expect(changes, isNot(contains('测试版')));
     expect(changes, isNot(contains('Windows')));
     expect(changes, isNot(contains('Android TV')));
     expect(changes, isNot(contains('首次正式发布')));

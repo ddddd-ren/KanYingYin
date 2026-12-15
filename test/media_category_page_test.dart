@@ -327,22 +327,39 @@ void main() {
     expect(find.byType(ImmersiveMediaCard), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
-  testWidgets('待关联记录使用完整媒体库候选而非当前分类', (tester) async {
-    final target = _series(
-        key: 'local|tv',
+  testWidgets('分类页只显示类型匹配的待关联项并显示作品名', (tester) async {
+    const oldTvKey = 'quark-old|tmdb|tv|300668';
+    const oldMovieKey = 'drive-old|tmdb|movie|701';
+    const unknownKey = 'legacy-record-without-type';
+    final targetTv = _series(
+        key: 'current-quark|tmdb|tv|300668|season:0',
         title: '目标电视剧',
-        sourceKind: MediaSourceKind.local,
-        sourceId: 'local',
-        sourceName: '本地',
-        mediaType: TmdbMediaType.tv);
-    final states = {'local|旧电影': const MediaLibraryUserState(favorite: true)};
+        sourceKind: MediaSourceKind.cloud,
+        sourceId: 'current-quark',
+        sourceName: '夸克网盘',
+        mediaType: TmdbMediaType.tv,
+        tmdbId: 300668);
+    final targetMovie = _series(
+      key: 'current-drive|tmdb|movie|701',
+      title: '目标电影',
+      sourceKind: MediaSourceKind.cloud,
+      sourceId: 'current-drive',
+      sourceName: '本地网盘',
+      mediaType: TmdbMediaType.movie,
+      tmdbId: 701,
+    );
+    final states = {
+      oldTvKey: const MediaLibraryUserState(favorite: true),
+      oldMovieKey: const MediaLibraryUserState(watchLater: true),
+      unknownKey: const MediaLibraryUserState(favorite: true),
+    };
     final linked = <String>[];
     await tester.pumpWidget(MaterialApp(
         home: MediaCategoryPage(
-      category: MediaLibraryCategory.movie,
+      category: MediaLibraryCategory.tvSeries,
       initialize: () async {},
       libraryProvider: () => CloudMediaLibrary(
-          series: [target],
+          series: [targetTv, targetMovie],
           filters: const [MediaLibrarySourceFilter('all', '全部', null)]),
       onPlayEpisode: (_, __) async {},
       observeLibrary: false,
@@ -352,15 +369,247 @@ void main() {
       },
     )));
     await tester.pumpAndSettle();
+    expect(find.text('1 项收藏/待看记录待关联'), findsOneWidget);
     await tester.tap(find.text('1 项收藏/待看记录待关联'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('local|旧电影'));
+    final pendingDialog = find.byType(SimpleDialog);
+    expect(
+      find.descendant(of: pendingDialog, matching: find.text('目标电视剧')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: pendingDialog, matching: find.text(oldTvKey)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: pendingDialog, matching: find.textContaining('收藏')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: pendingDialog,
+        matching: find.textContaining('历史来源未知'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: pendingDialog,
+        matching: find.textContaining('保存时间未知'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.descendant(
+      of: pendingDialog,
+      matching: find.text('目标电视剧'),
+    ));
     await tester.pumpAndSettle();
-    await tester.tap(find.textContaining('目标电视剧 · 本地'));
+    final targetDialog = find.byType(SimpleDialog);
+    expect(
+      find.descendant(of: targetDialog, matching: find.text('目标电影')),
+      findsNothing,
+    );
+    await tester.tap(find.descendant(
+      of: targetDialog,
+      matching: find.textContaining('目标电视剧 · 夸克网盘'),
+    ));
     await tester.pumpAndSettle();
-    expect(linked, ['local|旧电影', 'local|tv']);
+    expect(linked, [oldTvKey, targetTv.key]);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('明确标记为电影的旧记录不被媒体ID关联误判为电视剧', (tester) async {
+    const oldMovieKey = 'quark-1784431606717013|tmdb|movie|300668';
+    final targetTv = _series(
+      key: 'current-quark|tmdb|tv|300668|season:0',
+      title: '不应显示的电视剧名',
+      sourceKind: MediaSourceKind.cloud,
+      sourceId: 'current-quark',
+      sourceName: '夸克网盘',
+      mediaType: TmdbMediaType.tv,
+      tmdbId: 300668,
+    );
+    final states = {
+      oldMovieKey: MediaLibraryUserState(
+        favorite: true,
+        mediaIds: [targetTv.episodes.single.stableId],
+      ),
+    };
+    final library = CloudMediaLibrary(
+      series: [targetTv],
+      filters: const [MediaLibrarySourceFilter('all', '全部', null)],
+    );
+
+    Widget page(MediaLibraryCategory category) => MaterialApp(
+          home: MediaCategoryPage(
+            category: category,
+            initialize: () async {},
+            libraryProvider: () => library,
+            onPlayEpisode: (_, __) async {},
+            observeLibrary: false,
+            userStatesProvider: () => states,
+            onRelinkUserState: (_, __) async {},
+          ),
+        );
+
+    await tester.pumpWidget(page(MediaLibraryCategory.tvSeries));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('待关联'), findsNothing);
+
+    await tester.pumpWidget(page(MediaLibraryCategory.movie));
+    await tester.pumpAndSettle();
+    expect(find.text('1 项收藏/待看记录待关联'), findsOneWidget);
+    await tester.tap(find.text('1 项收藏/待看记录待关联'));
+    await tester.pumpAndSettle();
+
+    final pendingDialog = find.byType(SimpleDialog);
+    expect(
+      find.descendant(
+        of: pendingDialog,
+        matching: find.text('不应显示的电视剧名'),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: pendingDialog,
+        matching: find.text('片名暂不可用'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: pendingDialog, matching: find.text(oldMovieKey)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: pendingDialog,
+        matching: find.textContaining('电影'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.descendant(
+      of: pendingDialog,
+      matching: find.text('片名暂不可用'),
+    ));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('没有符合此类型的作品，请到“我的片库”选择目标'),
+      findsOneWidget,
+    );
+    expect(find.text('不应显示的电视剧名'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('类型未知的旧记录只在我的片库显示并标明来源未知', (tester) async {
+    const oldKey = 'legacy-record-without-type';
+    final states = {
+      oldKey: const MediaLibraryUserState(favorite: true),
+    };
+    final library = CloudMediaLibrary(
+      series: [
+        _series(
+          key: 'current-movie',
+          title: '当前电影',
+          sourceKind: MediaSourceKind.cloud,
+          sourceId: 'current',
+          sourceName: '夸克网盘',
+          mediaType: TmdbMediaType.movie,
+        ),
+      ],
+      filters: const [MediaLibrarySourceFilter('all', '全部', null)],
+    );
+    Widget page(MediaLibraryCategory? category) => MaterialApp(
+          home: MediaCategoryPage(
+            category: category,
+            initialize: () async {},
+            libraryProvider: () => library,
+            onPlayEpisode: (_, __) async {},
+            observeLibrary: false,
+            userStatesProvider: () => states,
+            onRelinkUserState: (_, __) async {},
+          ),
+        );
+
+    await tester.pumpWidget(page(MediaLibraryCategory.movie));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('待关联'), findsNothing);
+
+    await tester.pumpWidget(page(null));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1 项待关联记录'));
+    await tester.pumpAndSettle();
+    final pendingDialog = find.byType(SimpleDialog);
+    expect(
+      find.descendant(
+        of: pendingDialog,
+        matching: find.textContaining('历史来源未知'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: pendingDialog,
+        matching: find.textContaining('保存时间未知'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: pendingDialog, matching: find.textContaining('收藏')),
+      findsOneWidget,
+    );
+    expect(find.text(oldKey), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('取消目标作品选择会保留待关联状态', (tester) async {
+    const oldKey = 'old-source|series|旧片名';
+    final states = {
+      oldKey: const MediaLibraryUserState(favorite: true),
+    };
+    var relinked = false;
+    await tester.pumpWidget(MaterialApp(
+      home: MediaCategoryPage(
+        category: null,
+        initialize: () async {},
+        libraryProvider: () => CloudMediaLibrary(
+          series: [
+            _series(
+              key: 'current|movie',
+              title: '当前电影',
+              sourceKind: MediaSourceKind.cloud,
+              sourceId: 'current',
+              sourceName: '夸克网盘',
+              mediaType: TmdbMediaType.movie,
+            ),
+          ],
+          filters: const [MediaLibrarySourceFilter('all', '全部', null)],
+        ),
+        onPlayEpisode: (_, __) async {},
+        observeLibrary: false,
+        userStatesProvider: () => states,
+        onRelinkUserState: (_, __) async => relinked = true,
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1 项待关联记录'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(
+      of: find.byType(SimpleDialog),
+      matching: find.text('旧片名'),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('当前电影 · 夸克网盘 · 1 个视频'), findsOneWidget);
+
+    Navigator.of(tester.element(find.byType(SimpleDialog))).pop();
+    await tester.pumpAndSettle();
+
+    expect(relinked, isFalse);
+    expect(states[oldKey]?.favorite, isTrue);
+    expect(find.text('1 项待关联记录'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('云媒体库快照通知后分类页立即刷新', (tester) async {
     final notifier = ChangeNotifier();
     addTearDown(notifier.dispose);
@@ -861,6 +1110,7 @@ MediaLibrarySeries _series({
   List<String> genres = const <String>['剧情'],
   String? posterCachePath,
   String? posterUrl,
+  int? tmdbId,
   int? seasonNumber,
   MediaReleaseTags releaseTags = const MediaReleaseTags(),
 }) {
@@ -879,7 +1129,7 @@ MediaLibrarySeries _series({
             seasonNumber: seasonNumber,
             indexedAt: DateTime.utc(2026, 8, 5),
             tmdb: TmdbMetadata(
-              id: key.hashCode,
+              id: tmdbId ?? key.hashCode,
               mediaType: mediaType,
               title: title,
               language: 'zh-CN',
@@ -912,7 +1162,7 @@ MediaLibrarySeries _series({
     mediaType: mediaType,
     genres: genres,
     tmdbMetadata: TmdbMetadata(
-      id: key.hashCode,
+      id: tmdbId ?? key.hashCode,
       mediaType: mediaType,
       title: title,
       language: 'zh-CN',

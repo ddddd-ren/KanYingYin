@@ -38,7 +38,7 @@ void main() {
       releaseNotes,
       contains(isPrerelease
           ? 'Android 手机测试版：$expectedVersion ($expectedBuildNumber)'
-          : 'Android 正式版：1.0.14 (10014)'),
+          : 'Android 正式版：1.0.15 (10015)'),
     );
     expect(
       readme,

@@ -30,14 +30,14 @@ void main() {
       currentReleaseNotes,
       contains(isPrerelease
           ? 'Android 手机测试版：$version ($buildNumber)'
-          : 'Android 正式版：1.0.14 (10014)'),
+          : 'Android 正式版：1.0.15 (10015)'),
     );
     for (final text in <String>[
       '版本',
-      if (!isPrerelease) '重新刮削本季',
+      if (!isPrerelease) '智能合集',
       isPrerelease ? 'Windows 测试版' : 'Windows 正式版',
       isPrerelease ? 'Android 手机测试版' : 'Android 正式版',
-      if (!isPrerelease) '缓存目录',
+      if (!isPrerelease) '设备同步',
       '不会修改',
     ]) {
       expect(currentReleaseNotes, contains(text));
@@ -76,7 +76,7 @@ void main() {
       updateDialogCopy,
       contains(isPrerelease
           ? 'Android 手机测试版：$version ($buildNumber)'
-          : 'Android 手机正式版：1.0.14 (10014)'),
+          : 'Android 手机正式版：1.0.15 (10015)'),
     );
     expect(versionHistory, contains("version: '$version'"));
     expect(gradle,
@@ -86,6 +86,34 @@ void main() {
     expect(androidScript, contains(r'$isPrerelease ='));
     expect(androidScript, contains('\$androidVersion = if'));
     expect(androidScript, contains('\$androidVersionCode = if'));
+  });
+
+  test('正式版下载链接和发布正文使用同一组双端安装包', () {
+    final version = RegExp(r'^version: ([\d.]+)\+', multiLine: true)
+        .firstMatch(File('pubspec.yaml').readAsStringSync())!
+        .group(1)!;
+    if (version.startsWith('2.1.')) return;
+    final body = File('docs/releases/v$version.md').readAsStringSync();
+    final readme = File('README.md').readAsStringSync();
+    final headings = RegExp(r'^\*\*(.+)\*\*$', multiLine: true)
+        .allMatches(body)
+        .map((match) => match.group(1));
+    expect(headings, ['更新内容', 'Android 版本说明：', 'Windows 版本说明：', '下载包：']);
+    expect(body, contains('Android 应用版本：1.0.15（versionCode：10015）'));
+    expect(body, contains('Windows 应用及安装器版本：$version'));
+    expect(body, isNot(matches(RegExp('测试版|首次正式发布|Android TV|综合'))));
+    final artifacts = [
+      'KanYingYin-$version.exe',
+      'KanYingYin-1.0.15.apk',
+      'KanYingYin-1.0.15.aab',
+    ];
+    expect(
+      RegExp(r'`(KanYingYin-[^`]+)`').allMatches(body).map((m) => m.group(1)),
+      artifacts,
+    );
+    for (final name in artifacts) {
+      expect(readme, contains('/releases/download/v$version/$name)'));
+    }
   });
 
   test('直接依赖使用与锁文件兼容的明确约束', () {

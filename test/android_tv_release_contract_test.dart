@@ -30,7 +30,7 @@ void main() {
         isPrerelease
             ? 'Android 手机测试版：${packageVersion.group(1)} '
                 '(${packageVersion.group(2)})'
-            : 'Android 正式版：1.0.14 (10014)',
+            : 'Android 正式版：1.0.15 (10015)',
       ),
     );
     expect(gradle,

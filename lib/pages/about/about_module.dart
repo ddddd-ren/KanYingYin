@@ -3,6 +3,8 @@ import 'package:kanyingyin/core/app_version.dart';
 import 'package:kanyingyin/pages/about/about_page.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kanyingyin/pages/logs/logs_page.dart';
+import 'package:kanyingyin/platform/app_platform_io.dart';
+import 'package:kanyingyin/utils/version_history.dart';
 
 class AboutModule extends Module {
   @override
@@ -14,9 +16,12 @@ class AboutModule extends Module {
     r.child("/logs", child: (_) => const LogsPage());
     r.child(
       "/license",
-      child: (_) => const LicensePage(
+      child: (_) => LicensePage(
         applicationName: '看影音',
-        applicationVersion: AppVersion.current,
+        applicationVersion: displayVersionForPlatform(
+          AppVersion.current,
+          detectAppPlatform().kind,
+        ),
         applicationLegalese: '开源许可证',
       ),
     );

@@ -104,16 +104,21 @@ final class MediaLibraryUserStateRepository {
     bool? watchLater,
     List<String>? collections,
     required Iterable<String> mediaIds,
+    MediaLibraryUserStateOrigin? origin,
   }) =>
-      _update(
-          key,
-          (current) => current.copyWith(
-                favorite: favorite,
-                watchLater: watchLater,
-                collections: collections,
-                mediaIds: {...current.mediaIds, ...mediaIds},
-                updatedAt: DateTime.now(),
-              ));
+      _update(key, (current) {
+        final alreadyHasUserMarks = current.favorite ||
+            current.watchLater ||
+            current.collections.isNotEmpty;
+        return current.copyWith(
+          favorite: favorite,
+          watchLater: watchLater,
+          collections: collections,
+          mediaIds: {...current.mediaIds, ...mediaIds},
+          updatedAt: DateTime.now(),
+          origin: current.origin ?? (alreadyHasUserMarks ? null : origin),
+        );
+      });
 
   Future<void> _update(
     String key,
@@ -320,6 +325,7 @@ final class MediaLibraryUserStateRepository {
       ]),
       mediaIds: List<String>.unmodifiable(ids),
       updatedAt: DateTime.now(),
+      origin: target?.origin ?? old.origin,
       categoryOverride: manualCategories ?? automatic?.categoryOverride,
       genreOverride: MediaLibraryUserState.mergeClassificationOverride(
           target?.genreOverride, old.genreOverride),

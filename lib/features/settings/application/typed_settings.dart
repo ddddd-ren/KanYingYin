@@ -108,6 +108,8 @@ class SettingBoxKey {
       cloudEpisodeMatchRules = 'cloudEpisodeMatchRules',
       quarkImportHistory = 'quarkImportHistory',
       playbackHistory = 'playbackHistory',
+      deviceSyncConfiguration = 'deviceSyncConfiguration',
+      deviceSyncMirror = 'deviceSyncMirror',
       tvPreloadManifestHash = 'tvPreloadManifestHash',
       tvPreloadLastResult = 'tvPreloadLastResult',
       tvPreloadLastError = 'tvPreloadLastError',

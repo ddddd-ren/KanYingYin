@@ -27,6 +27,18 @@ class VersionHistory {
 /// 区段拆分到 part 文件，展开顺序与原列表完全一致，不得重排。
 const List<VersionHistory> versionHistoryList = [
   VersionHistory(
+    version: '1.0.19',
+    date: '2026-12-15',
+    changes: [
+      '在「我的片库」创建智能合集，按发行年份、最低 TMDB 评分、题材和观看状态自动筛选作品',
+      '「待关联记录」可按电影、动漫和电视剧筛选。核对片名、来源和保存时间后，把原有收藏、待看和合集标记关联到正确作品',
+      '同一作品有多个版本时，可在详情中选择优先播放的版本。剧集详情会列出缺失和重复的集号',
+      '打开片库工具栏的「识别任务与变动记录」，可查看识别进度、失败原因和片库变动，部分失败任务可直接重试',
+      '在「设置」的「设备同步」中配对同一局域网内的设备，同步已刮削作品的收藏、待看、观看进度和观看记录。可开启每 5 分钟自动同步，退出应用后需重新配对',
+      '本次 Windows 更新不会修改或删除本地及个人网盘中的原始视频、字幕和图片文件',
+    ],
+  ),
+  VersionHistory(
     version: '1.0.18',
     date: '2026-11-20',
     changes: [
@@ -594,10 +606,20 @@ const List<VersionHistory> versionHistoryList = [
   ),
 ];
 
+/// 版本展示跟随当前平台的更新说明，检查更新仍使用仓库发布版本。
+String displayVersionForPlatform(String release, AppPlatformKind platform) =>
+    versionHistoryForCurrent(release, platform: platform)
+        .firstOrNull
+        ?.version ??
+    release;
+
 List<VersionHistory> versionHistoryForCurrent(
   String currentVersion, {
   AppPlatformKind? platform,
 }) {
+  if (currentVersion == '1.0.19' && platform == AppPlatformKind.android) {
+    return const <VersionHistory>[_androidEleventhRelease];
+  }
   if (currentVersion == '1.0.18' && platform == AppPlatformKind.android) {
     return const <VersionHistory>[_androidTenthRelease];
   }

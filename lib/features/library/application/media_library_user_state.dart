@@ -6,6 +6,7 @@ class MediaLibraryUserState {
     this.collections = const <String>[],
     this.mediaIds = const <String>[],
     this.updatedAt,
+    this.origin,
     this.categoryOverride,
     this.genreOverride,
     this.aiClassified = false,
@@ -22,6 +23,7 @@ class MediaLibraryUserState {
   final List<String> collections;
   final List<String> mediaIds;
   final DateTime? updatedAt;
+  final MediaLibraryUserStateOrigin? origin;
   final List<String>? categoryOverride;
   final List<String>? genreOverride;
   final bool aiClassified;
@@ -43,6 +45,7 @@ class MediaLibraryUserState {
     Iterable<String>? collections,
     Iterable<String>? mediaIds,
     DateTime? updatedAt,
+    MediaLibraryUserStateOrigin? origin,
     Iterable<String>? categoryOverride,
     Iterable<String>? genreOverride,
     bool? aiClassified,
@@ -57,6 +60,7 @@ class MediaLibraryUserState {
           ? this.collections
           : normalizeCollections(collections),
       updatedAt: updatedAt ?? this.updatedAt,
+      origin: origin ?? this.origin,
       mediaIds: mediaIds == null
           ? this.mediaIds
           : List<String>.unmodifiable(
@@ -82,6 +86,7 @@ class MediaLibraryUserState {
         if (watchLater) 'watchLater': true,
         if (collections.isNotEmpty) 'collections': collections,
         if (mediaIds.isNotEmpty) 'mediaIds': mediaIds,
+        if (origin != null) 'origin': origin!.toJson(),
         if (categoryOverride != null)
           'categoryOverride': _readOverride(categoryOverride, categories: true),
         if (genreOverride != null)
@@ -113,6 +118,7 @@ class MediaLibraryUserState {
           ? null
           : DateTime.fromMillisecondsSinceEpoch(updatedAtMillis, isUtc: true)
               .toLocal(),
+      origin: MediaLibraryUserStateOrigin.fromJson(json['origin']),
       categoryOverride:
           _readOverride(json['categoryOverride'], categories: true),
       genreOverride: _readOverride(json['genreOverride']),
@@ -170,6 +176,70 @@ class MediaLibraryUserState {
     if (value is int) return value;
     if (value is num) return value.toInt();
     return int.tryParse(value?.toString() ?? '');
+  }
+}
+
+/// 普通用户标记首次保存时的作品和来源快照。
+class MediaLibraryUserStateOrigin {
+  const MediaLibraryUserStateOrigin({
+    required this.title,
+    required this.sourceId,
+    required this.sourceName,
+    required this.category,
+    required this.savedAt,
+  });
+
+  final String title;
+  final String sourceId;
+  final String sourceName;
+  final String? category;
+  final DateTime savedAt;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'title': title,
+        'sourceId': sourceId,
+        'sourceName': sourceName,
+        if (category != null) 'category': category,
+        'savedAtMillis': savedAt.millisecondsSinceEpoch,
+      };
+
+  static MediaLibraryUserStateOrigin? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final json = Map<Object?, Object?>.from(raw);
+    final title = _boundedText(json['title'], 256);
+    final sourceId = _boundedText(json['sourceId'], 256);
+    final sourceName = _boundedText(json['sourceName'], 128);
+    final savedAtMillis = MediaLibraryUserState._asInt(json['savedAtMillis']);
+    if (title == null || sourceId == null || sourceName == null) return null;
+    if (savedAtMillis == null) return null;
+    DateTime savedAt;
+    try {
+      savedAt = DateTime.fromMillisecondsSinceEpoch(
+        savedAtMillis,
+        isUtc: true,
+      ).toLocal();
+    } on RangeError {
+      return null;
+    }
+    final rawCategory = json['category'];
+    final category =
+        rawCategory is String && const {'电影', '动漫', '电视剧'}.contains(rawCategory)
+            ? rawCategory
+            : null;
+    return MediaLibraryUserStateOrigin(
+      title: title,
+      sourceId: sourceId,
+      sourceName: sourceName,
+      category: category,
+      savedAt: savedAt,
+    );
+  }
+
+  static String? _boundedText(Object? raw, int maximumLength) {
+    if (raw is! String) return null;
+    final value = raw.trim();
+    if (value.isEmpty || value.length > maximumLength) return null;
+    return value;
   }
 }
 

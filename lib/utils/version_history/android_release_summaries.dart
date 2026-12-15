@@ -1,6 +1,19 @@
 part of '../version_history.dart';
 
 /// Android 各正式版/测试版的命名更新说明常量，仅供 [versionHistoryForCurrent] 使用。
+const VersionHistory _androidEleventhRelease = VersionHistory(
+  version: '1.0.15',
+  date: '2026-12-15',
+  changes: [
+    '在「我的片库」创建智能合集，按发行年份、最低 TMDB 评分、题材和观看状态自动筛选作品',
+    '「待关联记录」可按电影、动漫和电视剧筛选。点开记录核对片名、来源和保存时间，再把收藏、待看和合集标记关联到正确作品',
+    '点开作品详情可选择优先播放的版本，查看剧集缺了哪几集、哪些集号重复',
+    '从片库工具栏打开「识别任务与变动记录」，查看任务进度、失败原因和片库变动，部分失败任务可直接重试',
+    '在「设置」的「设备同步」中，将手机与同一局域网内的设备配对，同步已刮削作品的收藏、待看、观看进度和观看记录。可开启每 5 分钟自动同步，退出应用后需重新配对',
+    '本次更新不会修改或删除手机及个人网盘中的原始视频、字幕和图片文件',
+  ],
+);
+
 const VersionHistory _androidTenthRelease = VersionHistory(
   version: '1.0.14',
   date: '2026-11-20',

@@ -6,6 +6,7 @@ import 'package:kanyingyin/features/library/application/media_watch_state.dart';
 import 'package:kanyingyin/features/player/application/player_bookmark.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state_repository.dart';
+import 'package:kanyingyin/features/library/application/library_management.dart';
 import 'package:kanyingyin/features/library/application/library_ports.dart';
 import 'package:kanyingyin/modules/cloud/cloud_hidden_video.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
@@ -98,6 +99,8 @@ class MediaCategoryRuntime extends ChangeNotifier {
       MediaWatchStateRepository(TypedSettingsPlayerBookmarkStorage(_settings,
           storageKey: SettingBoxKey.mediaWatchStates));
   Map<String, MediaWatchState> get watchStates => _watchRepository.loadAll();
+  late final LibraryManagementStore libraryManagement =
+      LibraryManagementStore(_settings);
   Future<void> setWatched(List<MediaLibraryEpisode> episodes, bool watched) =>
       _watchRepository.setWatched(
           episodes.map(mediaWatchKeyForEpisode), watched);
@@ -106,6 +109,7 @@ class MediaCategoryRuntime extends ChangeNotifier {
   int _loadGeneration = 0;
   CloudMediaLibrary? _identityLocal, _identityCloud;
   Map<String, Set<String>> _identities = const {};
+  Map<String, MediaLibrarySeries> _seriesByKey = const {};
   CloudMediaLibrary? _lastLocal, _lastCloud, _merged;
 
   Future<void> initialize() => _load(refresh: false);
@@ -135,12 +139,36 @@ class MediaCategoryRuntime extends ChangeNotifier {
       _userStateLock.synchronized(() async {
         final ids = _mediaIdentities()[seriesKey];
         if (ids == null) throw StateError('作品已不在媒体库中，请刷新后重试');
+        final series = _seriesByKey[seriesKey];
+        if (series == null) throw StateError('作品已不在媒体库中，请刷新后重试');
+        final existingState = _userStates[seriesKey];
+        final categories = const MediaClassificationResolver()
+            .resolve(
+              series,
+              state: existingState,
+              mode: classificationMode,
+            )
+            .categories;
+        final mediaType = series.mediaType ?? series.tmdbMetadata?.mediaType;
+        final category = categories.length == 1
+            ? categories.single
+            : mediaType?.name == 'movie'
+                ? '电影'
+                : null;
+        final title = series.tmdbTitle?.trim();
         await _userStateRepository.updateMarks(
           seriesKey,
           favorite: favorite,
           watchLater: watchLater,
           collections: collections,
           mediaIds: ids,
+          origin: MediaLibraryUserStateOrigin(
+            title: title?.isNotEmpty == true ? title! : series.title,
+            sourceId: series.sourceId,
+            sourceName: series.sourceName,
+            category: category,
+            savedAt: DateTime.now(),
+          ),
         );
         _userStates = await _userStateRepository.getAll();
       });
@@ -168,12 +196,12 @@ class MediaCategoryRuntime extends ChangeNotifier {
         !identical(cloud, _identityCloud)) {
       _identityLocal = local;
       _identityCloud = cloud;
+      final series = <MediaLibrarySeries>[...local.series, ...cloud.series];
       _identities = {
-        for (final works in [local.series, cloud.series])
-          for (final series in works)
-            series.key:
-                series.episodes.map((episode) => episode.stableId).toSet(),
+        for (final work in series)
+          work.key: work.episodes.map((episode) => episode.stableId).toSet(),
       };
+      _seriesByKey = {for (final work in series) work.key: work};
     }
     return _identities;
   }

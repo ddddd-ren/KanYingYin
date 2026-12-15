@@ -130,6 +130,10 @@ void main() {
     expect(concurrent.favorite, isTrue);
     expect(concurrent.watchLater, isTrue);
     expect(concurrent.collections, ['周末']);
+    expect(concurrent.origin?.title, '作品');
+    expect(concurrent.origin?.sourceId, 'local');
+    expect(concurrent.origin?.sourceName, '本地');
+    expect(concurrent.origin?.savedAt, isNotNull);
     await Future<void>.delayed(Duration.zero);
     expect(second.userStates[local.key]?.favorite, isTrue);
     expect(second.userStates[local.key]?.mediaIds, [item.id]);

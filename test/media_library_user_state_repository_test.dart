@@ -352,6 +352,64 @@ void main() {
     expect((await repository.get('new'))!.mediaIds, ['video:1']);
   });
 
+  test('关联和重联保留首次保存的来源说明', () async {
+    final savedAt = DateTime.utc(2026, 12, 15, 8, 30);
+    final storage = MemoryMediaLibraryUserStateStorage({
+      'old': {
+        'favorite': true,
+        'mediaIds': ['video:1'],
+        'origin': {
+          'title': '光阴之外',
+          'sourceId': 'quark-account-1',
+          'sourceName': '夸克网盘',
+          'category': '动漫',
+          'savedAtMillis': savedAt.millisecondsSinceEpoch,
+        },
+      },
+      'target': {'watchLater': true},
+    });
+    final repository = MediaLibraryUserStateRepository(storage: storage);
+
+    await repository.relink('old', 'target', {'video:1'});
+
+    final raw = await storage.read();
+    expect(
+      (raw['target'] as Map<Object?, Object?>)['origin'],
+      {
+        'title': '光阴之外',
+        'sourceId': 'quark-account-1',
+        'sourceName': '夸克网盘',
+        'category': '动漫',
+        'savedAtMillis': savedAt.millisecondsSinceEpoch,
+      },
+    );
+  });
+
+  test('旧收藏没有来源时后续改状态不伪造来源', () async {
+    final repository = MediaLibraryUserStateRepository(
+      storage: MemoryMediaLibraryUserStateStorage(),
+    );
+    await repository.save(
+      'legacy',
+      const MediaLibraryUserState(favorite: true),
+    );
+
+    await repository.updateMarks(
+      'legacy',
+      watchLater: true,
+      mediaIds: ['video:1'],
+      origin: MediaLibraryUserStateOrigin(
+        title: '当前作品',
+        sourceId: 'current-source',
+        sourceName: '当前网盘',
+        category: '电视剧',
+        savedAt: DateTime.utc(2026, 12, 15),
+      ),
+    );
+
+    expect((await repository.get('legacy'))?.origin, isNull);
+  });
+
   test('作品拆分或同名歧义时不自动转移旧状态', () async {
     final repository = MediaLibraryUserStateRepository(
         storage: MemoryMediaLibraryUserStateStorage({

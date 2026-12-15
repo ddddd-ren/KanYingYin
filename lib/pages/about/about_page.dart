@@ -232,7 +232,10 @@ class _AboutPageState extends State<AboutPage> {
                     style: TextStyle(fontFamily: fontFamily),
                   ),
                   trailing: Text(
-                    AppVersion.current,
+                    displayVersionForPlatform(
+                      AppVersion.current,
+                      detectAppPlatform().kind,
+                    ),
                     style: TextStyle(fontFamily: fontFamily),
                   ),
                 ),

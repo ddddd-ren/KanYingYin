@@ -343,6 +343,7 @@ class PortableUserData {
         watchLater: entry.value.watchLater || (existing?.watchLater ?? false),
         collections: collections,
         mediaIds: [...?existing?.mediaIds, ...entry.value.mediaIds],
+        origin: existing?.origin ?? entry.value.origin,
         categoryOverride: manualCategories ?? automatic?.categoryOverride,
         genreOverride: MediaLibraryUserState.mergeClassificationOverride(
             existing?.genreOverride, entry.value.genreOverride),

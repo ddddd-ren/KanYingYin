@@ -27,7 +27,7 @@ void main() {
     expect(gradle, contains('val androidVersionCode = if (isPrerelease)'));
     expect(
       packageVersion!.group(1),
-      anyOf(startsWith('2.1.'), equals('1.0.18')),
+      anyOf(startsWith('2.1.'), equals('1.0.19')),
     );
   });
 
@@ -54,8 +54,8 @@ void main() {
         gradle,
         contains(
             'val windowsVersionCode = pubspecVersionMatch.groupValues[2].toInt()'));
-    expect(gradle, contains('else "1.0.14"'));
-    expect(gradle, contains('else 10014'));
+    expect(gradle, contains('else "1.0.15"'));
+    expect(gradle, contains('else 10015'));
     expect(gradle, contains('create("mobile")'));
     expect(gradle, contains('create("tvTest")'));
     expect(gradle, contains('versionCode = androidVersionCode'));

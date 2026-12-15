@@ -5,6 +5,7 @@ import 'package:kanyingyin/modules/local/local_file_item.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
+import 'package:kanyingyin/features/library/application/library_management.dart';
 import 'package:kanyingyin/features/library/application/media_category_runtime.dart';
 import 'package:kanyingyin/features/library/application/media_library_category.dart';
 import 'package:kanyingyin/features/library/presentation/library_toolbar.dart';
@@ -16,6 +17,7 @@ import 'package:kanyingyin/features/library/application/media_technical_badges.d
 import 'package:kanyingyin/features/library/presentation/immersive_media_card.dart';
 import 'package:kanyingyin/features/library/application/media_card_info.dart';
 import 'package:kanyingyin/features/library/presentation/library_media_grid.dart';
+import 'package:kanyingyin/features/library/presentation/library_management_panel.dart';
 import 'package:kanyingyin/features/library/presentation/media_library_details_dialog.dart';
 import 'package:kanyingyin/features/tv/presentation/tv_layout_policy.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
@@ -46,6 +48,7 @@ class MediaCategoryPage extends StatefulWidget {
     this.watchStatesProvider,
     this.onWatchedChanged,
     this.classificationModeProvider,
+    this.managementStore,
     this.onDispose,
   });
 
@@ -66,6 +69,7 @@ class MediaCategoryPage extends StatefulWidget {
   final Future<void> Function(List<MediaLibraryEpisode>, bool)?
       onWatchedChanged;
   final MediaClassificationMode Function()? classificationModeProvider;
+  final LibraryManagementStore? managementStore;
   final VoidCallback? onDispose;
 
   @override
@@ -90,13 +94,17 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
   bool _reconcilingStates = false;
   _MyLibraryTab _tab = _MyLibraryTab.favorite;
   String? _collection;
+  String? _smartCollectionId;
   LocalSortMode _sort = LocalSortMode.name;
   bool _ascending = true;
 
   bool get _myLibrary => widget.category == null;
   String get _title => widget.category?.label ?? '我的片库';
   bool get _showCollections =>
-      _myLibrary && _tab == _MyLibraryTab.collections && _collection == null;
+      _myLibrary &&
+      _tab == _MyLibraryTab.collections &&
+      _collection == null &&
+      _smartCollectionId == null;
 
   bool _matchesScope(MediaLibraryUserState state) =>
       !_myLibrary ||
@@ -108,9 +116,30 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
             name.toLowerCase() == _collection!.toLowerCase()),
       };
 
-  bool _pendingMatchesFilters(String key, String sourceId) =>
-      (sourceId == 'all' || key.startsWith('$sourceId|')) &&
-      (_keyword.isEmpty || key.toLowerCase().contains(_keyword.toLowerCase()));
+  bool _pendingMatchesFilters(
+    String key,
+    MediaLibraryUserState state,
+    String sourceId,
+    CloudMediaLibrary library,
+  ) {
+    if (sourceId != 'all') {
+      final originSourceId = state.origin?.sourceId;
+      if (originSourceId != null
+          ? originSourceId != sourceId
+          : !key.startsWith('$sourceId|')) {
+        return false;
+      }
+    }
+    if (!_myLibrary &&
+        _pendingCategory(key, state, library) != widget.category?.label) {
+      return false;
+    }
+    if (_keyword.isEmpty) return true;
+    final details = _pendingStateDetails(key, state, library);
+    final query = _keyword.toLowerCase();
+    return details.title.toLowerCase().contains(query) ||
+        details.description.toLowerCase().contains(query);
+  }
 
   @override
   void initState() {
@@ -186,6 +215,10 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
     final userStates = widget.userStatesProvider?.call() ??
         const <String, MediaLibraryUserState>{};
     final mode = _classificationMode;
+    final smartRules =
+        widget.managementStore?.rules ?? const <SmartCollection>[];
+    final watchStates =
+        widget.watchStatesProvider?.call() ?? const <String, MediaWatchState>{};
     final inputs = (
       library,
       sourceId,
@@ -193,7 +226,10 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
       widget.category,
       _tab,
       _collection,
+      _smartCollectionId,
       userStates,
+      watchStates,
+      smartRules,
       mode,
       _sort,
       _ascending
@@ -215,19 +251,37 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
       );
       if (_myLibrary) _queryResult.sort(_compareSeries);
     }
-    final series = _queryResult;
+    final activeSmartRule =
+        smartRules.where((rule) => rule.id == _smartCollectionId).firstOrNull;
+    final series = activeSmartRule == null
+        ? _queryResult
+        : _queryResult
+            .where((item) => activeSmartRule.matches(
+                  item,
+                  userState: userStates[item.key],
+                  watchStates: watchStates,
+                  mode: mode,
+                ))
+            .toList(growable: false);
     return Column(
       children: [
         _header(context, library, series.length, sourceId),
         if (_myLibrary) _tabs(),
-        if (_collection != null)
+        if (_collection != null || activeSmartRule != null)
           Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
-                onPressed: () => setState(() => _collection = null),
+                onPressed: () => setState(() {
+                  _collection = null;
+                  _smartCollectionId = null;
+                }),
                 icon: const Icon(Icons.arrow_back),
-                label: Text('合集 · $_collection',
-                    maxLines: 1, overflow: TextOverflow.ellipsis),
+                label: Text(
+                    activeSmartRule == null
+                        ? '合集 · $_collection'
+                        : '智能合集 · ${activeSmartRule.name}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis),
               )),
         if (_myLibrary &&
             !_showCollections &&
@@ -259,10 +313,18 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
                             setState(() {
                               _tab = tab;
                               _collection = null;
+                              _smartCollectionId = null;
                               _keyword = '';
                               _searchController.clear();
                             });
                           }),
+              if (_tab == _MyLibraryTab.collections &&
+                  widget.managementStore != null)
+                TextButton.icon(
+                  onPressed: _loading ? null : () => _editSmartCollection(),
+                  icon: const Icon(Icons.add),
+                  label: const Text('新建智能合集'),
+                ),
             ])),
       );
 
@@ -301,31 +363,119 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
     }
     final collections = counts.values.toList()
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    if (collections.isEmpty) {
+    final smartRules =
+        widget.managementStore?.rules ?? const <SmartCollection>[];
+    final watchStates =
+        widget.watchStatesProvider?.call() ?? const <String, MediaWatchState>{};
+    final matchingRules = smartRules.where((rule) =>
+        _keyword.isEmpty ||
+        rule.name.toLowerCase().contains(_keyword.toLowerCase()) ||
+        rule.description.toLowerCase().contains(_keyword.toLowerCase()));
+    if (collections.isEmpty && matchingRules.isEmpty) {
       if (_loading || _errorMessage != null) return _content(context, const []);
-      return Center(child: Text(_keyword.isEmpty ? '还没有合集' : '没有匹配的合集或作品'));
+      return Center(
+        child: Text(_keyword.isNotEmpty
+            ? '没有匹配的合集或作品'
+            : smartRules.isEmpty
+                ? '还没有合集'
+                : '还没有手动合集'),
+      );
     }
     return Column(children: [
       if (_errorMessage != null) _loadError(),
       Expanded(
-          child: ListView.builder(
-        itemCount: collections.length,
-        itemBuilder: (context, index) {
-          final item = collections[index];
-          return ListTile(
+          child: ListView(children: [
+        if (matchingRules.isNotEmpty)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 14, 16, 4),
+            child: Text('智能合集'),
+          ),
+        for (final rule in matchingRules)
+          SmartCollectionTile(
+            collection: rule,
+            count: library.series.where((item) {
+              if (sourceId != 'all' && item.sourceId != sourceId) return false;
+              if (_keyword.isNotEmpty &&
+                  !_queryService.matchesSeries(item, _keyword)) {
+                return false;
+              }
+              return rule.matches(
+                item,
+                userState: states[item.key],
+                watchStates: watchStates,
+                mode: _classificationMode,
+              );
+            }).length,
+            onOpen: () => setState(() {
+              _smartCollectionId = rule.id;
+              _collection = null;
+              _keyword = '';
+              _searchController.clear();
+            }),
+            onEdit: () => _editSmartCollection(rule),
+            onDelete: () => _deleteSmartCollection(rule),
+          ),
+        if (collections.isNotEmpty)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 14, 16, 4),
+            child: Text('手动合集'),
+          ),
+        for (final item in collections)
+          ListTile(
             leading: const Icon(Icons.video_library_outlined),
             title: Text(item.name),
             subtitle: Text('${item.count} 部作品'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => setState(() {
               _collection = item.name;
+              _smartCollectionId = null;
               _keyword = '';
               _searchController.clear();
             }),
-          );
-        },
-      )),
+          ),
+      ])),
     ]);
+  }
+
+  Future<void> _editSmartCollection([SmartCollection? initial]) async {
+    final store = widget.managementStore;
+    if (store == null) return;
+    final result = await showSmartCollectionEditor(
+      context: context,
+      series: _library().series,
+      initial: initial,
+      userStates: widget.userStatesProvider?.call() ?? const {},
+      mode: _classificationMode,
+    );
+    if (result == null || !mounted) return;
+    try {
+      await store.save(result);
+      if (mounted) setState(() {});
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content:
+              Text(error is FormatException ? error.message : '智能合集保存失败，请重试'),
+        ));
+      }
+    }
+  }
+
+  Future<void> _deleteSmartCollection(SmartCollection rule) async {
+    final store = widget.managementStore;
+    if (store == null) return;
+    try {
+      await store.remove(rule.id);
+      if (!mounted) return;
+      setState(() {
+        if (_smartCollectionId == rule.id) _smartCollectionId = null;
+      });
+    } on Object {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('智能合集删除失败，请重试')));
+      }
+    }
   }
 
   int _compareSeries(MediaLibrarySeries a, MediaLibrarySeries b) {
@@ -380,8 +530,16 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
     final pending = states.entries
         .where((entry) =>
             !keys.contains(entry.key) &&
-            _matchesScope(entry.value) &&
-            (!_myLibrary || _pendingMatchesFilters(entry.key, sourceId)))
+            (entry.value.favorite ||
+                entry.value.watchLater ||
+                entry.value.collections.isNotEmpty) &&
+            (!_myLibrary || _matchesScope(entry.value)) &&
+            _pendingMatchesFilters(
+              entry.key,
+              entry.value,
+              sourceId,
+              library,
+            ))
         .map((entry) => entry.key)
         .toList();
     if (pending.isEmpty) return const SizedBox.shrink();
@@ -392,12 +550,15 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
           label: Text(_myLibrary
               ? '${pending.length} 项待关联记录'
               : '${pending.length} 项收藏/待看记录待关联'),
-          onPressed: () => _relinkState(pending, library),
+          onPressed: () => _relinkState(pending, states, library),
         ));
   }
 
   Future<void> _relinkState(
-      List<String> pending, CloudMediaLibrary library) async {
+    List<String> pending,
+    Map<String, MediaLibraryUserState> states,
+    CloudMediaLibrary library,
+  ) async {
     final oldKey = await showDialog<String>(
         context: context,
         builder: (context) =>
@@ -405,15 +566,39 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
               for (final key in pending)
                 SimpleDialogOption(
                   onPressed: () => Navigator.pop(context, key),
-                  child: Text(key),
+                  child: _pendingStateOption(
+                    context,
+                    key,
+                    states[key]!,
+                    library,
+                  ),
                 ),
             ]));
     if (oldKey == null || !mounted) return;
+    final oldState = states[oldKey];
+    if (oldState == null) return;
+    final category =
+        _myLibrary ? null : _pendingCategory(oldKey, oldState, library);
+    final candidates = library.series.where((series) {
+      if (category == null) return true;
+      return _queryService
+          .categoriesForSeries(
+            series,
+            state: states[series.key],
+            mode: _classificationMode,
+          )
+          .contains(category);
+    }).toList(growable: false);
     final targetKey = await showDialog<String>(
         context: context,
         builder: (context) =>
             SimpleDialog(title: const Text('关联到当前作品'), children: [
-              for (final series in library.series)
+              if (candidates.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(24, 0, 24, 16),
+                  child: Text('没有符合此类型的作品，请到“我的片库”选择目标'),
+                ),
+              for (final series in candidates)
                 SimpleDialogOption(
                   onPressed: () => Navigator.pop(context, series.key),
                   child: Text(
@@ -431,6 +616,181 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
         );
       }
     }
+  }
+
+  Widget _pendingStateOption(
+    BuildContext context,
+    String key,
+    MediaLibraryUserState state,
+    CloudMediaLibrary library,
+  ) {
+    final details = _pendingStateDetails(key, state, library);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          details.title,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        const SizedBox(height: 4),
+        Text(
+          details.description,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    );
+  }
+
+  ({String title, String description}) _pendingStateDetails(
+    String key,
+    MediaLibraryUserState state,
+    CloudMediaLibrary library,
+  ) {
+    final status = <String>[
+      if (state.favorite) '收藏',
+      if (state.watchLater) '待看',
+      if (state.collections.isNotEmpty)
+        '合集：${state.collections.take(3).join('、')}'
+            '${state.collections.length > 3 ? '等 ${state.collections.length} 个' : ''}',
+    ].join('、');
+    final category = _pendingCategory(key, state, library) ?? '类型未知';
+    final sourceName = state.origin?.sourceName.trim();
+    final source = sourceName?.isNotEmpty == true ? '来源：$sourceName' : '历史来源未知';
+    final savedAt = state.origin?.savedAt;
+    final savedAtText =
+        savedAt == null ? '保存时间未知' : '保存于 ${_formatDateTime(savedAt)}';
+    return (
+      title: _pendingStateTitle(key, state, library),
+      description: [
+        if (status.isNotEmpty) status,
+        category,
+        source,
+        savedAtText,
+      ].join(' · '),
+    );
+  }
+
+  String _pendingStateTitle(
+    String key,
+    MediaLibraryUserState state,
+    CloudMediaLibrary library,
+  ) {
+    final matchingSeries = _pendingMatchingSeries(key, state, library);
+    final titles = matchingSeries
+        .map((series) {
+          final tmdbTitle = series.tmdbTitle?.trim() ?? '';
+          return tmdbTitle.isNotEmpty ? tmdbTitle : series.title.trim();
+        })
+        .where((title) => title.isNotEmpty)
+        .toSet();
+    if (titles.length == 1) return titles.single;
+
+    final savedTitle = state.origin?.title.trim();
+    if (savedTitle?.isNotEmpty == true) return savedTitle!;
+    if (titles.length > 1) return '可能是：${titles.join('、')}';
+
+    final parts = key.split('|');
+    if (parts.length >= 3 && parts[1] == 'series') {
+      final title = parts.skip(2).join('|').trim();
+      if (title.isNotEmpty) return title;
+    }
+    if (parts.length == 2 && !{'tmdb', 'work', 'series'}.contains(parts[1])) {
+      final title = parts[1].trim();
+      if (title.isNotEmpty &&
+          !RegExp(r'^\d+$').hasMatch(title) &&
+          !RegExp(r'^[a-f0-9-]{16,}$', caseSensitive: false).hasMatch(title)) {
+        return title;
+      }
+    }
+    return '片名暂不可用';
+  }
+
+  String? _pendingCategory(
+    String key,
+    MediaLibraryUserState state,
+    CloudMediaLibrary library,
+  ) {
+    final originCategory = state.origin?.category;
+    if (originCategory != null) return originCategory;
+    final manualCategories = state.categoryOverride;
+    if (!state.aiClassified &&
+        manualCategories != null &&
+        manualCategories.length == 1) {
+      return manualCategories.single;
+    }
+
+    final matches = _pendingMatchingSeries(key, state, library);
+    if (matches.isNotEmpty) {
+      final categories = <String>{};
+      for (final series in matches) {
+        final resolved = _queryService.categoriesForSeries(
+          series,
+          state: state,
+          mode: _classificationMode,
+        );
+        if (resolved.length != 1) return null;
+        categories.add(resolved.single);
+      }
+      if (categories.length == 1) return categories.single;
+    }
+
+    final parts = key.split('|');
+    if (parts.length >= 4 &&
+        parts[1] == 'tmdb' &&
+        int.tryParse(parts[3]) != null &&
+        parts[2] == 'movie') {
+      return MediaLibraryCategory.movie.label;
+    }
+    return null;
+  }
+
+  List<MediaLibrarySeries> _pendingMatchingSeries(
+    String key,
+    MediaLibraryUserState state,
+    CloudMediaLibrary library,
+  ) {
+    final parts = key.split('|');
+    final tmdbId =
+        parts.length >= 4 && parts[1] == 'tmdb' ? int.tryParse(parts[3]) : null;
+    final tmdbType = parts.length >= 4 && parts[1] == 'tmdb' ? parts[2] : null;
+    final mediaIds = state.mediaIds.toSet();
+    final tmdbMatches = <String, MediaLibrarySeries>{};
+    for (final series in library.series) {
+      final metadata = series.tmdbMetadata;
+      final seriesParts = series.key.split('|');
+      final tmdbMatch = tmdbId != null &&
+          tmdbType != null &&
+          (metadata != null
+              ? metadata.id == tmdbId && metadata.mediaType.name == tmdbType
+              : seriesParts.length >= 4 &&
+                  seriesParts[1] == 'tmdb' &&
+                  seriesParts[2] == tmdbType &&
+                  seriesParts[3] == '$tmdbId');
+      if (tmdbMatch) tmdbMatches[series.key] = series;
+    }
+    if (tmdbMatches.isNotEmpty) {
+      return tmdbMatches.values.toList(growable: false);
+    }
+
+    final mediaIdMatches = library.series.where((series) {
+      if (mediaIds.isEmpty ||
+          !series.episodes
+              .any((episode) => mediaIds.contains(episode.stableId))) {
+        return false;
+      }
+      if (tmdbType == null) return true;
+      final mediaType = series.tmdbMetadata?.mediaType ?? series.mediaType;
+      return mediaType?.name == tmdbType;
+    });
+    return mediaIdMatches.toList(growable: false);
+  }
+
+  String _formatDateTime(DateTime value) {
+    final date = value.toLocal();
+    String twoDigits(int part) => part.toString().padLeft(2, '0');
+    return '${date.year}-${twoDigits(date.month)}-${twoDigits(date.day)} '
+        '${twoDigits(date.hour)}:${twoDigits(date.minute)}';
   }
 
   Widget _header(

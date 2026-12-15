@@ -163,7 +163,10 @@ void main() {
     final item = series('cloud', '离线作品', available: false);
     final states = {
       item.key: const MediaLibraryUserState(favorite: true),
-      'old': const MediaLibraryUserState(favorite: true)
+      'old': MediaLibraryUserState(
+        favorite: true,
+        mediaIds: item.episodes.map((episode) => episode.stableId).toList(),
+      )
     };
     var plays = 0;
     (String, String)? linked;
@@ -190,7 +193,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('1 项待关联记录'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('old'));
+    await tester.tap(find.descendant(
+      of: find.byType(SimpleDialog),
+      matching: find.text('离线作品'),
+    ));
     await tester.pumpAndSettle();
     await tester.tap(find.text('离线作品 · 网盘 · 1 个视频'));
     await tester.pumpAndSettle();

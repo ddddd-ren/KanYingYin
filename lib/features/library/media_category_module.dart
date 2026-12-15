@@ -44,6 +44,7 @@ class MediaCategoryModule extends Module {
         onPlayEpisode: runtime.playEpisode,
         onHideEpisodes: runtime.hideEpisodes,
         userStatesProvider: () => runtime.userStates,
+        managementStore: runtime.libraryManagement,
         onUserStateChanged: runtime.saveUserState,
         reconcileUserStates: runtime.reconcileUserStates,
         onRelinkUserState: runtime.relinkUserState,

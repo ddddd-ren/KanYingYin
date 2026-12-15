@@ -5,8 +5,12 @@ import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:kanyingyin/bean/widget/glass_surface.dart';
 import 'package:kanyingyin/features/library/application/media_card_info.dart';
 import 'package:kanyingyin/features/library/application/media_category_runtime.dart';
+import 'package:kanyingyin/features/library/application/library_management.dart';
+import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
+import 'package:kanyingyin/features/library/application/media_library_classification.dart';
 import 'package:kanyingyin/features/library/application/media_technical_badges.dart';
 import 'package:kanyingyin/features/library/presentation/immersive_media_card.dart';
+import 'package:kanyingyin/features/library/presentation/library_management_panel.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
@@ -20,6 +24,12 @@ Future<void> showMediaLibraryDetailsDialog({
   bool observeLibrary = false,
   AppPlatformCapabilities? capabilities,
   FutureOr<void> Function()? onPlay,
+  Iterable<MediaLibrarySeries>? allSeries,
+  LibraryManagementStore? managementStore,
+  MediaCategoryEpisodeAction? onPlayEpisode,
+  Map<String, MediaLibraryUserState> userStates = const {},
+  MediaClassificationMode classificationMode =
+      MediaClassificationMode.conservative,
 }) {
   final platform = capabilities ?? detectAppPlatform();
   if (platform.isAndroid && !platform.isAndroidTv) {
@@ -35,6 +45,11 @@ Future<void> showMediaLibraryDetailsDialog({
         observeLibrary: observeLibrary,
         asSheet: true,
         onPlay: onPlay,
+        allSeries: allSeries,
+        managementStore: managementStore,
+        onPlayEpisode: onPlayEpisode,
+        userState: userStates[series.key],
+        classificationMode: classificationMode,
       ),
     );
   }
@@ -46,6 +61,11 @@ Future<void> showMediaLibraryDetailsDialog({
       libraryListenable: libraryListenable,
       observeLibrary: observeLibrary,
       onPlay: onPlay,
+      allSeries: allSeries,
+      managementStore: managementStore,
+      onPlayEpisode: onPlayEpisode,
+      userState: userStates[series.key],
+      classificationMode: classificationMode,
     ),
   );
 }
@@ -59,6 +79,11 @@ class MediaLibraryDetailsDialog extends StatelessWidget {
     this.observeLibrary = false,
     this.asSheet = false,
     this.onPlay,
+    this.allSeries,
+    this.managementStore,
+    this.onPlayEpisode,
+    this.userState,
+    this.classificationMode = MediaClassificationMode.conservative,
   });
 
   final MediaLibrarySeries series;
@@ -67,6 +92,11 @@ class MediaLibraryDetailsDialog extends StatelessWidget {
   final bool observeLibrary;
   final bool asSheet;
   final FutureOr<void> Function()? onPlay;
+  final Iterable<MediaLibrarySeries>? allSeries;
+  final LibraryManagementStore? managementStore;
+  final MediaCategoryEpisodeAction? onPlayEpisode;
+  final MediaLibraryUserState? userState;
+  final MediaClassificationMode classificationMode;
 
   @override
   Widget build(BuildContext context) {
@@ -189,6 +219,14 @@ class MediaLibraryDetailsDialog extends StatelessWidget {
                         series.tmdbMetadata!.similar
                             .map((item) => item.title)
                             .join(' · '),
+                      ),
+                    LibraryEpisodeAuditSummary(series: series),
+                    if (managementStore != null && onPlayEpisode != null)
+                      LibraryVersionsPanel(
+                        series: series,
+                        allSeries: allSeries ?? [series],
+                        store: managementStore!,
+                        onPlay: onPlayEpisode!,
                       ),
                     const Divider(height: 28),
                     Text(

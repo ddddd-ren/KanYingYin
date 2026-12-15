@@ -1516,12 +1516,13 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
-    for (final width in [1280.0, 640.0, 390.0, 320.0]) {
+    for (final width in [1280.0, 800.0, 680.0, 640.0, 390.0, 320.0]) {
       tester.view.physicalSize = Size(width, 900);
       await tester.pumpWidget(MaterialApp(
           home: CloudResourcesPage(controller: fixture.controller)));
       await tester.pumpAndSettle();
       expect(find.text('1 部'), findsOneWidget);
+      expect(find.byTooltip('识别任务与变动记录').hitTestable(), findsOneWidget);
       final source = find.byKey(const ValueKey('cloud-source-selector'));
       final refresh = find.byTooltip('刷新当前来源');
       final more = find.byTooltip('更多网盘操作');

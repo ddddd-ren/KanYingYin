@@ -10,15 +10,15 @@
 
 ## 下载正式版
 
-当前正式版为 Windows 1.0.18 和 Android 1.0.14。你可以在 [看影音 v1.0.18 Release](https://github.com/ddddd-ren/KanYingYin/releases/tag/v1.0.18) 查看更新说明和文件校验信息。
+当前正式版为 Windows 1.0.19 和 Android 1.0.15。你可以在 [看影音 v1.0.19 Release](https://github.com/ddddd-ren/KanYingYin/releases/tag/v1.0.19) 查看更新说明和文件校验信息。
 
 | 平台 | 当前版本 | 下载文件 | 用途 |
 | --- | --- | --- | --- |
-| Windows 10/11 x64 | 1.0.18 | [KanYingYin-1.0.18.exe](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.18/KanYingYin-1.0.18.exe) | 普通用户安装程序 |
-| Android 7.0+ | 1.0.14 (10014) | [KanYingYin-1.0.14.apk](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.18/KanYingYin-1.0.14.apk) | Android 手机安装包 |
-| Android 应用商店 | 1.0.14 (10014) | [KanYingYin-1.0.14.aab](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.18/KanYingYin-1.0.14.aab) | 应用商店交付包 |
+| Windows 10/11 x64 | 1.0.19 | [KanYingYin-1.0.19.exe](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.19/KanYingYin-1.0.19.exe) | 普通用户安装程序 |
+| Android 7.0+ | 1.0.15 (10015) | [KanYingYin-1.0.15.apk](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.19/KanYingYin-1.0.15.apk) | Android 手机安装包 |
+| Android 应用商店 | 1.0.15 (10015) | [KanYingYin-1.0.15.aab](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.19/KanYingYin-1.0.15.aab) | 应用分发包，不用于直接安装 |
 
-正式版下载区只列稳定版资产。Windows `2.1.x` 测试版使用单独的 Inno Setup 安装器名称，不代表正式版，也不会替换这里的正式版下载链接；测试版验证结果以 `RELEASE_NOTES.md` 和对应版本弹窗文案为准。
+手机上请直接下载 APK。公开安装包未内置迅雷登录参数，迅雷网盘登录可能不可用。
 
 > Android TV 正式版、测试版和 GitHub 发布已无限期暂停，不提供 TV 下载资产。
 
@@ -35,6 +35,14 @@
 - 使用本地封面、自定义封面或视频缩略图，并按媒体来源筛选
 
 > OpenList 功能仍在调试，当前不建议使用。远程服务接口变化也可能影响个人网盘的连接、扫描或播放。
+
+### 我的片库与设备同步
+
+- 按发行年份、最低 TMDB 评分、题材和观看状态创建智能合集，按作品类别找回待关联的收藏、待看和合集标记
+- 在作品详情指定优先播放的版本，检查缺失和重复的集号
+- 从片库工具栏查看识别任务、失败原因和变动记录，重试部分失败任务
+- 在「设置」→「设备同步」中配对同一局域网内的设备，同步已刮削作品的收藏、待看、观看进度和观看记录，不传输视频、路径或账号信息
+- 可选择每 5 分钟自动同步；退出应用后需要重新配对
 
 ### TMDB 中文元数据
 
@@ -87,8 +95,8 @@
 | --- | --- |
 | 支持平台 | Windows 10/11 x64；Android 7.0+（API 24+） |
 | 安装格式 | EXE / APK |
-| 当前版本 | 1.0.18 |
-| Android 版本 | 1.0.14 (10014) |
+| 当前版本 | 1.0.19 |
+| Android 版本 | 1.0.15 (10015) |
 | Dart 包名 | `kanyingyin` |
 | Windows 包标识 | `com.kanyingyin.player` |
 | Android 应用标识 | `com.kanyingyin.player` |
@@ -100,13 +108,13 @@ Windows 安装目录、应用数据目录和缓存目录均可由你选择，不
 
 ### Windows
 
-1. 下载 [KanYingYin-1.0.18.exe](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.18/KanYingYin-1.0.18.exe)
+1. 下载 [KanYingYin-1.0.19.exe](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.19/KanYingYin-1.0.19.exe)
 2. 运行安装程序，在安装向导中选择安装目录
 3. 首次启动时，如桌面或开始菜单没有快捷方式，按弹窗提示决定是否创建
 
 ### Android 手机
 
-1. 下载 [KanYingYin-1.0.14.apk](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.18/KanYingYin-1.0.14.apk)
+1. 下载 [KanYingYin-1.0.15.apk](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.19/KanYingYin-1.0.15.apk)
 2. 允许当前文件管理器安装未知来源应用
 3. 按 Android 系统提示完成安装
 

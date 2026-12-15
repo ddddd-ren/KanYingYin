@@ -27,6 +27,16 @@ void main() {
     expect(source, isNot(contains("applicationName: '$oldName'")));
   });
 
+  test('关于与许可证显示当前平台的版本号，不直接显示仓库标签版本', () {
+    for (final file in ['about_page.dart', 'about_module.dart']) {
+      final source = File('lib/pages/about/$file').readAsStringSync();
+      expect(source, contains('displayVersionForPlatform('), reason: file);
+    }
+    final updates = File('lib/app/bindings/infrastructure_bindings.dart')
+        .readAsStringSync();
+    expect(updates, contains('SemanticVersion.parse(AppVersion.current)'));
+  });
+
   test('README 和关于页面不展示 Kazumi', () {
     final readme = File('README.md').readAsStringSync();
     final about = File('lib/pages/about/about_page.dart').readAsStringSync();

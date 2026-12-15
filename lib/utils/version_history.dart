@@ -27,14 +27,27 @@ class VersionHistory {
 /// 区段拆分到 part 文件，展开顺序与原列表完全一致，不得重排。
 const List<VersionHistory> versionHistoryList = [
   VersionHistory(
-    version: '1.0.18',
-    date: '2026-11-20',
+    version: '2.1.245',
+    date: '2026-12-15',
+    isPrerelease: true,
     changes: [
-      '我的片库集中管理本地与个人网盘作品的收藏、待看和合集；来源变更或恢复备份后，在作品身份明确时继续关联记录',
-      '电影、动漫和电视剧分类复用已有媒体库资料，大型片库按需检查旧索引，减少重复读取和切页等待',
-      '启动时优先打开你选择的首页，首页显示后再呈现更新说明；快速切换分类时打开最后选中的页面',
-      '媒体资料更新与导入保留人工分类、标签和图片选择，写入失败时恢复原有资料',
-      'Windows 更新不会修改或删除本地及个人网盘中的原始视频、字幕和图片文件',
+      '待关联记录优先显示可识别的片名，方便选择需要恢复关联的收藏、待看和合集记录',
+      '根据 TMDB 作品编号或媒体成员身份匹配片名，无法确认时显示友好提示，关联仍使用原记录完成',
+      '本次更新不会修改、删除、改名或移动本地及个人网盘中的原始视频、字幕和图片文件',
+      '本轮仅交付 Windows 测试版 EXE；Android 手机仅同步版本配置，不构建 Android TV 安装包',
+    ],
+  ),
+  VersionHistory(
+    version: '2.1.244',
+    date: '2026-12-15',
+    isPrerelease: true,
+    changes: [
+      '我的片库增加智能合集、媒体状态管理和待关联记录，收藏、待看、分类和合集修改可以单独撤销或重试',
+      '新增识别任务与变动记录中心，扫描、刮削和资料变更可以查看进度、失败原因并重试失败项',
+      'Windows 与 Android 手机可以在局域网配对后同步收藏、待看、观看进度和观看记录，配对令牌一次有效并对同步消息防重放',
+      '设备同步不会传输影片文件、文件路径、网盘账号、远程路径或 API 密钥，默认关闭并由设置页手动启用',
+      '本轮仅交付 Windows 测试版 EXE；Android 手机同步版本配置，不构建 Android TV 安装包',
+      '本次更新不会修改、删除、改名或移动本地及个人网盘中的原始视频、字幕和图片文件',
     ],
   ),
   VersionHistory(
@@ -598,6 +611,33 @@ List<VersionHistory> versionHistoryForCurrent(
   String currentVersion, {
   AppPlatformKind? platform,
 }) {
+  if (currentVersion == '2.1.245' && platform == AppPlatformKind.android) {
+    return const <VersionHistory>[
+      VersionHistory(
+        version: '2.1.245',
+        date: '2026-12-15',
+        isPrerelease: true,
+        changes: [
+          '本轮仅同步 Android 手机版本配置，不交付 Android 安装包',
+          '本次更新不会修改、删除、改名或移动本地及个人网盘中的原始视频、字幕和图片文件',
+        ],
+      ),
+    ];
+  }
+  if (currentVersion == '2.1.244' && platform == AppPlatformKind.android) {
+    return const <VersionHistory>[
+      VersionHistory(
+        version: '2.1.244',
+        date: '2026-12-15',
+        isPrerelease: true,
+        changes: [
+          '本轮仅同步 Android 手机版本配置，不交付 Android 安装包',
+          '设备同步需要在局域网内手动配对，不会传输影片、路径、网盘账号或 API 密钥',
+          '本次更新不会修改、删除、改名或移动本地及个人网盘中的原始视频、字幕和图片文件',
+        ],
+      ),
+    ];
+  }
   if (currentVersion == '1.0.18' && platform == AppPlatformKind.android) {
     return const <VersionHistory>[_androidTenthRelease];
   }

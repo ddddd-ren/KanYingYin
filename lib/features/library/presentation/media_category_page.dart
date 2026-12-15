@@ -521,12 +521,15 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
           label: Text(_myLibrary
               ? '${pending.length} 项待关联记录'
               : '${pending.length} 项收藏/待看记录待关联'),
-          onPressed: () => _relinkState(pending, library),
+          onPressed: () => _relinkState(pending, states, library),
         ));
   }
 
   Future<void> _relinkState(
-      List<String> pending, CloudMediaLibrary library) async {
+    List<String> pending,
+    Map<String, MediaLibraryUserState> states,
+    CloudMediaLibrary library,
+  ) async {
     final oldKey = await showDialog<String>(
         context: context,
         builder: (context) =>
@@ -534,7 +537,9 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
               for (final key in pending)
                 SimpleDialogOption(
                   onPressed: () => Navigator.pop(context, key),
-                  child: Text(key),
+                  child: Text(
+                    _pendingStateLabel(key, states[key]!, library),
+                  ),
                 ),
             ]));
     if (oldKey == null || !mounted) return;
@@ -560,6 +565,67 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
         );
       }
     }
+  }
+
+  String _pendingStateLabel(
+    String key,
+    MediaLibraryUserState state,
+    CloudMediaLibrary library,
+  ) {
+    final parts = key.split('|');
+    if (parts.length >= 4 && parts[1] == 'tmdb') {
+      final tmdbId = int.tryParse(parts[3]);
+      if (tmdbId != null) {
+        final matchingSeries = library.series.where((series) {
+          final metadata = series.tmdbMetadata;
+          if (metadata != null) {
+            return metadata.id == tmdbId && metadata.mediaType.name == parts[2];
+          }
+          final seriesParts = series.key.split('|');
+          return seriesParts.length >= 4 &&
+              seriesParts[1] == 'tmdb' &&
+              seriesParts[2] == parts[2] &&
+              seriesParts[3] == parts[3];
+        });
+        final title = _titleForPendingMatches(matchingSeries);
+        if (title != null) return title;
+      }
+    }
+
+    final mediaIds = state.mediaIds.toSet();
+    if (mediaIds.isNotEmpty) {
+      final matchingSeries = library.series.where((series) => series.episodes
+          .any((episode) => mediaIds.contains(episode.stableId)));
+      final title = _titleForPendingMatches(matchingSeries);
+      if (title != null) return title;
+    }
+
+    if (parts.length >= 3 && parts[1] == 'series') {
+      final title = parts.skip(2).join('|').trim();
+      if (title.isNotEmpty) return title;
+    }
+    if (parts.length == 2 && !{'tmdb', 'work', 'series'}.contains(parts[1])) {
+      final title = parts[1].trim();
+      if (title.isNotEmpty &&
+          !RegExp(r'^\d+$').hasMatch(title) &&
+          !RegExp(r'^[a-f0-9-]{16,}$', caseSensitive: false).hasMatch(title)) {
+        return title;
+      }
+    }
+    return '片名暂不可用';
+  }
+
+  String? _titleForPendingMatches(Iterable<MediaLibrarySeries> matches) {
+    final titles = matches
+        .map((series) {
+          final tmdbTitle = series.tmdbTitle?.trim() ?? '';
+          return tmdbTitle.isNotEmpty ? tmdbTitle : series.title.trim();
+        })
+        .where((title) => title.isNotEmpty)
+        .toSet();
+    if (titles.isEmpty) return null;
+    if (titles.length == 1) return titles.single;
+    return '可能是：${titles.join('、')}';
   }
 
   Widget _header(

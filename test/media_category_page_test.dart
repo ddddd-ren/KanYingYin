@@ -328,14 +328,16 @@ void main() {
     expect(tester.takeException(), isNull);
   });
   testWidgets('待关联记录使用完整媒体库候选而非当前分类', (tester) async {
+    const oldKey = 'quark-1784431606717013|tmdb|tv|300668';
     final target = _series(
-        key: 'local|tv',
+        key: 'current-quark|tmdb|tv|300668|season:0',
         title: '目标电视剧',
-        sourceKind: MediaSourceKind.local,
-        sourceId: 'local',
-        sourceName: '本地',
-        mediaType: TmdbMediaType.tv);
-    final states = {'local|旧电影': const MediaLibraryUserState(favorite: true)};
+        sourceKind: MediaSourceKind.cloud,
+        sourceId: 'current-quark',
+        sourceName: '夸克网盘',
+        mediaType: TmdbMediaType.tv,
+        tmdbId: 300668);
+    final states = {oldKey: const MediaLibraryUserState(favorite: true)};
     final linked = <String>[];
     await tester.pumpWidget(MaterialApp(
         home: MediaCategoryPage(
@@ -354,11 +356,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('1 项收藏/待看记录待关联'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('local|旧电影'));
+    expect(find.text('目标电视剧'), findsOneWidget);
+    expect(find.text(oldKey), findsNothing);
+    await tester.tap(find.text('目标电视剧'));
     await tester.pumpAndSettle();
-    await tester.tap(find.textContaining('目标电视剧 · 本地'));
+    await tester.tap(find.textContaining('目标电视剧 · 夸克网盘'));
     await tester.pumpAndSettle();
-    expect(linked, ['local|旧电影', 'local|tv']);
+    expect(linked, [oldKey, target.key]);
     expect(tester.takeException(), isNull);
   });
   testWidgets('云媒体库快照通知后分类页立即刷新', (tester) async {
@@ -861,6 +865,7 @@ MediaLibrarySeries _series({
   List<String> genres = const <String>['剧情'],
   String? posterCachePath,
   String? posterUrl,
+  int? tmdbId,
   int? seasonNumber,
   MediaReleaseTags releaseTags = const MediaReleaseTags(),
 }) {
@@ -879,7 +884,7 @@ MediaLibrarySeries _series({
             seasonNumber: seasonNumber,
             indexedAt: DateTime.utc(2026, 8, 5),
             tmdb: TmdbMetadata(
-              id: key.hashCode,
+              id: tmdbId ?? key.hashCode,
               mediaType: mediaType,
               title: title,
               language: 'zh-CN',
@@ -912,7 +917,7 @@ MediaLibrarySeries _series({
     mediaType: mediaType,
     genres: genres,
     tmdbMetadata: TmdbMetadata(
-      id: key.hashCode,
+      id: tmdbId ?? key.hashCode,
       mediaType: mediaType,
       title: title,
       language: 'zh-CN',

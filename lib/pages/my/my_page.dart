@@ -166,6 +166,12 @@ class SettingsHubContent extends StatelessWidget {
               title: text('关于'),
               description: text('查看版本、许可、日志与缓存管理'),
             ),
+            KSettingsTile<void>.navigation(
+              onPressed: (_) => onOpenPath('/settings/device-sync'),
+              leading: const Icon(Icons.devices_other_outlined),
+              title: text('设备同步'),
+              description: text('在局域网设备之间同步收藏、进度与观看记录'),
+            ),
           ],
         ),
       ],

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:kanyingyin/features/device_sync/lan_sync.dart';
+import 'package:kanyingyin/platform/app_platform_io.dart';
 
 /// 应用启动后可调用的同步入口。未显式启用配对时不会监听或接受连接。
 class DeviceSyncRuntime extends ChangeNotifier {
@@ -14,9 +15,18 @@ class DeviceSyncRuntime extends ChangeNotifier {
   bool _restored = false;
   bool _autoSync = false;
 
-  bool get isSupported => !kIsWeb && (Platform.isWindows || Platform.isAndroid);
+  bool get isSupported {
+    if (kIsWeb) return false;
+    try {
+      final platform = detectAppPlatform();
+      return platform.isWindows || platform.isAndroid;
+    } on UnsupportedError {
+      return false;
+    }
+  }
   bool get isEnabled => _transport != null;
   bool get autoSync => _autoSync;
+  int get port => _transport?.port ?? 0;
   Iterable<LanSyncPeer> get peers => _transport?.peers ?? const <LanSyncPeer>[];
 
   /// 保持公开入口稳定，具体的存储绑定由设置页创建 DeviceSyncStore。
@@ -40,15 +50,8 @@ class DeviceSyncRuntime extends ChangeNotifier {
     final transport = LanSync(name: name, exchange: exchange);
     await transport.listen(address ?? InternetAddress.loopbackIPv4, port);
     _transport = transport;
-    _autoSync = autoSync;
-    if (autoSync) {
-      _timer = Timer.periodic(const Duration(minutes: 5), (_) {
-        // 没有已配对设备时不发起请求。
-        for (final peer in transport.peers) {
-          unawaited(transport.sync(peer.id).catchError((_) {}));
-        }
-      });
-    }
+    _autoSync = false;
+    await setAutoSync(autoSync, notify: false);
     notifyListeners();
     return transport.id;
   }
@@ -59,10 +62,11 @@ class DeviceSyncRuntime extends ChangeNotifier {
     return transport.invite(onPair);
   }
 
-  Future<void> pair(String host, int port, String code) {
+  Future<void> pair(String host, int port, String code) async {
     final transport = _transport;
     if (transport == null) throw StateError('请先启用局域网同步');
-    return transport.pair(host, port, code);
+    await transport.pair(host, port, code);
+    notifyListeners();
   }
 
   Future<void> sync(String peerId) {
@@ -76,11 +80,27 @@ class DeviceSyncRuntime extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setAutoSync(bool enabled, {bool notify = true}) async {
+    _timer?.cancel();
+    _timer = null;
+    _autoSync = enabled;
+    final transport = _transport;
+    if (enabled && transport != null) {
+      _timer = Timer.periodic(const Duration(minutes: 5), (_) {
+        for (final peer in transport.peers) {
+          unawaited(transport.sync(peer.id).catchError((_) {}));
+        }
+      });
+    }
+    if (notify) notifyListeners();
+  }
+
   Future<void> disable() async {
     _timer?.cancel();
     _timer = null;
     await _transport?.close();
     _transport = null;
+    _autoSync = false;
     notifyListeners();
   }
 }

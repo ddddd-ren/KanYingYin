@@ -35,12 +35,12 @@ Future<void> _openVersionChangelogDialog(WidgetTester tester) async {
 
 void main() {
   testWidgets('当前测试版展示本轮 Windows 更新', (tester) async {
-    expect(AppVersion.current, '2.1.245');
+    expect(AppVersion.current, '2.1.246');
     final entries = versionHistoryForCurrent(AppVersion.current);
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(body: VersionChangelogContent(versions: entries)),
     ));
-    expect(find.text('v2.1.245  测试版  2026-12-15'), findsOneWidget);
+    expect(find.text('v2.1.246  测试版  2026-12-15'), findsOneWidget);
     for (final text in ['待关联记录', '片名', '原始视频']) {
       expect(find.textContaining(text), findsWidgets);
     }
@@ -52,7 +52,7 @@ void main() {
       platform: AppPlatformKind.android,
     );
     expect(entries, hasLength(1));
-    expect(entries.single.version, '2.1.245');
+    expect(entries.single.version, '2.1.246');
     expect(entries.single.isPrerelease, isTrue);
     final changes = entries.single.changes.join('\n');
     for (final text in ['仅同步', '不交付 Android 安装包', '原始视频']) {

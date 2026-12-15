@@ -27,6 +27,19 @@ class VersionHistory {
 /// 区段拆分到 part 文件，展开顺序与原列表完全一致，不得重排。
 const List<VersionHistory> versionHistoryList = [
   VersionHistory(
+    version: '2.1.246',
+    date: '2026-12-15',
+    isPrerelease: true,
+    changes: [
+      '待关联记录按电影、动漫和电视剧类型筛选，避免旧记录出现在错误的分类页',
+      '待关联记录优先显示片名，并补充收藏、待看、合集、来源和保存时间信息',
+      '关联候选按类型过滤，取消关联或没有合适候选时保留原有状态',
+      '新保存和配置合并时保留来源快照，设备同步仍不传输来源快照或敏感信息',
+      '本次更新不会修改、删除、改名或移动本地及个人网盘中的原始视频、字幕和图片文件',
+      '本轮仅交付 Windows 测试版 EXE；Android 手机仅同步版本配置，不构建 Android TV 安装包',
+    ],
+  ),
+  VersionHistory(
     version: '2.1.245',
     date: '2026-12-15',
     isPrerelease: true,
@@ -611,6 +624,19 @@ List<VersionHistory> versionHistoryForCurrent(
   String currentVersion, {
   AppPlatformKind? platform,
 }) {
+  if (currentVersion == '2.1.246' && platform == AppPlatformKind.android) {
+    return const <VersionHistory>[
+      VersionHistory(
+        version: '2.1.246',
+        date: '2026-12-15',
+        isPrerelease: true,
+        changes: [
+          '本轮仅同步 Android 手机版本配置，不交付 Android 安装包',
+          '本次更新不会修改、删除、改名或移动本地及个人网盘中的原始视频、字幕和图片文件',
+        ],
+      ),
+    ];
+  }
   if (currentVersion == '2.1.245' && platform == AppPlatformKind.android) {
     return const <VersionHistory>[
       VersionHistory(

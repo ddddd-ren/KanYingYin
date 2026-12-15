@@ -59,6 +59,41 @@ void main() {
     }
   });
 
+  test('配置合并保留既有用户状态的来源说明', () {
+    final existing = PortableUserData.fromJson({
+      'states': {
+        'work': {
+          'favorite': true,
+          'origin': {
+            'title': '光阴之外',
+            'sourceId': 'quark-account-1',
+            'sourceName': '夸克网盘',
+            'category': '动漫',
+            'savedAtMillis': 1800000000000,
+          },
+        }
+      }
+    });
+    final incoming = PortableUserData.fromJson({
+      'states': {
+        'work': {'watchLater': true}
+      }
+    });
+
+    final merged = existing.merge(incoming).toJson();
+
+    expect(
+      ((merged['states'] as Map)['work'] as Map)['origin'],
+      {
+        'title': '光阴之外',
+        'sourceId': 'quark-account-1',
+        'sourceName': '夸克网盘',
+        'category': '动漫',
+        'savedAtMillis': 1800000000000,
+      },
+    );
+  });
+
   test('换目录分别映射带来源的旧作品键和拆分成员，标题原样保留', () {
     const oldRoot = r'd:\电影% #';
     const newRoot = r'e:\收藏';

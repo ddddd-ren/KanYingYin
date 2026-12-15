@@ -116,9 +116,30 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
             name.toLowerCase() == _collection!.toLowerCase()),
       };
 
-  bool _pendingMatchesFilters(String key, String sourceId) =>
-      (sourceId == 'all' || key.startsWith('$sourceId|')) &&
-      (_keyword.isEmpty || key.toLowerCase().contains(_keyword.toLowerCase()));
+  bool _pendingMatchesFilters(
+    String key,
+    MediaLibraryUserState state,
+    String sourceId,
+    CloudMediaLibrary library,
+  ) {
+    if (sourceId != 'all') {
+      final originSourceId = state.origin?.sourceId;
+      if (originSourceId != null
+          ? originSourceId != sourceId
+          : !key.startsWith('$sourceId|')) {
+        return false;
+      }
+    }
+    if (!_myLibrary &&
+        _pendingCategory(key, state, library) != widget.category?.label) {
+      return false;
+    }
+    if (_keyword.isEmpty) return true;
+    final details = _pendingStateDetails(key, state, library);
+    final query = _keyword.toLowerCase();
+    return details.title.toLowerCase().contains(query) ||
+        details.description.toLowerCase().contains(query);
+  }
 
   @override
   void initState() {
@@ -509,8 +530,16 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
     final pending = states.entries
         .where((entry) =>
             !keys.contains(entry.key) &&
-            _matchesScope(entry.value) &&
-            (!_myLibrary || _pendingMatchesFilters(entry.key, sourceId)))
+            (entry.value.favorite ||
+                entry.value.watchLater ||
+                entry.value.collections.isNotEmpty) &&
+            (!_myLibrary || _matchesScope(entry.value)) &&
+            _pendingMatchesFilters(
+              entry.key,
+              entry.value,
+              sourceId,
+              library,
+            ))
         .map((entry) => entry.key)
         .toList();
     if (pending.isEmpty) return const SizedBox.shrink();
@@ -537,17 +566,39 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
               for (final key in pending)
                 SimpleDialogOption(
                   onPressed: () => Navigator.pop(context, key),
-                  child: Text(
-                    _pendingStateLabel(key, states[key]!, library),
+                  child: _pendingStateOption(
+                    context,
+                    key,
+                    states[key]!,
+                    library,
                   ),
                 ),
             ]));
     if (oldKey == null || !mounted) return;
+    final oldState = states[oldKey];
+    if (oldState == null) return;
+    final category =
+        _myLibrary ? null : _pendingCategory(oldKey, oldState, library);
+    final candidates = library.series.where((series) {
+      if (category == null) return true;
+      return _queryService
+          .categoriesForSeries(
+            series,
+            state: states[series.key],
+            mode: _classificationMode,
+          )
+          .contains(category);
+    }).toList(growable: false);
     final targetKey = await showDialog<String>(
         context: context,
         builder: (context) =>
             SimpleDialog(title: const Text('关联到当前作品'), children: [
-              for (final series in library.series)
+              if (candidates.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(24, 0, 24, 16),
+                  child: Text('没有符合此类型的作品，请到“我的片库”选择目标'),
+                ),
+              for (final series in candidates)
                 SimpleDialogOption(
                   onPressed: () => Navigator.pop(context, series.key),
                   child: Text(
@@ -567,39 +618,79 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
     }
   }
 
-  String _pendingStateLabel(
+  Widget _pendingStateOption(
+    BuildContext context,
     String key,
     MediaLibraryUserState state,
     CloudMediaLibrary library,
   ) {
+    final details = _pendingStateDetails(key, state, library);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          details.title,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        const SizedBox(height: 4),
+        Text(
+          details.description,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    );
+  }
+
+  ({String title, String description}) _pendingStateDetails(
+    String key,
+    MediaLibraryUserState state,
+    CloudMediaLibrary library,
+  ) {
+    final status = <String>[
+      if (state.favorite) '收藏',
+      if (state.watchLater) '待看',
+      if (state.collections.isNotEmpty)
+        '合集：${state.collections.take(3).join('、')}'
+            '${state.collections.length > 3 ? '等 ${state.collections.length} 个' : ''}',
+    ].join('、');
+    final category = _pendingCategory(key, state, library) ?? '类型未知';
+    final sourceName = state.origin?.sourceName.trim();
+    final source = sourceName?.isNotEmpty == true ? '来源：$sourceName' : '历史来源未知';
+    final savedAt = state.origin?.savedAt;
+    final savedAtText =
+        savedAt == null ? '保存时间未知' : '保存于 ${_formatDateTime(savedAt)}';
+    return (
+      title: _pendingStateTitle(key, state, library),
+      description: [
+        if (status.isNotEmpty) status,
+        category,
+        source,
+        savedAtText,
+      ].join(' · '),
+    );
+  }
+
+  String _pendingStateTitle(
+    String key,
+    MediaLibraryUserState state,
+    CloudMediaLibrary library,
+  ) {
+    final matchingSeries = _pendingMatchingSeries(key, state, library);
+    final titles = matchingSeries
+        .map((series) {
+          final tmdbTitle = series.tmdbTitle?.trim() ?? '';
+          return tmdbTitle.isNotEmpty ? tmdbTitle : series.title.trim();
+        })
+        .where((title) => title.isNotEmpty)
+        .toSet();
+    if (titles.length == 1) return titles.single;
+
+    final savedTitle = state.origin?.title.trim();
+    if (savedTitle?.isNotEmpty == true) return savedTitle!;
+    if (titles.length > 1) return '可能是：${titles.join('、')}';
+
     final parts = key.split('|');
-    if (parts.length >= 4 && parts[1] == 'tmdb') {
-      final tmdbId = int.tryParse(parts[3]);
-      if (tmdbId != null) {
-        final matchingSeries = library.series.where((series) {
-          final metadata = series.tmdbMetadata;
-          if (metadata != null) {
-            return metadata.id == tmdbId && metadata.mediaType.name == parts[2];
-          }
-          final seriesParts = series.key.split('|');
-          return seriesParts.length >= 4 &&
-              seriesParts[1] == 'tmdb' &&
-              seriesParts[2] == parts[2] &&
-              seriesParts[3] == parts[3];
-        });
-        final title = _titleForPendingMatches(matchingSeries);
-        if (title != null) return title;
-      }
-    }
-
-    final mediaIds = state.mediaIds.toSet();
-    if (mediaIds.isNotEmpty) {
-      final matchingSeries = library.series.where((series) => series.episodes
-          .any((episode) => mediaIds.contains(episode.stableId)));
-      final title = _titleForPendingMatches(matchingSeries);
-      if (title != null) return title;
-    }
-
     if (parts.length >= 3 && parts[1] == 'series') {
       final title = parts.skip(2).join('|').trim();
       if (title.isNotEmpty) return title;
@@ -615,17 +706,91 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
     return '片名暂不可用';
   }
 
-  String? _titleForPendingMatches(Iterable<MediaLibrarySeries> matches) {
-    final titles = matches
-        .map((series) {
-          final tmdbTitle = series.tmdbTitle?.trim() ?? '';
-          return tmdbTitle.isNotEmpty ? tmdbTitle : series.title.trim();
-        })
-        .where((title) => title.isNotEmpty)
-        .toSet();
-    if (titles.isEmpty) return null;
-    if (titles.length == 1) return titles.single;
-    return '可能是：${titles.join('、')}';
+  String? _pendingCategory(
+    String key,
+    MediaLibraryUserState state,
+    CloudMediaLibrary library,
+  ) {
+    final originCategory = state.origin?.category;
+    if (originCategory != null) return originCategory;
+    final manualCategories = state.categoryOverride;
+    if (!state.aiClassified &&
+        manualCategories != null &&
+        manualCategories.length == 1) {
+      return manualCategories.single;
+    }
+
+    final matches = _pendingMatchingSeries(key, state, library);
+    if (matches.isNotEmpty) {
+      final categories = <String>{};
+      for (final series in matches) {
+        final resolved = _queryService.categoriesForSeries(
+          series,
+          state: state,
+          mode: _classificationMode,
+        );
+        if (resolved.length != 1) return null;
+        categories.add(resolved.single);
+      }
+      if (categories.length == 1) return categories.single;
+    }
+
+    final parts = key.split('|');
+    if (parts.length >= 4 &&
+        parts[1] == 'tmdb' &&
+        int.tryParse(parts[3]) != null &&
+        parts[2] == 'movie') {
+      return MediaLibraryCategory.movie.label;
+    }
+    return null;
+  }
+
+  List<MediaLibrarySeries> _pendingMatchingSeries(
+    String key,
+    MediaLibraryUserState state,
+    CloudMediaLibrary library,
+  ) {
+    final parts = key.split('|');
+    final tmdbId =
+        parts.length >= 4 && parts[1] == 'tmdb' ? int.tryParse(parts[3]) : null;
+    final tmdbType = parts.length >= 4 && parts[1] == 'tmdb' ? parts[2] : null;
+    final mediaIds = state.mediaIds.toSet();
+    final tmdbMatches = <String, MediaLibrarySeries>{};
+    for (final series in library.series) {
+      final metadata = series.tmdbMetadata;
+      final seriesParts = series.key.split('|');
+      final tmdbMatch = tmdbId != null &&
+          tmdbType != null &&
+          (metadata != null
+              ? metadata.id == tmdbId && metadata.mediaType.name == tmdbType
+              : seriesParts.length >= 4 &&
+                  seriesParts[1] == 'tmdb' &&
+                  seriesParts[2] == tmdbType &&
+                  seriesParts[3] == '$tmdbId');
+      if (tmdbMatch) tmdbMatches[series.key] = series;
+    }
+    if (tmdbMatches.isNotEmpty) {
+      return tmdbMatches.values.toList(growable: false);
+    }
+
+    final mediaIdMatches = library.series.where((series) {
+      if (mediaIds.isEmpty ||
+          !series.episodes
+              .any((episode) => mediaIds.contains(episode.stableId))) {
+        return false;
+      }
+      if (tmdbType == null) return true;
+      final mediaType = series.tmdbMetadata?.mediaType ?? series.mediaType;
+      return mediaType?.name == tmdbType;
+    });
+    return mediaIdMatches.toList(growable: false);
+  }
+
+  String _formatDateTime(DateTime value) {
+    final date = value.toLocal();
+    String twoDigits(int part) => part.toString().padLeft(2, '0');
+    return '${date.year}-${twoDigits(date.month)}-${twoDigits(date.day)} '
+        '${twoDigits(date.hour)}:${twoDigits(date.minute)}';
   }
 
   Widget _header(

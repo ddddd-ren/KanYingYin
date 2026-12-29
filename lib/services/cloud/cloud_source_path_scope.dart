@@ -1,4 +1,5 @@
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
+import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 
 abstract final class CloudSourcePathScope {
   static String normalizePath(String path) {
@@ -36,6 +37,22 @@ abstract final class CloudSourcePathScope {
         roots: source.remoteRoots.map((root) => root.path),
         path: path,
       );
+
+  /// 将已核对的转存目录纳入扫描范围，不改变任何网盘的默认保存位置。
+  static CloudSource includeDirectory(CloudSource source, CloudRemoteRef target) {
+    final path = normalizePath(target.path);
+    final roots = source.remoteRoots.toList();
+    final index = roots.indexWhere((root) => normalizePath(root.path) == path);
+    if (index >= 0) {
+      roots[index] = target;
+    } else if (!containsSourcePath(source, path)) {
+      roots.add(target);
+    }
+    return source.copyWith(
+      rootRefs: List<CloudRemoteRef>.unmodifiable(roots),
+      rootPaths: List<String>.unmodifiable(roots.map((root) => root.path)),
+    );
+  }
 
   static bool hasRootSelectionChanged(
     CloudSource? previous,

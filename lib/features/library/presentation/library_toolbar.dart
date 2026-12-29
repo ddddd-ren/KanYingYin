@@ -113,59 +113,68 @@ class LibraryToolbar extends StatelessWidget {
                   ),
                 ),
               ));
+    final tasks = IconButton(
+      tooltip: '识别任务与变动记录',
+      icon: const Icon(Icons.assignment_outlined),
+      onPressed: () {
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(builder: (_) => const LibraryTasksPage()),
+        );
+      },
+    );
     final actions = <Widget>[
       if (filter != null) filter!,
       if (sort != null) sort!,
       if (refresh != null) refresh!,
       ...this.actions,
-      IconButton(
-        tooltip: '识别任务与变动记录',
-        icon: const Icon(Icons.assignment_outlined),
-        onPressed: () {
-          Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => const LibraryTasksPage(),
-            ),
-          );
-        },
-      ),
     ];
 
+    const sourceWidth = 220.0;
+    const searchWidth = 240.0;
+    // 为标题、数量和任务入口预留空间，操作较多时提前换行。
+    final singleRowWidth = (leading == null ? 0 : sourceWidth) +
+        (search == null ? 0 : searchWidth + 8) +
+        4 +
+        (actions.length + 4) * kMinInteractiveDimension;
     return Padding(
       key: const ValueKey<String>('library-toolbar'),
       padding: const EdgeInsets.fromLTRB(16, 12, 10, 8),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          if (constraints.maxWidth < 640) {
+          if (constraints.maxWidth < 640 ||
+              constraints.maxWidth < singleRowWidth) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                titleRow,
+                Row(children: [Expanded(child: titleRow), tasks]),
                 const SizedBox(height: 6),
                 if (search != null) ...[
                   search,
                   const SizedBox(height: 4),
                 ],
-                Row(
-                  children: [
-                    if (leading != null) Expanded(child: leading!),
-                    if (leading != null && actions.isNotEmpty)
-                      const SizedBox(width: 4),
-                    ...actions,
-                  ],
-                ),
+                if (leading != null || actions.isNotEmpty)
+                  Row(
+                    children: [
+                      if (leading != null) Expanded(child: leading!),
+                      if (leading != null && actions.isNotEmpty)
+                        const SizedBox(width: 4),
+                      ...actions,
+                    ],
+                  ),
               ],
             );
           }
           return Row(
             children: [
               Expanded(child: titleRow),
-              if (leading != null) SizedBox(width: 220, child: leading!),
+              if (leading != null)
+                SizedBox(width: sourceWidth, child: leading!),
               if (search != null) ...[
                 const SizedBox(width: 8),
-                SizedBox(width: 240, child: search),
+                SizedBox(width: searchWidth, child: search),
               ],
               const SizedBox(width: 4),
+              tasks,
               ...actions,
             ],
           );

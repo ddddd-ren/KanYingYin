@@ -1,9 +1,89 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/features/library/presentation/directory_address_dropdown.dart';
 
 void main() {
+  testWidgets('上次跳转尚未结束也能重新编辑并提交，晚到响应不覆盖新地址', (tester) async {
+    final first = Completer<String?>();
+    final submitted = <String>[];
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: DirectoryAddressDropdown(
+      currentPath: r'D:\',
+      enabled: true,
+      loadChildren: (_) async => const [],
+      onChildSelected: (_) {},
+      onSubmitted: (path) async {
+        submitted.add(path);
+        if (submitted.length == 1) return first.future;
+        return null;
+      },
+    ))));
+    final field = find.byKey(const ValueKey('directory-address'));
+    await tester.enterText(field, r'Z:\慢盘');
+    await tester.testTextInput.receiveAction(TextInputAction.go);
+    await tester.pump();
+    expect(tester.widget<TextField>(field).enabled, isTrue);
+    await tester.enterText(field, r'E:\电影');
+    await tester.testTextInput.receiveAction(TextInputAction.go);
+    await tester.pump();
+    first.complete('目录不存在或无法访问');
+    await tester.pumpAndSettle();
+    expect(submitted, [r'Z:\慢盘', r'E:\电影']);
+    expect(tester.widget<TextField>(field).controller!.text, r'E:\电影');
+    expect(find.text('目录不存在或无法访问'), findsNothing);
+  });
+
+  testWidgets('慢目录更新时保留正在输入的地址，Esc 恢复实际目录', (tester) async {
+    Widget page(String path) => MaterialApp(
+            home: Scaffold(
+                body: DirectoryAddressDropdown(
+          currentPath: path,
+          enabled: true,
+          loadChildren: (_) async => const [],
+          onChildSelected: (_) {},
+          onSubmitted: (_) async => null,
+        )));
+    await tester.pumpWidget(page(r'D:\'));
+    final field = find.byKey(const ValueKey('directory-address'));
+    await tester.enterText(field, r'E:\草稿');
+    await tester.pumpWidget(page(r'Z:\加载完成'));
+    expect(tester.widget<TextField>(field).controller!.text, r'E:\草稿');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(tester.widget<TextField>(field).controller!.text, r'Z:\加载完成');
+  });
+
+  testWidgets('子目录卡住时可立即切换已添加目录，返回后不重开菜单', (tester) async {
+    final children = Completer<List<DirectoryNavigationItem>>();
+    String? selected;
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: DirectoryAddressDropdown(
+      currentPath: r'Z:\',
+      enabled: true,
+      savedDirectories: const [
+        DirectoryNavigationItem(label: '本地电影', path: r'D:\电影')
+      ],
+      loadChildren: (_) => children.future,
+      onChildSelected: (item) => selected = item.path,
+      onSubmitted: (_) async => null,
+    ))));
+    await tester.tap(find.byTooltip('选择目录与子文件夹'));
+    await tester.pumpAndSettle();
+    expect(find.text('正在读取子文件夹…'), findsOneWidget);
+    await tester.tap(find.text('本地电影'));
+    await tester.pump();
+    expect(selected, r'D:\电影');
+    children.complete(
+        const [DirectoryNavigationItem(label: '过期文件夹', path: r'Z:\过期')]);
+    await tester.pumpAndSettle();
+    expect(find.text('过期文件夹'), findsNothing);
+    expect(find.text('已添加目录'), findsNothing);
+  });
+
   testWidgets('路径框下拉直接子文件夹且保留 Enter 跳转', (tester) async {
     String? selected;
     String? submitted;

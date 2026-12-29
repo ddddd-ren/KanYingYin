@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'package:kanyingyin/features/resource_search/magnet_transfers.dart';
+import 'package:kanyingyin/features/resource_search/seed_artwork.dart';
+import 'package:kanyingyin/features/resource_search/seed_image_loader.dart';
+import 'package:kanyingyin/services/cloud/cloud_source_root_refresh_coordinator.dart';
 import 'package:kanyingyin/features/library/application/media_ai_classifier.dart';
 import 'package:kanyingyin/features/library/application/media_library_classification.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state_repository.dart';
@@ -38,6 +42,7 @@ import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_ai_search_assist.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_credentials.dart';
+import 'package:kanyingyin/utils/proxy_cache_manager.dart';
 
 /// 注册网盘媒体库、索引和 TMDB 协调依赖。
 void registerCloudBindings(Injector i) {
@@ -96,6 +101,28 @@ void registerCloudBindings(Injector i) {
       credentialStore: Modular.get<CloudCredentialStore>(),
     ),
   );
+  i.addLazySingleton<SeedImageLoader>(
+      () => SeedImageLoader(disk: ProxyCacheManager.instance),
+      config: BindConfig(onDispose: (loader) => loader.dispose()));
+  i.addLazySingleton<SeedArtwork>(() => SeedArtwork(
+        readImage: Modular.get<SeedImageLoader>().load,
+        client: () {
+          final key = Modular.get<TmdbApiKeyProvider>().read();
+          if (key.isEmpty) return null;
+          return Modular.get<TmdbClientContextRegistry>().clientFor(key);
+        },
+        options: _tmdbScrapeOptions,
+      ));
+  i.addLazySingleton<MagnetTransfers>(
+      () => MagnetTransfers(
+            settings: Modular.get<TypedSettings>(),
+            sources: Modular.get<CloudSourceRepository>(),
+            credentials: Modular.get<CloudCredentialStore>(),
+            refreshSource: (id) =>
+                Modular.get<CloudSourceRootRefreshCoordinator>()
+                    .refreshSource(id),
+          ),
+      config: BindConfig(onDispose: (service) => service.dispose()));
   i.addSingleton<ConfigurationArchiveCodec>(ConfigurationArchiveCodec.new);
   i.addSingleton<ConfigurationUserDataStore>(
       () => SettingsConfigurationUserDataStore(Modular.get<TypedSettings>()));

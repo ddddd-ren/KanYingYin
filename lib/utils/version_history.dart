@@ -27,6 +27,53 @@ class VersionHistory {
 /// 区段拆分到 part 文件，展开顺序与原列表完全一致，不得重排。
 const List<VersionHistory> versionHistoryList = [
   VersionHistory(
+    version: '2.1.250',
+    date: '2026-12-29',
+    isPrerelease: true,
+    changes: [
+      'Windows 测试版新增 115 网盘。填写已获批的 115 开放平台 AppID 后，可用手机扫码授权并选择媒体目录',
+      '支持扫描 115 视频、匹配 TMDB 海报、原画播放和断点续播',
+      '「资源搜索」可在夸克和 115 之间切换，按网盘分别记住电影、电视剧和动漫目录',
+      '115 磁力链接按整包下载。确认前可查看剩余配额，在「转存任务」查看进度或重试，核对文件后可自动入库',
+      '仅支持磁力链接，不接受网盘分享链接。不会修改、移动或删除已有的原始视频和字幕',
+    ],
+  ),
+  VersionHistory(
+    version: '2.1.249',
+    date: '2026-12-28',
+    isPrerelease: true,
+    changes: [
+      '修复 Windows 测试版「资源搜索」中 SeedHub 有磁力资源却显示 0 条的问题',
+      '选择版本后可跟随站点跳转，核对所选磁力链接。遇到站点验证时，请按提示完成验证后重新读取',
+      '磁力列表读取失败时会提示重试，网盘分享链接仍会自动排除',
+      '本次更新不会修改、移动或删除已有的原始视频和字幕',
+    ],
+  ),
+  VersionHistory(
+    version: '2.1.248',
+    date: '2026-12-28',
+    isPrerelease: true,
+    changes: [
+      '修复 Windows 测试版「资源搜索」中 SeedHub 海报不显示的问题，支持延迟加载的封面',
+      '站点封面加载失败时，如果已配置 TMDB，会按片名、年份和类型查找匹配的海报',
+      '详情优先显示横向背景图，没有合适的背景图时沿用海报',
+      '图片加载失败不影响选择磁力版本或转存到网盘。不会修改、移动或删除已有的原始视频和字幕',
+    ],
+  ),
+  VersionHistory(
+    version: '2.1.247',
+    date: '2026-12-28',
+    isPrerelease: true,
+    changes: [
+      'Windows 测试版新增「资源搜索」，可在 SeedHub 搜索片名，按大小、清晰度和更新时间挑选磁力版本',
+      '支持直接粘贴磁力链接，选择夸克网盘目录并勾选视频和字幕，确认后由夸克下载',
+      '电影、动漫和电视剧可分别记住保存目录，也可仅更改本次保存位置',
+      '可在「转存任务」查看进度和重试，开启自动入库后会先核对网盘文件，再更新媒体库',
+      '修复缩小窗口时网盘媒体库工具栏按钮挤出窗口的问题',
+      '请仅保存有权使用的资源。不会修改、移动或删除已有的原始视频和字幕',
+    ],
+  ),
+  VersionHistory(
     version: '2.1.246',
     date: '2026-12-15',
     isPrerelease: true,
@@ -624,6 +671,20 @@ List<VersionHistory> versionHistoryForCurrent(
   String currentVersion, {
   AppPlatformKind? platform,
 }) {
+  if (const {'2.1.250', '2.1.249', '2.1.248', '2.1.247'}.contains(currentVersion) &&
+      platform == AppPlatformKind.android) {
+    return <VersionHistory>[
+      VersionHistory(
+        version: currentVersion,
+        date: currentVersion == '2.1.250' ? '2026-12-29' : '2026-12-28',
+        isPrerelease: true,
+        changes: const [
+          '本轮仅同步手机版本配置，不交付 Android 安装包',
+          '本次更新不会修改、移动或删除已有的原始视频和字幕',
+        ],
+      ),
+    ];
+  }
   if (currentVersion == '2.1.246' && platform == AppPlatformKind.android) {
     return const <VersionHistory>[
       VersionHistory(

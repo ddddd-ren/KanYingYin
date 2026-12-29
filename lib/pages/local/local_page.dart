@@ -1,6 +1,5 @@
 import 'package:mobx/mobx.dart' show ReactionDisposer, reaction;
 import 'package:file_picker/file_picker.dart';
-import 'dart:io';
 import 'package:kanyingyin/pages/menu/adaptive_navigation_shell.dart';
 
 import 'package:flutter/material.dart';
@@ -69,6 +68,7 @@ class _LocalPageState extends State<LocalPage>
       Modular.get<LocalVideoController>();
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
+  final TextEditingController _addressController = TextEditingController();
   final LocalSeriesGrouper _seriesGrouper = const LocalSeriesGrouper();
   final LibraryMediaViewDataBuilder _mediaViewDataBuilder =
       const LibraryMediaViewDataBuilder();
@@ -81,6 +81,7 @@ class _LocalPageState extends State<LocalPage>
       MediaClassificationMode.conservative;
   CloudMediaLibrary? _pathLibrary;
   late final ReactionDisposer _disposeIndexReaction;
+  late final ReactionDisposer _disposeDirectoryReaction;
   int _classificationLoad = 0;
   int _reconciledVersion = 0;
 
@@ -92,6 +93,11 @@ class _LocalPageState extends State<LocalPage>
     super.initState();
     _disposeIndexReaction = reaction((_) => localController.cachedIndexVersion,
         (_) => _reloadClassifications());
+    _disposeDirectoryReaction =
+        reaction((_) => localController.currentPath, (_) {
+      if (_scrollController.hasClients) _scrollController.jumpTo(0);
+      if (_searchController.text.isNotEmpty) _clearSearch();
+    });
     localController.init();
     MediaLibraryUserStateRepository.changes.addListener(_reloadClassifications);
     _reloadClassifications();
@@ -100,10 +106,12 @@ class _LocalPageState extends State<LocalPage>
   @override
   void dispose() {
     _disposeIndexReaction();
+    _disposeDirectoryReaction();
     MediaLibraryUserStateRepository.changes
         .removeListener(_reloadClassifications);
     _scrollController.dispose();
     _searchController.dispose();
+    _addressController.dispose();
     _classificationChanges.dispose();
     super.dispose();
   }
@@ -317,27 +325,17 @@ class _LocalPageState extends State<LocalPage>
     Modular.to.pushNamed('/video/');
   }
 
-  Future<void> _enterDirectory(String path) async {
-    await localController.navigateTo(path);
-    if (_scrollController.hasClients) {
-      _scrollController.jumpTo(0);
-    }
-  }
+  Future<void> _enterDirectory(String path) => localController.navigateTo(path);
 
   Future<String?> _submitDirectoryAddress(String rawPath) async {
     final path = normalizeLibraryPathAddress(rawPath);
     if (path.isEmpty) return '请输入文件夹地址';
-    try {
-      final type = await FileSystemEntity.type(path, followLinks: true);
-      if (type == FileSystemEntityType.file) return '请输入文件夹地址';
-      if (type != FileSystemEntityType.directory) {
-        return '目录不存在或无法访问';
-      }
-    } on FileSystemException {
-      return '目录不存在或无法访问';
-    }
-    await _enterDirectory(path);
-    return localController.currentPath == path ? null : '目录不存在或无法访问';
+    return localController.submitDirectoryAddress(
+      path,
+      isCancelled: () =>
+          !mounted ||
+          normalizeLibraryPathAddress(_addressController.text) != path,
+    );
   }
 
   Future<List<DirectoryNavigationItem>> _loadChildDirectories(
@@ -357,13 +355,14 @@ class _LocalPageState extends State<LocalPage>
   }
 
   Future<void> _pickDirectory() async {
+    final path = normalizeLibraryPathAddress(_addressController.text);
+    FocusScope.of(context).unfocus();
     final result = await LocalDirectoryPickerPage.pick(
       context,
-      initialPath: localController.currentPath.isEmpty
-          ? null
-          : localController.currentPath,
+      initialPath: path.isEmpty ? null : path,
+      addingToLibrary: true,
     );
-    if (result == null) {
+    if (!mounted || result == null) {
       return;
     }
     if (result.location.isDocument) {
@@ -373,14 +372,7 @@ class _LocalPageState extends State<LocalPage>
       );
       return;
     }
-    final selected =
-        await localController.setRootDirectory(result.location.value);
-    if (!selected) {
-      return;
-    }
-    if (_scrollController.hasClients) {
-      _scrollController.jumpTo(0);
-    }
+    await localController.setRootDirectory(result.location.value);
   }
 
   Future<void> _confirmRemoveMediaSource(LocalMediaSource source) async {
@@ -1040,8 +1032,11 @@ class _LocalPageState extends State<LocalPage>
                       data: _pathBarData(),
                       sourceMenu: _sourceMenu(),
                       searchController: _searchController,
+                      addressController: _addressController,
                       onPickDirectory: _pickDirectory,
                       onRefresh: localController.refresh,
+                      onCancelDirectoryScan:
+                          localController.cancelDirectoryScan,
                       onSort: localController.toggleSort,
                       onSearchChanged: (value) => setState(() {
                         _searchKeyword = value.trim().toLowerCase();
@@ -1121,8 +1116,8 @@ class _LocalPageState extends State<LocalPage>
           !localController.isIndexingLibrary &&
           localController.mediaSources.isNotEmpty,
       canOpenLibrary: localController.mediaLibraryVideoCount > 0,
-      canNavigateUp:
-          !localController.isLoading && localController.currentPath.isNotEmpty,
+      canNavigateUp: localController.currentPath.isNotEmpty &&
+          p.dirname(localController.currentPath) != localController.currentPath,
       canReadMediaInfo: !localController.isLoading &&
           !localController.isFetchingMediaInfo &&
           localController.currentPath.isNotEmpty,
@@ -1181,6 +1176,10 @@ class _LocalPageState extends State<LocalPage>
             '${(localController.libraryIndexProgressValue * 100).clamp(0, 100).round()}%',
       );
     }
+    if (localController.isLoading) {
+      return const LibraryDirectoryStatusViewData(
+          kind: LibraryDirectoryStatusKind.loading, label: '正在扫描当前目录，可随时切换文件夹');
+    }
     if (localController.libraryIndexFailures.isNotEmpty ||
         localController.libraryIndexChanges.isNotEmpty) {
       return LibraryDirectoryStatusViewData(
@@ -1226,9 +1225,9 @@ class _LocalPageState extends State<LocalPage>
               ? '${localController.thumbnailCurrent}/${localController.thumbnailTotal}'
               : '');
     }
-    if (localController.isLoading) {
+    if (localController.directoryScanStopped) {
       return const LibraryDirectoryStatusViewData(
-          kind: LibraryDirectoryStatusKind.loading, label: '加载中...');
+          kind: LibraryDirectoryStatusKind.idle, label: '已停止扫描当前目录');
     }
     final groups = _visibleGroups(localController.items);
     final videos =
@@ -1261,6 +1260,7 @@ class _LocalPageState extends State<LocalPage>
       data: LibraryMediaGridViewData(
         currentPath: localController.currentPath,
         isLoading: localController.isLoading,
+        scanStopped: localController.directoryScanStopped,
         errorMessage: localController.errorMessage,
         recognitionDescription: MediaRecognitionSettings.describeThreshold(
           localController.lastDirectoryScan?.minSizeBytes ??

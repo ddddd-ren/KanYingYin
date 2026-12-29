@@ -5,6 +5,9 @@ import 'package:kanyingyin/services/cloud/baidu/baidu_drive_client.dart';
 import 'package:kanyingyin/services/cloud/baidu/baidu_range_remote_reader.dart';
 import 'package:kanyingyin/services/cloud/range/cloud_range_remote_reader.dart';
 import 'package:kanyingyin/services/cloud/openlist/openlist_client.dart';
+import 'package:kanyingyin/services/cloud/p115/p115_api.dart';
+import 'package:kanyingyin/services/cloud/p115/p115_drive_client.dart';
+import 'package:kanyingyin/services/cloud/range/signed_url_range_reader.dart';
 import 'package:kanyingyin/services/cloud/quark/quark_drive_client.dart';
 import 'package:kanyingyin/services/cloud/quark/quark_range_remote_reader.dart';
 import 'package:kanyingyin/services/cloud/xunlei/xunlei_drive_client.dart';
@@ -34,6 +37,8 @@ class CloudProviderRegistry {
           CloudSourceType.quark: _createQuarkClient,
           CloudSourceType.baidu: _createBaiduClient,
           CloudSourceType.xunlei: _createXunleiClient,
+          CloudSourceType.p115: (source, store, _) =>
+              P115DriveClient(P115Session(source.id, store)),
           ...clientFactories,
         },
         _rangeReaderFactories =
@@ -41,6 +46,7 @@ class CloudProviderRegistry {
           CloudSourceType.quark: _createQuarkRangeReader,
           CloudSourceType.baidu: _createBaiduRangeReader,
           CloudSourceType.xunlei: _createXunleiRangeReader,
+          CloudSourceType.p115: _create115RangeReader,
           ...rangeReaderFactories,
         };
 
@@ -87,6 +93,7 @@ class CloudProviderRegistry {
         CloudSourceType.quark => '夸克网盘',
         CloudSourceType.baidu => '百度网盘',
         CloudSourceType.xunlei => '迅雷网盘',
+        CloudSourceType.p115 => '115 网盘',
       };
 
   bool supportsSelfSignedCertificate(CloudSourceType type) =>
@@ -109,6 +116,10 @@ class CloudProviderRegistry {
           ),
         CloudSourceType.xunlei => source.copyWith(
             baseUrl: 'https://pan.xunlei.com',
+            allowSelfSignedCertificate: false,
+          ),
+        CloudSourceType.p115 => source.copyWith(
+            baseUrl: P115Api.origin,
             allowSelfSignedCertificate: false,
           ),
       };
@@ -145,6 +156,16 @@ class CloudProviderRegistry {
             form: form,
             existing: existing,
           ),
+        CloudSourceType.p115 => form.isEmpty && endpointUnchanged && existing != null
+            ? existing
+            : CloudCredential(
+                clientId: form.clientId,
+                userId: form.userId,
+                accountLabel: form.accountLabel,
+                accessToken: form.accessToken,
+                refreshToken: form.refreshToken,
+                accessTokenExpiresAt: form.accessTokenExpiresAt,
+              ),
       };
 
   String errorMessage(
@@ -160,6 +181,18 @@ class CloudProviderRegistry {
           '百度网盘授权无效或已失效',
         (CloudSourceType.xunlei, CloudDriveErrorType.authentication) =>
           '迅雷登录已失效，请重新登录',
+        (CloudSourceType.p115, CloudDriveErrorType.authentication) =>
+          '115 授权已失效，请重新扫码',
+        (CloudSourceType.p115, CloudDriveErrorType.permission) =>
+          error.message ?? '请检查 115 应用授权和账号权限',
+        (CloudSourceType.p115, CloudDriveErrorType.expiredLink) =>
+          '115 二维码已失效，请重新获取',
+        (CloudSourceType.p115, CloudDriveErrorType.notFound) =>
+          '115 目录或文件不存在',
+        (CloudSourceType.p115, CloudDriveErrorType.insufficientSpace) =>
+          '115 网盘空间不足',
+        (CloudSourceType.p115, CloudDriveErrorType.taskFailed) =>
+          '115 拒绝了云下载任务，请检查目录和链接',
         (CloudSourceType.xunlei, CloudDriveErrorType.invalidPassword) =>
           '迅雷密码错误，请重新输入',
         (CloudSourceType.xunlei, CloudDriveErrorType.verificationRequired) =>
@@ -355,6 +388,19 @@ class CloudProviderRegistry {
   }) =>
       XunleiRangeRemoteReader(
         resource: _toCloudRangeResource(resource),
+        refreshResource: () async =>
+            _toCloudRangeResource(await refreshResource()),
+      );
+
+  static CloudRangeRemoteReader _create115RangeReader({
+    required CloudSource source,
+    required CloudPlaybackResource resource,
+    required Future<CloudPlaybackResource> Function() refreshResource,
+    required CloudCredentialStore credentialStore,
+  }) =>
+      SignedUrlRangeRemoteReader(
+        resource: _toCloudRangeResource(resource),
+        uriValidator: P115DriveClient.trustedDownload,
         refreshResource: () async =>
             _toCloudRangeResource(await refreshResource()),
       );

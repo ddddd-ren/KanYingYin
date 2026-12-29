@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -108,6 +109,66 @@ void main() {
 
     expect(find.text('无法读取该目录，移动硬盘可能已断开'), findsOneWidget);
     expect(find.text('返回磁盘列表'), findsOneWidget);
+  });
+
+  testWidgets('添加文件夹时可直接跳过慢盘，旧目录读取结束不会抢回地址', (tester) async {
+    final slow = Completer<List<String>>();
+    final address = find.byKey(const ValueKey('local-directory-address'));
+    final select = find.byKey(const ValueKey('select-current'));
+    await tester.pumpWidget(MaterialApp(
+      home: LocalDirectoryPickerPage(
+        initialPath: r'Z:\',
+        addingToLibrary: true,
+        directoryLoader: (path) async {
+          if (path == r'Z:\') return slow.future;
+          return [r'D:\电影\新片'];
+        },
+      ),
+    ));
+    await tester.pump();
+    expect(find.textContaining('扫描整个磁盘'), findsOneWidget);
+    expect(tester.widget<TextButton>(select).onPressed, isNull);
+    await tester.enterText(address, r'D:\电影');
+    await tester.testTextInput.receiveAction(TextInputAction.go);
+    await tester.pumpAndSettle();
+    expect(find.text('新片'), findsOneWidget);
+    expect(find.text('添加到媒体库'), findsOneWidget);
+    expect(tester.widget<TextButton>(select).onPressed, isNotNull);
+    slow.complete([r'Z:\旧片']);
+    await tester.pumpAndSettle();
+    expect(find.text('旧片'), findsNothing);
+    expect(tester.widget<TextField>(address).controller!.text, r'D:\电影');
+    await tester.enterText(address, r'F:\草稿');
+    await tester.pump();
+    expect(tester.widget<TextButton>(select).onPressed, isNull);
+  });
+
+  testWidgets('加载时可返回磁盘列表，列表晚到也不覆盖手输草稿', (tester) async {
+    final slow = Completer<List<String>>();
+    final drives = Completer<List<String>>();
+    final address = find.byKey(const ValueKey('local-directory-address'));
+    await tester.pumpWidget(MaterialApp(
+      home: LocalDirectoryPickerPage(
+        initialPath: r'Z:\动漫',
+        directoryLoader: (_) => slow.future,
+        driveRootsProvider: () => drives.future,
+      ),
+    ));
+    await tester.pump();
+    await tester.tap(find.byTooltip('磁盘列表'));
+    await tester.pump();
+    await tester.enterText(address, r'E:\电影');
+    drives.complete([r'D:\']);
+    slow.complete([r'Z:\动漫\过期']);
+    await tester.pumpAndSettle();
+    expect(find.text(r'D:\'), findsOneWidget);
+    expect(find.text('过期'), findsNothing);
+    expect(tester.widget<TextField>(address).controller!.text, r'E:\电影');
+    expect(
+        tester
+            .widget<TextButton>(find.byKey(const ValueKey('select-current')))
+            .onPressed,
+        isNull);
   });
 
   testWidgets('地址栏按 Enter 跳转并同步成功路径', (tester) async {

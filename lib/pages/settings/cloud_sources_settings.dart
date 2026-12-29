@@ -100,7 +100,7 @@ class _CloudSourcesSettingsPageState extends State<CloudSourcesSettingsPage> {
     final capabilities = widget.capabilities ?? detectAppPlatform();
     return KSettingsScaffold(
       title: '网盘数据源',
-      description: '管理个人夸克、百度、迅雷与 OpenList 网盘媒体来源；OpenList 功能仍在调试。',
+      description: '管理个人夸克、115、百度、迅雷与 OpenList 网盘媒体来源。OpenList 功能仍在调试。',
       body: _controller.loading
           ? ListView.builder(
               padding: const EdgeInsets.all(24),
@@ -210,6 +210,10 @@ class _CloudSourcesSettingsPageState extends State<CloudSourcesSettingsPage> {
                           child: Text('添加夸克网盘'),
                         ),
                         PopupMenuItem(
+                          value: CloudSourceType.p115,
+                          child: Text('添加 115 网盘'),
+                        ),
+                        PopupMenuItem(
                           value: CloudSourceType.baidu,
                           child: Text('添加百度网盘'),
                         ),
@@ -310,6 +314,7 @@ class _CloudSourcesSettingsPageState extends State<CloudSourcesSettingsPage> {
         CloudSourceType.quark => '/settings/cloud-sources/quark/edit',
         CloudSourceType.baidu => '/settings/cloud-sources/baidu/edit',
         CloudSourceType.xunlei => '/settings/cloud-sources/xunlei/edit',
+        CloudSourceType.p115 => '/settings/cloud-sources/115/edit',
       };
 }
 

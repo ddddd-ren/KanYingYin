@@ -107,7 +107,7 @@ class SettingsHubContent extends StatelessWidget {
               onPressed: (_) => onOpenPath('/settings/cloud-sources'),
               leading: const Icon(Icons.cloud_outlined),
               title: text('网盘数据源'),
-              description: text('添加和管理 OpenList、夸克与百度网盘媒体来源'),
+              description: text('添加和管理夸克、115、百度、迅雷与 OpenList 网盘媒体来源'),
             ),
             KSettingsTile<void>.navigation(
               onPressed: (_) => onOpenPath('/settings/media-recognition'),

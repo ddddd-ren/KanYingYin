@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/modules/local/local_file_item.dart';
+import 'package:kanyingyin/services/file_system_media_entry_provider.dart';
 import 'package:kanyingyin/services/local_media_scanner.dart';
 import 'package:kanyingyin/services/local_media_entry_provider.dart';
 import 'package:kanyingyin/modules/local/media_location.dart';
@@ -46,6 +47,39 @@ void main() {
         ascending: true);
     expect(result.items, hasLength(128));
     expect(responded, isTrue);
+  });
+
+  test('批量扫描收到取消信号后停止处理，不交付残缺的成功结果', () async {
+    var cancelled = false;
+    final provider = _CachedDirectoryProvider(() => cancelled = true);
+    final scanner = LocalMediaScanner(
+        entryProviders: [provider], minRecognizedVideoSizeBytes: 0);
+    await expectLater(
+      scanner.scanLocation(
+        MediaLocation.document(
+            uri: 'content://test/root', treeUri: 'content://test/root'),
+        sortMode: LocalSortMode.name,
+        ascending: true,
+        isCancelled: () => cancelled,
+      ),
+      throwsA(isA<LocalDirectoryScanCancelled>()),
+    );
+    expect(cancelled, isTrue);
+  });
+
+  test('文件系统枚举收到停止信号后不再逐个读取剩余文件属性', () async {
+    final dir = await Directory.systemTemp.createTemp('scan_stop_');
+    addTearDown(() => dir.delete(recursive: true));
+    for (var index = 0; index < 5; index++) {
+      await File('${dir.path}/$index.mkv').writeAsString('video');
+    }
+    var checks = 0;
+    final entries = await const FileSystemMediaEntryProvider().listChildren(
+      MediaLocation.file(dir.path),
+      isCancelled: () => ++checks > 1,
+    );
+    expect(entries, hasLength(1));
+    expect(checks, 2);
   });
 
   test('同一扫描器再次扫描发现新增 Subs 字幕', () async {

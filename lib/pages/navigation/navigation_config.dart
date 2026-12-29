@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_modular/flutter_modular.dart';
+import 'package:kanyingyin/core/app_version.dart';
 import 'package:kanyingyin/features/history/presentation/history_module.dart';
 import 'package:kanyingyin/features/library/application/media_library_category.dart';
 import 'package:kanyingyin/features/library/media_category_module.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resources_module.dart';
+import 'package:kanyingyin/pages/cloud/resource_search/resource_search_page.dart';
+import 'package:kanyingyin/platform/app_platform_io.dart';
 import 'package:kanyingyin/pages/local/local_module.dart';
 import 'package:kanyingyin/pages/my/my_module.dart';
 
@@ -28,6 +31,10 @@ class NavigationDestinationConfig {
 
   String get defaultStartupPath => '/tab$path/';
 }
+
+// 资源搜索及任务恢复只在 Windows 测试版开放。
+final resourceSearchAvailable =
+    AppVersion.current.startsWith('2.') && detectAppPlatform().isWindows;
 
 final appNavigationDestinations = <NavigationDestinationConfig>[
   NavigationDestinationConfig(
@@ -71,6 +78,16 @@ final appNavigationDestinations = <NavigationDestinationConfig>[
     selectedIcon: Icons.cloud_rounded,
     moduleBuilder: CloudResourcesModule.new,
   ),
+  if (resourceSearchAvailable)
+    NavigationDestinationConfig(
+      path: '/resource-search',
+      label: '资源搜索',
+      icon: Icons.search_outlined,
+      selectedIcon: Icons.search_rounded,
+      moduleBuilder: ResourceSearchModule.new,
+      showInBottomNavigation: false,
+      canBeStartupPage: false,
+    ),
   NavigationDestinationConfig(
     path: '/my-library',
     label: '我的片库',

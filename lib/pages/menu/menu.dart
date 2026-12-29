@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kanyingyin/bean/widget/embedded_native_control_area.dart';
 import 'package:kanyingyin/features/settings/application/typed_settings.dart';
+import 'package:kanyingyin/features/resource_search/magnet_transfers.dart';
 import 'package:kanyingyin/features/tv/presentation/tv_back_navigation_guard.dart';
 import 'package:kanyingyin/pages/navigation/navigation_config.dart';
 import 'package:kanyingyin/bean/dialog/dialog_helper.dart';
@@ -95,6 +96,19 @@ class NavigationBarState extends ChangeNotifier {
 }
 
 class _ScaffoldMenu extends State<ScaffoldMenu> {
+  @override
+  void initState() {
+    super.initState();
+    if (resourceSearchAvailable) {
+      final history = Modular.get<TypedSettings>().readRaw(
+        SettingBoxKey.quarkMagnetHistory,
+      );
+      if (history is List && history.isNotEmpty) {
+        Modular.get<MagnetTransfers>();
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ChangeNotifierProvider(

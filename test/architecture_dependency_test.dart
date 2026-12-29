@@ -334,11 +334,12 @@ import 'package:flutter_modular/flutter_modular.dart';
     expect(forbidden, isEmpty, reason: _formatImports(forbidden));
   });
 
-  test('四种网盘目录选择入口复用统一页面', () {
+  test('五种网盘目录选择入口复用统一页面', () {
     for (final relativePath in const <String>[
       'pages/cloud/quark/quark_directory_picker.dart',
       'pages/cloud/baidu/baidu_directory_picker.dart',
       'pages/cloud/xunlei/xunlei_directory_picker.dart',
+      'pages/cloud/p115/p115_directory_picker.dart',
       'pages/cloud/openlist_directory_picker.dart',
     ]) {
       final source = File(
@@ -353,7 +354,7 @@ import 'package:flutter_modular/flutter_modular.dart';
   });
 
   test('网盘供应商适配器不跨供应商依赖，core 不反向依赖供应商', () {
-    const providers = <String>['baidu', 'quark', 'xunlei', 'openlist'];
+    const providers = <String>['baidu', 'quark', 'xunlei', 'openlist', 'p115'];
     for (final provider in providers) {
       final directory = Directory(
         '${libDirectory.path}${Platform.pathSeparator}services'
@@ -385,7 +386,7 @@ import 'package:flutter_modular/flutter_modular.dart';
         .where(
           (import) =>
               _isProjectUri(import.uri) &&
-              RegExp(r'^lib/services/cloud/(?:baidu|quark|xunlei|openlist)/')
+              RegExp(r'^lib/services/cloud/(?:baidu|quark|xunlei|openlist|p115)/')
                   .hasMatch(import.uri),
         )
         .toList(growable: false);

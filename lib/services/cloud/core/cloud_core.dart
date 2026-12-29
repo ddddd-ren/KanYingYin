@@ -14,3 +14,4 @@ export '../range/cloud_range_relay_protocol.dart';
 export '../range/cloud_range_relay_service.dart';
 export '../range/cloud_range_relay_session.dart';
 export '../range/cloud_range_remote_reader.dart';
+export '../range/signed_url_range_reader.dart';

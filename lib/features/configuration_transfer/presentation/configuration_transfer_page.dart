@@ -590,6 +590,7 @@ class _ConfigurationTransferPageState extends State<ConfigurationTransferPage> {
         CloudSourceType.quark => '夸克',
         CloudSourceType.baidu => '百度',
         CloudSourceType.xunlei => '迅雷',
+        CloudSourceType.p115 => '115 网盘',
       };
 
   static String _dateStamp() {

@@ -37,6 +37,7 @@ import 'package:kanyingyin/pages/cloud/openlist_source_editor.dart';
 import 'package:kanyingyin/pages/cloud/quark/quark_source_editor.dart';
 import 'package:kanyingyin/pages/cloud/quark/quark_share_import_page.dart';
 import 'package:kanyingyin/pages/cloud/baidu/baidu_source_editor.dart';
+import 'package:kanyingyin/pages/cloud/p115/p115_source_editor.dart';
 import 'package:kanyingyin/pages/cloud/xunlei/xunlei_source_editor.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/pages/local/local_controller.dart';
@@ -257,6 +258,17 @@ class SettingsModule extends Module {
       "/cloud-sources/quark/edit",
       child: (_) => QuarkSourceEditorPage(
         controller: Modular.get<CloudLibraryController>(),
+        onRootSelectionChanged:
+            Modular.get<CloudSourceRootRefreshCoordinator>().refreshSource,
+        source: r.args.data is CloudSource ? r.args.data as CloudSource : null,
+      ),
+    );
+    _child(
+      r,
+      "/cloud-sources/115/edit",
+      child: (_) => P115SourceEditorPage(
+        controller: Modular.get<CloudLibraryController>(),
+        credentialStore: Modular.get<CloudCredentialStore>(),
         onRootSelectionChanged:
             Modular.get<CloudSourceRootRefreshCoordinator>().refreshSource,
         source: r.args.data is CloudSource ? r.args.data as CloudSource : null,

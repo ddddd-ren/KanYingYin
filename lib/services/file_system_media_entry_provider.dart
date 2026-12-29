@@ -18,8 +18,9 @@ class FileSystemMediaEntryProvider implements LocalMediaEntryProvider {
 
   @override
   Future<List<LocalMediaEntry>> listChildren(
-    MediaLocation directory,
-  ) async {
+    MediaLocation directory, {
+    bool Function()? isCancelled,
+  }) async {
     if (!supports(directory)) {
       throw const FileSystemException('不支持该媒体位置');
     }
@@ -27,6 +28,7 @@ class FileSystemMediaEntryProvider implements LocalMediaEntryProvider {
     await for (final entity in Directory(directory.value).list(
       followLinks: false,
     )) {
+      if (isCancelled?.call() == true) break;
       if (entity is Link) continue;
       final stat = await entity.stat();
       entries.add(

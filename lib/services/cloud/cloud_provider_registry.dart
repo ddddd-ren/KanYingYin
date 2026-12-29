@@ -47,6 +47,7 @@ class CloudProviderRegistry {
           CloudSourceType.baidu: _createBaiduRangeReader,
           CloudSourceType.xunlei: _createXunleiRangeReader,
           CloudSourceType.p115: _create115RangeReader,
+          CloudSourceType.openList: _create115RangeReader,
           ...rangeReaderFactories,
         };
 
@@ -231,6 +232,11 @@ class CloudProviderRegistry {
     required CloudCredential? existing,
     required bool endpointUnchanged,
   }) {
+    // 表单已在临时存储中验证过，调用方写入或发送前还会校验绑定地址。
+    if (form.openListEndpoint != null && form.token?.isNotEmpty == true) {
+      return form;
+    }
+    if (!endpointUnchanged) existing = null;
     final username =
         form.username?.isNotEmpty == true ? form.username : existing?.username;
     final password =
@@ -238,6 +244,7 @@ class CloudProviderRegistry {
     final unchanged =
         username == existing?.username && password == existing?.password;
     return CloudCredential(
+      openListEndpoint: existing?.openListEndpoint,
       username: username,
       password: password,
       cookie: endpointUnchanged ? existing?.cookie : null,

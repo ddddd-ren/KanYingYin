@@ -1,5 +1,14 @@
 enum CloudPlaybackTransport { direct, rangeRelay }
 
+// 官方直连和本机挂载共用同一套 115 下载地址限制。
+bool isTrusted115Download(Uri uri) =>
+    uri.scheme == 'https' &&
+    uri.port == 443 &&
+    uri.userInfo.isEmpty &&
+    !uri.hasFragment &&
+    const ['115.com', '115cdn.com', 'anxia.com']
+        .any((domain) => uri.host == domain || uri.host.endsWith('.$domain'));
+
 enum CloudRangeRelayPhase {
   connecting,
   prefetching,

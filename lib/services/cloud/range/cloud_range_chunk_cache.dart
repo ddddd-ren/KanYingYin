@@ -187,7 +187,19 @@ class CloudRangeChunkCache {
     }
     _inFlight.clear();
     _entries.clear();
-    if (await directory.exists()) await directory.delete(recursive: true);
+    // 播放器跳转或退出时，Windows 可能仍在释放被取消的文件流。
+    // 仅短暂等待共享冲突，仍被占用的会话留给下次的孤立缓存清理。
+    for (var attempt = 0; await directory.exists(); attempt++) {
+      try {
+        await directory.delete(recursive: true);
+        return;
+      } on FileSystemException catch (error) {
+        final code = error.osError?.errorCode;
+        if (code != 32 && code != 33) rethrow;
+        if (attempt == 4) return;
+        await Future<void>.delayed(Duration(milliseconds: 25 << attempt));
+      }
+    }
   }
 }
 

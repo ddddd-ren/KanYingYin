@@ -1,5 +1,6 @@
 enum CloudToolbarAction {
   addQuark,
+  add115,
   addBaidu,
   addXunlei,
   addOpenList,

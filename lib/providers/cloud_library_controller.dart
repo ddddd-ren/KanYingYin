@@ -20,6 +20,8 @@ import 'package:kanyingyin/services/cloud/cloud_poster_cache.dart';
 import 'package:kanyingyin/services/cloud/cloud_provider_registry.dart';
 import 'package:kanyingyin/services/cloud/cloud_subtitle_cache.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
+import 'package:kanyingyin/services/cloud/openlist/openlist_client.dart';
+import 'package:kanyingyin/services/cloud/openlist_address.dart';
 import 'package:kanyingyin/services/cloud/p115/p115_api.dart';
 import 'package:kanyingyin/services/cloud/quark/quark_transfer_target_policy.dart';
 import 'package:kanyingyin/utils/logger.dart';
@@ -156,10 +158,12 @@ class CloudLibraryController extends ChangeNotifier {
   bool isQuarkSourceUsable(String sourceId) =>
       _usableQuarkSourceIds.contains(sourceId);
 
-  bool isMagnetSourceUsable(CloudSource source) => source.enabled &&
+  bool isMagnetSourceUsable(CloudSource source) =>
+      source.enabled &&
       switch (source.type) {
         CloudSourceType.quark => isQuarkSourceUsable(source.id),
         CloudSourceType.p115 => _usable115SourceIds.contains(source.id),
+        CloudSourceType.openList => OpenListAddress.isLocal(source.baseUrl),
         _ => false,
       };
 
@@ -167,6 +171,8 @@ class CloudLibraryController extends ChangeNotifier {
     required CloudSource source,
     required CloudCredential credential,
     required bool allowSelfSignedCertificate,
+    bool verifyLocal115 = false,
+    ValueChanged<CloudCredential>? onCredentialRefreshed,
   }) async {
     testing = true;
     errorMessage = null;
@@ -183,11 +189,24 @@ class CloudLibraryController extends ChangeNotifier {
       );
       final testCredential = await _testCredential(source, credential);
       await client.authenticate(source, testCredential);
-      await client.listDirectory(source.remoteRoots.isEmpty
-          ? const CloudRemoteRef(id: '/', path: '/')
-          : source.remoteRoots.first);
+      if (verifyLocal115) {
+        if (client is! OpenListClient || source.remoteRoots.isEmpty) {
+          throw const CloudDriveException(CloudDriveErrorType.notFound);
+        }
+        for (final root in source.remoteRoots) {
+          await client.require115Directory(root);
+        }
+      } else {
+        await client.listDirectory(source.remoteRoots.isEmpty
+            ? const CloudRemoteRef(id: '/', path: '/')
+            : source.remoteRoots.first);
+      }
+      final refreshed = await temporaryCredentialStore.read(source.id);
+      if (refreshed != null) onCredentialRefreshed?.call(refreshed);
     } on CloudDriveException catch (error) {
-      errorMessage = _providerRegistry.errorMessage(source.type, error);
+      errorMessage = verifyLocal115 && error.type == CloudDriveErrorType.notFound
+          ? '请在本机 OpenList 中挂载 115，并选择挂载下的媒体目录'
+          : _providerRegistry.errorMessage(source.type, error);
       rethrow;
     } finally {
       try {
@@ -238,6 +257,11 @@ class CloudLibraryController extends ChangeNotifier {
     CloudDriveClient? client;
     MemoryCloudCredentialStore? temporaryCredentialStore;
     try {
+      if (source.type == CloudSourceType.openList &&
+          credential?.token == null) {
+        credential = await _testCredential(
+            source, credential ?? const CloudCredential());
+      }
       temporaryCredentialStore =
           credential == null ? null : MemoryCloudCredentialStore();
       final credentialStore = temporaryCredentialStore ?? _credentialStore;
@@ -279,6 +303,49 @@ class CloudLibraryController extends ChangeNotifier {
     try {
       final existingSource = await _repository.getById(source.id);
       final normalizedSource = _providerRegistry.normalizeSource(source);
+      if (source.type == CloudSourceType.openList) {
+        final same = existingSource == null ||
+            _providerRegistry.normalizeEndpoint(existingSource) ==
+                normalizedSource.baseUrl;
+        if (same && credential == null) {
+          await _repository.save(normalizedSource);
+          await load();
+          return;
+        }
+        final existing = await _credentialStore.read(source.id);
+        final merged = _providerRegistry.mergeCredential(
+            source: normalizedSource,
+            form: credential ?? const CloudCredential(),
+            existing: existing,
+            endpointUnchanged: same);
+        OpenListAddress.checkAccount(normalizedSource.baseUrl, merged);
+        // 先将凭据绑定到新端点。并发读取旧地址时会拒绝该凭据。
+        if (!merged.isEmpty) {
+          await _credentialStore.write(
+              source.id,
+              CloudCredential(
+                openListEndpoint: normalizedSource.baseUrl,
+                username: merged.username,
+                password: merged.password,
+                token: merged.token,
+                cookie: merged.cookie,
+              ));
+        } else if (!same && existing != null) {
+          await _credentialStore.delete(source.id);
+        }
+        try {
+          await _repository.save(normalizedSource);
+        } on Object {
+          if (existing != null) {
+            await _credentialStore.write(source.id, existing);
+          } else if (!merged.isEmpty) {
+            await _credentialStore.delete(source.id);
+          }
+          rethrow;
+        }
+        await load();
+        return;
+      }
       await _repository.save(normalizedSource);
       if (credential != null) {
         final existing = await _credentialStore.read(source.id);
@@ -582,7 +649,10 @@ class CloudLibraryController extends ChangeNotifier {
         'errorType=${error.runtimeType}',
       );
       if (!_disposed) {
-        errorMessage = '网盘媒体扫描失败，请稍后重试';
+        errorMessage = error is CloudDriveException &&
+                error.type == CloudDriveErrorType.rateLimited
+            ? '网盘请求过于频繁，已停止扫描并保留原片库，请稍后重试'
+            : '网盘媒体扫描失败，请稍后重试';
         await _repository.updateScanSummary(
           sourceId,
           status: CloudScanStatus.failed,

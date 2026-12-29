@@ -14,27 +14,62 @@ import 'package:url_launcher/url_launcher.dart';
 
 typedef SeedRead = Future<Map<String, Object?>?> Function(Uri uri);
 
+enum SeedStartupError implements Exception { missing, profile, initialization }
+
 /// 仅在用户搜索时初始化独立的 WebView2 资料目录，不共享网盘页面或登录环境。
 class SeedSession extends ValueNotifier<Uri?> {
-  SeedSession() : super(null);
+  SeedSession(
+      {Future<String?> Function()? availableVersion,
+      Future<Directory> Function()? supportDirectory})
+      : _version = availableVersion ??
+            (() => WebViewEnvironment.getAvailableVersion()),
+        _support = supportDirectory ?? getApplicationSupportDirectory,
+        super(null);
+  final Future<String?> Function() _version;
+  final Future<Directory> Function() _support;
   Completer<Map<String, Object?>?>? _pending;
   Future<WebViewEnvironment>? _environment;
+  bool _alternate = false;
   int generation = 0;
 
-  Future<WebViewEnvironment> environment() => _environment ??= _create();
+  Future<WebViewEnvironment> environment() async {
+    final pending = _environment ??= _create();
+    try {
+      return await pending.timeout(const Duration(seconds: 15));
+    } on Object {
+      if (identical(_environment, pending)) {
+        _environment = null;
+        _alternate = !_alternate;
+        _release(pending);
+      }
+      rethrow;
+    }
+  }
+
+  void _release(Future<WebViewEnvironment> env) {
+    unawaited(env.then((value) => value.dispose()).catchError((Object _) {}));
+  }
 
   Future<WebViewEnvironment> _create() async {
+    final version = await _version();
+    if (version == null || version.trim().isEmpty) {
+      throw SeedStartupError.missing;
+    }
+    final Directory dir;
     try {
-      final support = await getApplicationSupportDirectory();
-      final dir = Directory(p.join(
-          support.path, AppIdentity.storageNamespace, 'webview', 'seedhub'));
+      final support = await _support();
+      dir = Directory(p.join(support.path, AppIdentity.storageNamespace,
+          'webview', _alternate ? 'seedhub-recovery' : 'seedhub'));
       await dir.create(recursive: true);
+    } on Object {
+      throw SeedStartupError.profile;
+    }
+    try {
       return await WebViewEnvironment.create(
         settings: WebViewEnvironmentSettings(userDataFolder: dir.path),
       );
     } on Object {
-      _environment = null;
-      rethrow;
+      throw SeedStartupError.initialization;
     }
   }
 
@@ -61,10 +96,7 @@ class SeedSession extends ValueNotifier<Uri?> {
     _pending?.complete(null);
     _pending = null;
     final environment = _environment;
-    if (environment != null) {
-      unawaited(
-          environment.then((env) => env.dispose()).catchError((Object _) {}));
-    }
+    if (environment != null) _release(environment);
     super.dispose();
   }
 }
@@ -84,6 +116,9 @@ class _SeedHubSurfaceState extends State<SeedHubSurface> {
   final _paste = TextEditingController();
   Timer? _timeout;
   int _reading = 0;
+  int _attempt = 0;
+  bool _missing = false;
+  bool _loadFailed = false;
   late final int _generation;
   String? _help;
   String? _invalid;
@@ -97,18 +132,56 @@ class _SeedHubSurfaceState extends State<SeedHubSurface> {
   void initState() {
     super.initState();
     _generation = widget.session.generation;
-    _timeout = Timer(
-        const Duration(seconds: 24), () => _showHelp('站点响应较慢，可以重新读取或在浏览器中查看。'));
     _initialize();
   }
 
+  void _watchPage() {
+    _timeout?.cancel();
+    _timeout = Timer(const Duration(seconds: 24), () {
+      _showHelp(_controller == null
+          ? 'WebView2 窗口启动超时，请重新加载。'
+          : '站点响应较慢，可以重新加载或在浏览器中查看。');
+    });
+  }
+
   Future<void> _initialize() async {
+    final attempt = ++_attempt;
     try {
       final env = await widget.session.environment();
-      if (_active) setState(() => _environment = env);
-    } on Object {
-      _showHelp('未能启动 WebView2，请修复运行环境，或在浏览器中搜索后粘贴磁力链接。');
+      if (!_active || attempt != _attempt) return;
+      setState(() => _environment = env);
+      _watchPage();
+    } on Object catch (error) {
+      if (!_active || attempt != _attempt) return;
+      _missing = error == SeedStartupError.missing;
+      _showHelp(switch (error) {
+        SeedStartupError.missing => '未检测到 WebView2 运行时，请安装后重试，也可直接粘贴磁力链接。',
+        SeedStartupError.profile => '无法创建搜索资料目录，请检查磁盘空间和写入权限后重试。',
+        _ => 'WebView2 初始化失败，可重试启动，或在浏览器中搜索后粘贴磁力链接。',
+      });
     }
+  }
+
+  void _retry() {
+    if (!_active) return;
+    setState(() {
+      _reading++;
+      _controller = null;
+      _missing = false;
+      _loadFailed = false;
+      _help = null;
+    });
+    // 页面错误时只重建页面，初始化失败时重新检测运行时和独立资料目录。
+    _initialize();
+  }
+
+  Future<void> _open(Uri uri) async {
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    } on Object {
+      // 不展示系统错误详情。
+    }
+    _showHelp('无法打开浏览器，请稍后重试。');
   }
 
   void _showHelp(String text) {
@@ -212,9 +285,12 @@ class _SeedHubSurfaceState extends State<SeedHubSurface> {
   @override
   Widget build(BuildContext context) {
     final help = _help;
+    final attempt = _attempt;
+    bool current() => _active && attempt == _attempt;
     final web = _environment == null
         ? const SizedBox.shrink()
         : InAppWebView(
+            key: ValueKey(attempt),
             webViewEnvironment: _environment,
             initialUrlRequest: URLRequest(url: WebUri(widget.uri.toString())),
             initialSettings: InAppWebViewSettings(
@@ -229,7 +305,9 @@ class _SeedHubSurfaceState extends State<SeedHubSurface> {
               allowFileAccessFromFileURLs: false,
               allowUniversalAccessFromFileURLs: false,
             ),
-            onWebViewCreated: (controller) => _controller = controller,
+            onWebViewCreated: (controller) {
+              if (current()) _controller = controller;
+            },
             shouldOverrideUrlLoading: (_, action) async {
               final uri = Uri.tryParse('${action.request.url}');
               if (uri != null &&
@@ -245,11 +323,34 @@ class _SeedHubSurfaceState extends State<SeedHubSurface> {
             onPermissionRequest: (_, request) async => PermissionResponse(
                 resources: request.resources,
                 action: PermissionResponseAction.DENY),
-            onLoadStart: (_, url) => _reading++,
-            onLoadStop: (_, url) => unawaited(_extract()),
+            onLoadStart: (_, url) {
+              if (!current()) return;
+              _reading++;
+              _loadFailed = false;
+            },
+            onLoadStop: (_, url) {
+              if (current() && !_loadFailed) unawaited(_extract());
+            },
             onReceivedError: (_, request, error) {
-              if (request.isForMainFrame == true) {
-                _showHelp('SeedHub 连接失败，请检查网络或稍后再试。');
+              if (current() && request.isForMainFrame == true) {
+                _reading++;
+                _loadFailed = true;
+                _showHelp('SeedHub 页面加载失败，请检查网络后重新加载。');
+              }
+            },
+            onReceivedHttpError: (_, request, response) {
+              if (current() && request.isForMainFrame == true) {
+                final code = response.statusCode;
+                // 部分验证页面也会返回 403 或 503，保留网页供用户完成验证。
+                if (code == 403 || code == 503) {
+                  _showHelp('站点暂时拒绝访问。如有验证，请完成后点击「重新读取」。');
+                  return;
+                }
+                _reading++;
+                _loadFailed = true;
+                _showHelp(code == 429
+                    ? '站点请求过于频繁，请稍后再试。'
+                    : 'SeedHub 页面加载失败，请稍后重新加载。');
               }
             },
           );
@@ -271,20 +372,7 @@ class _SeedHubSurfaceState extends State<SeedHubSurface> {
                       IconButton(
                           tooltip: '在浏览器中打开',
                           icon: const Icon(Icons.open_in_new),
-                          onPressed: () async {
-                            try {
-                              if (await launchUrl(widget.uri,
-                                  mode: LaunchMode.externalApplication)) {
-                                return;
-                              }
-                            } on Object {
-                              // 使用原来的页面继续，避免向用户展示系统异常。
-                            }
-                            _showHelp('无法打开浏览器，请稍后重试。');
-                          }),
-                      if (_controller != null)
-                        TextButton(
-                            onPressed: _extract, child: const Text('重新读取')),
+                          onPressed: () => _open(widget.uri)),
                     ],
                     IconButton(
                         tooltip: '取消读取',
@@ -292,6 +380,20 @@ class _SeedHubSurfaceState extends State<SeedHubSurface> {
                         onPressed: () => widget.session.finish(null)),
                   ]),
                 ),
+                if (help != null)
+                  Wrap(spacing: 8, children: [
+                    if (_missing)
+                      TextButton(
+                          onPressed: () => _open(Uri.parse(
+                              'https://developer.microsoft.com/microsoft-edge/webview2/#download-section')),
+                          child: const Text('获取 WebView2')),
+                    TextButton(
+                        onPressed: _retry,
+                        child: Text(_environment == null ? '重试启动' : '重新加载')),
+                    if (_controller != null && !_loadFailed)
+                      TextButton(
+                          onPressed: _extract, child: const Text('重新读取')),
+                  ]),
                 Expanded(
                     child: ExcludeFocus(excluding: help == null, child: web)),
                 if (help != null)

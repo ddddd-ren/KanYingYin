@@ -25,6 +25,7 @@ class CloudDirectoryPickerPage<T> extends StatefulWidget {
     required this.resultBuilder,
     this.singleSelection = false,
     this.selectionKeyBuilder,
+    this.errorBuilder,
     this.capabilities,
   });
 
@@ -35,6 +36,7 @@ class CloudDirectoryPickerPage<T> extends StatefulWidget {
   final CloudDirectoryPickerResultBuilder<T> resultBuilder;
   final bool singleSelection;
   final CloudDirectorySelectionKeyBuilder? selectionKeyBuilder;
+  final String? Function()? errorBuilder;
   final AppPlatformCapabilities? capabilities;
 
   @override
@@ -106,7 +108,8 @@ class _CloudDirectoryPickerPageState<T>
       });
     } on Object {
       if (!mounted || generation != _navigationGeneration) return;
-      setState(() => _errorMessage = '目录加载失败，请重试');
+      setState(
+          () => _errorMessage = widget.errorBuilder?.call() ?? '目录加载失败，请重试');
     } finally {
       if (mounted && generation == _navigationGeneration) {
         setState(() => _loading = false);

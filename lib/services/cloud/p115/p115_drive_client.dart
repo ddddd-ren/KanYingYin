@@ -72,6 +72,7 @@ final class P115DriveClient implements CloudDriveClient {
       }
       offset += rows.length;
       if (offset >= total) return result;
+      await Future<void>.delayed(const Duration(milliseconds: 250));
     }
   }
 
@@ -117,13 +118,7 @@ final class P115DriveClient implements CloudDriveClient {
     );
   }
 
-  static bool trustedDownload(Uri uri) =>
-      uri.scheme == 'https' &&
-      uri.port == 443 &&
-      uri.userInfo.isEmpty &&
-      !uri.hasFragment &&
-      const ['115.com', '115cdn.com', 'anxia.com']
-          .any((domain) => uri.host == domain || uri.host.endsWith('.$domain'));
+  static bool trustedDownload(Uri uri) => isTrusted115Download(uri);
 
   @override
   Future<CloudPlaybackResource> resolvePlayback(CloudRemoteRef file) async {

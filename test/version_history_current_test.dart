@@ -55,6 +55,11 @@ void main() {
       '选择整个磁盘时会先提醒',
       '「停止当前目录扫描」',
       '不影响后台全库索引',
+      '连接本机 OpenList',
+      '115 原画直链',
+      '重试启动 WebView2',
+      '复制磁力链接',
+      '核对文件后可自动入库',
     ]) {
       expect(find.textContaining(text), findsOneWidget);
     }

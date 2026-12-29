@@ -2,11 +2,25 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:kanyingyin/features/resource_search/magnet_transfers.dart';
 import 'package:kanyingyin/features/resource_search/seedhub.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/modules/cloud/quark/quark_magnet.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
+
+Future<void> copyMagnet(BuildContext context, MagnetLink link) async {
+  var message = '已复制磁力链接';
+  try {
+    await Clipboard.setData(ClipboardData(text: link.url));
+  } on Object {
+    message = '无法写入剪贴板，请重试';
+  }
+  if (context.mounted) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+}
 
 Future<MagnetJob?> reviewMagnet(
   BuildContext context, {
@@ -22,7 +36,8 @@ Future<MagnetJob?> reviewMagnet(
     showDialog<MagnetJob>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => source.type == CloudSourceType.p115
+      builder: (_) => source.type == CloudSourceType.p115 ||
+              source.type == CloudSourceType.openList
           ? _PackageReview(
               transfers: transfers,
               source: source,
@@ -70,7 +85,14 @@ class _PackageReviewState extends State<_PackageReview> {
   bool _submitting = false;
   bool _checked = false;
   String? _error;
-  late Future<int> _quota = widget.transfers.quota115(widget.source.id);
+  bool get _local => widget.source.type == CloudSourceType.openList;
+  late Future<int?> _quota = _check();
+
+  Future<int?> _check() async {
+    if (!_local) return widget.transfers.quota115(widget.source.id);
+    await widget.transfers.checkLocal115(widget.source, widget.directory);
+    return null;
+  }
 
   Future<void> _submit() async {
     if (_submitting) return;
@@ -99,7 +121,7 @@ class _PackageReviewState extends State<_PackageReview> {
   @override
   Widget build(BuildContext context) {
     final check = widget.retry?.stage == MagnetStage.uncertain;
-    return FutureBuilder<int>(
+    return FutureBuilder<int?>(
       future: _quota,
       builder: (context, quota) {
         final loading = quota.connectionState != ConnectionState.done;
@@ -124,19 +146,25 @@ class _PackageReviewState extends State<_PackageReview> {
                     Text('${widget.source.name}  ›  ${widget.directory.path}'),
                     Row(children: [
                       Expanded(
-                          child: Text(loading
-                              ? '正在查询剩余配额…'
-                              : quota.hasData
-                                  ? '云下载剩余配额 ${quota.data} 次'
-                                  : '配额查询失败，${magnetError(quota.error!, widget.source.type)}')),
+                          child: Text(_local
+                              ? loading
+                                  ? '正在检查 115 目录、权限和下载工具…'
+                                  : quota.hasError
+                                      ? magnetError(
+                                          quota.error!, widget.source.type)
+                                      : '可通过 OpenList 整包下载，剩余配额请在 115 查看。'
+                              : loading
+                                  ? '正在查询剩余配额…'
+                                  : quota.hasData
+                                      ? '云下载剩余配额 ${quota.data} 次'
+                                      : '配额查询失败，${magnetError(quota.error!, widget.source.type)}')),
                       IconButton(
-                          tooltip: '刷新配额',
+                          tooltip: _local ? '重新检查' : '刷新配额',
                           icon: const Icon(Icons.refresh),
                           onPressed: loading || _submitting
                               ? null
                               : () => setState(() {
-                                    _quota = widget.transfers
-                                        .quota115(widget.source.id);
+                                    _quota = _check();
                                   })),
                     ]),
                     const Divider(),
@@ -163,12 +191,19 @@ class _PackageReviewState extends State<_PackageReview> {
                   ],
                 )),
             actions: [
+              if (_local)
+                TextButton(
+                    onPressed: _submitting
+                        ? null
+                        : () => copyMagnet(context, widget.link),
+                    child: const Text('复制磁力链接')),
               TextButton(
                   onPressed: _submitting ? null : () => Navigator.pop(context),
                   child: const Text('取消')),
               FilledButton(
                   onPressed: _submitting ||
                           loading ||
+                          _local && quota.hasError ||
                           quota.data == 0 ||
                           check && !_checked
                       ? null

@@ -63,13 +63,14 @@ String cloudPlaybackFailureDiagnostic(
 
 typedef CloudSourceAddCallback = FutureOr<String?> Function();
 
-enum _CloudAddAction { quark, baidu, xunlei, openList }
+enum _CloudAddAction { quark, p115, baidu, xunlei, openList }
 
 class CloudResourcesPage extends StatefulWidget {
   const CloudResourcesPage({
     super.key,
     this.controller,
     this.onAddQuark,
+    this.onAdd115,
     this.onAddBaidu,
     this.onAddXunlei,
     this.onAddOpenList,
@@ -83,6 +84,7 @@ class CloudResourcesPage extends StatefulWidget {
 
   final CloudResourcesController? controller;
   final CloudSourceAddCallback? onAddQuark;
+  final CloudSourceAddCallback? onAdd115;
   final CloudSourceAddCallback? onAddBaidu;
   final CloudSourceAddCallback? onAddXunlei;
   final CloudSourceAddCallback? onAddOpenList;
@@ -276,6 +278,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
   Future<void> _addCloudSource(_CloudAddAction action) async {
     final callback = switch (action) {
       _CloudAddAction.quark => widget.onAddQuark,
+      _CloudAddAction.p115 => widget.onAdd115,
       _CloudAddAction.baidu => widget.onAddBaidu,
       _CloudAddAction.xunlei => widget.onAddXunlei,
       _CloudAddAction.openList => widget.onAddOpenList,
@@ -293,6 +296,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
 
   String _routeFor(_CloudAddAction action) => switch (action) {
         _CloudAddAction.quark => '/settings/cloud-sources/quark/edit',
+        _CloudAddAction.p115 => '/settings/cloud-sources/115/edit',
         _CloudAddAction.baidu => '/settings/cloud-sources/baidu/edit',
         _CloudAddAction.xunlei => '/settings/cloud-sources/xunlei/edit',
         _CloudAddAction.openList => '/settings/cloud-sources/openlist/edit',
@@ -1258,13 +1262,15 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         icon: const Icon(Icons.more_horiz_rounded),
         onSelected: _handleToolbarAction,
         itemBuilder: (context) => [
-          for (final entry in const {
+          for (final entry in {
             CloudToolbarAction.addQuark: '添加夸克网盘',
+            if (_capabilities.isWindows) CloudToolbarAction.add115: '添加 115 网盘',
             CloudToolbarAction.addBaidu: '添加百度网盘',
             CloudToolbarAction.addXunlei: '添加迅雷网盘',
             CloudToolbarAction.addOpenList: '添加 OpenList',
           }.entries)
             PopupMenuItem(
+                height: _capabilities.isWindows ? 38 : kMinInteractiveDimension,
                 value: entry.key,
                 enabled: toolbarState.canChangeSource,
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -1466,6 +1472,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     switch (action) {
       case CloudToolbarAction.addQuark:
         await _addCloudSource(_CloudAddAction.quark);
+      case CloudToolbarAction.add115:
+        await _addCloudSource(_CloudAddAction.p115);
       case CloudToolbarAction.addBaidu:
         await _addCloudSource(_CloudAddAction.baidu);
       case CloudToolbarAction.addXunlei:
@@ -1511,6 +1519,14 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
                   icon: const Icon(Icons.cloud_queue_outlined),
                   label: const Text('添加夸克网盘'),
                 ),
+                if (_capabilities.isWindows)
+                  OutlinedButton.icon(
+                    onPressed: () => unawaited(
+                      _addCloudSource(_CloudAddAction.p115),
+                    ),
+                    icon: const Icon(Icons.cloud_circle_outlined),
+                    label: const Text('添加 115 网盘'),
+                  ),
                 OutlinedButton.icon(
                   onPressed: () => unawaited(
                     _addCloudSource(_CloudAddAction.baidu),

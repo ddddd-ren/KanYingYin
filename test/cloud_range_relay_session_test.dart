@@ -573,6 +573,45 @@ void main() {
     client.close(force: true);
   });
 
+  test('播放器跳转中断旧请求，退出时释放仍在发送的缓存文件', () async {
+    await session.close();
+    session = await CloudRangeRelaySession.start(
+      reader: _DelayedRangeReader(
+        totalLength: 4 * 1024 * 1024,
+        delay: Duration.zero,
+      ),
+      directory: directory,
+      providerName: 'OpenList',
+      chunkSize: 2 * 1024 * 1024,
+    );
+    Future<Socket> startReading(int offset) async {
+      final socket = await Socket.connect('127.0.0.1', session.uri.port);
+      socket.write('GET ${session.uri.path} HTTP/1.1\r\n'
+          'Host: 127.0.0.1:${session.uri.port}\r\nRange: bytes=$offset-\r\n\r\n');
+      await socket.flush();
+      final received = Completer<void>();
+      var bytes = 0;
+      socket.listen((data) {
+        bytes += data.length;
+        if (bytes >= 4096 && !received.isCompleted) received.complete();
+      }, onError: (Object error) {
+        if (!received.isCompleted) received.completeError(error);
+      });
+      await received.future.timeout(const Duration(seconds: 5));
+      return socket;
+    }
+
+    final old = await startReading(0);
+    old.destroy();
+    final current = await startReading(2 * 1024 * 1024);
+    try {
+      await session.close().timeout(const Duration(seconds: 5));
+      expect(await directory.exists(), isFalse);
+    } finally {
+      current.destroy();
+    }
+  });
+
   test('远端不支持 Range 时只允许完整顺序流', () async {
     await session.close();
     final fallbackDirectory =

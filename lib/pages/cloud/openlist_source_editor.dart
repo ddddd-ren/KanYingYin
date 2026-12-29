@@ -7,6 +7,8 @@ import 'package:kanyingyin/services/cloud/cloud_credential_store.dart';
 import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
 import 'package:kanyingyin/services/cloud/cloud_source_path_scope.dart';
 import 'package:kanyingyin/services/cloud/openlist/openlist_client.dart';
+import 'package:kanyingyin/services/cloud/openlist_address.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class OpenListSourceEditorPage extends StatefulWidget {
   const OpenListSourceEditorPage({
@@ -14,9 +16,11 @@ class OpenListSourceEditorPage extends StatefulWidget {
     this.source,
     this.controller,
     this.onRootSelectionChanged,
+    this.local115 = false,
   });
 
   final CloudSource? source;
+  final bool local115;
   final CloudLibraryController? controller;
   final Future<void> Function(String sourceId)? onRootSelectionChanged;
 
@@ -37,8 +41,14 @@ class _OpenListSourceEditorPageState extends State<OpenListSourceEditorPage> {
   late List<String> _rootPaths;
   bool _allowSelfSignedCertificate = false;
   bool _updatingLibrary = false;
+  CloudCredential? _session;
 
-  bool get _busy => _controller.saving || _updatingLibrary;
+  bool get _busy =>
+      _controller.saving || _controller.testing || _updatingLibrary;
+
+  void _rememberSession(CloudCredential updated) {
+    if (mounted && updated.token?.isNotEmpty == true) _session = updated;
+  }
 
   @override
   void initState() {
@@ -48,13 +58,18 @@ class _OpenListSourceEditorPageState extends State<OpenListSourceEditorPage> {
     _sourceId = widget.source?.id ??
         'openlist-${DateTime.now().microsecondsSinceEpoch}';
     _controller.addListener(_refresh);
-    _nameController = TextEditingController(text: widget.source?.name ?? '');
-    _urlController = TextEditingController(text: widget.source?.baseUrl ?? '');
+    _nameController = TextEditingController(
+        text: widget.source?.name ??
+            (widget.local115 ? '115 网盘 · OpenList' : ''));
+    _urlController = TextEditingController(
+        text: widget.source?.baseUrl ??
+            (widget.local115 ? OpenListAddress.local : ''));
     _usernameController = TextEditingController();
     _passwordController = TextEditingController();
     _allowSelfSignedCertificate =
         widget.source?.allowSelfSignedCertificate ?? false;
-    _rootPaths = List<String>.from(widget.source?.rootPaths ?? const ['/']);
+    _rootPaths = List<String>.from(
+        widget.source?.rootPaths ?? (widget.local115 ? const [] : const ['/']));
   }
 
   void _refresh() {
@@ -90,8 +105,9 @@ class _OpenListSourceEditorPageState extends State<OpenListSourceEditorPage> {
     try {
       await _controller.testConnection(
         source: source,
-        credential: _credential,
+        credential: _session ?? _credential,
         allowSelfSignedCertificate: _allowSelfSignedCertificate,
+        onCredentialRefreshed: _rememberSession,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -108,17 +124,37 @@ class _OpenListSourceEditorPageState extends State<OpenListSourceEditorPage> {
   Future<void> _save() async {
     final source = _sourceFromForm();
     if (source == null) return;
+    if (widget.local115 && _rootPaths.isEmpty) {
+      _showMessage('请先选择已挂载的 115 媒体目录');
+      return;
+    }
     final rootsChanged = CloudSourcePathScope.hasRootSelectionChanged(
-      widget.source,
-      source,
-    );
-    await _controller.save(
-      source,
-      credential:
-          _usernameController.text.isEmpty && _passwordController.text.isEmpty
-              ? null
-              : _credential,
-    );
+          widget.source,
+          source,
+        ) ||
+        widget.source != null && widget.source!.baseUrl != source.baseUrl;
+    if (widget.local115) {
+      try {
+        await _controller.testConnection(
+          source: source,
+          credential: _session ?? _credential,
+          allowSelfSignedCertificate: false,
+          verifyLocal115: true,
+          onCredentialRefreshed: _rememberSession,
+        );
+        if (!mounted) return;
+      } on Object {
+        if (mounted) _showMessage(_controller.errorMessage ?? '无法核对 115 目录');
+        return;
+      }
+    }
+    try {
+      await _controller.save(source,
+          credential: _session ?? (_credential.isEmpty ? null : _credential));
+    } on Object {
+      if (mounted) _showMessage('保存失败，请检查连接地址和本机凭据存储');
+      return;
+    }
     if (!mounted) return;
     if (rootsChanged && widget.onRootSelectionChanged != null) {
       setState(() => _updatingLibrary = true);
@@ -133,7 +169,21 @@ class _OpenListSourceEditorPageState extends State<OpenListSourceEditorPage> {
       }
     }
     if (!mounted) return;
-    Navigator.of(context).maybePop();
+    Navigator.of(context).maybePop(source.id);
+  }
+
+  Future<void> _openLocal() async {
+    try {
+      final url = OpenListAddress.normalize(_urlController.text);
+      if (OpenListAddress.isLocal(url) &&
+          await launchUrl(Uri.parse(url),
+              mode: LaunchMode.externalApplication)) {
+        return;
+      }
+    } on Object {
+      // 不向界面输出带地址或用户信息的系统错误。
+    }
+    if (mounted) _showMessage('请检查本机地址，确认 OpenList 已启动');
   }
 
   void _showMessage(String message) {
@@ -155,7 +205,8 @@ class _OpenListSourceEditorPageState extends State<OpenListSourceEditorPage> {
           builder: (_) => OpenListDirectoryPickerPage(
             source: source,
             controller: _controller,
-            credential: formCredential,
+            credential: _session ?? formCredential,
+            onCredentialRefreshed: _rememberSession,
           ),
         ),
       );
@@ -194,6 +245,16 @@ class _OpenListSourceEditorPageState extends State<OpenListSourceEditorPage> {
         child: ListView(
           padding: const EdgeInsets.all(24),
           children: [
+            if (widget.local115) ...[
+              const Text(
+                  '先在本机 OpenList 的「管理 → 存储」中添加 115 网盘，再用 OpenList 账号连接并选择媒体目录。这里无需填写 115 AppID。'),
+              Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                      onPressed: _openLocal,
+                      icon: const Icon(Icons.open_in_new),
+                      label: const Text('打开本机 OpenList'))),
+            ],
             TextFormField(
               controller: _nameController,
               decoration: const InputDecoration(labelText: '名称'),
@@ -203,9 +264,28 @@ class _OpenListSourceEditorPageState extends State<OpenListSourceEditorPage> {
             const SizedBox(height: 16),
             TextFormField(
               controller: _urlController,
-              decoration: const InputDecoration(
+              enabled: !_busy,
+              onChanged: (_) {
+                _session = null;
+                if (widget.local115 && _rootPaths.isNotEmpty) {
+                  _clearDirectories();
+                }
+              },
+              decoration: InputDecoration(
                 labelText: '地址',
                 hintText: 'https://drive.example.com',
+                suffixIcon: widget.source != null || widget.local115
+                    ? null
+                    : TextButton(
+                        onPressed: () => setState(() {
+                              _session = null;
+                              _urlController.text = OpenListAddress.local;
+                              if (_nameController.text.trim().isEmpty) {
+                                _nameController.text = '本机 OpenList';
+                              }
+                              _rootPaths.clear();
+                            }),
+                        child: const Text('使用本机 OpenList')),
               ),
               keyboardType: TextInputType.url,
               validator: (value) {
@@ -215,7 +295,15 @@ class _OpenListSourceEditorPageState extends State<OpenListSourceEditorPage> {
                   return '地址不能包含用户名或密码';
                 }
                 try {
-                  OpenListClient.normalizeBaseUrl(text);
+                  final address = OpenListClient.normalizeBaseUrl(text);
+                  if (widget.local115 && !OpenListAddress.isLocal(address)) {
+                    return '请填写本机 OpenList 回环地址';
+                  }
+                  if (address.startsWith('http://') &&
+                      !OpenListAddress.isLocal(address) &&
+                      !_credential.isEmpty) {
+                    return '远程账号登录需要 HTTPS 地址';
+                  }
                   return null;
                 } on CloudDriveException catch (error) {
                   return error.type == CloudDriveErrorType.invalidAddress
@@ -227,27 +315,43 @@ class _OpenListSourceEditorPageState extends State<OpenListSourceEditorPage> {
             const SizedBox(height: 16),
             TextFormField(
               controller: _usernameController,
+              enabled: !_busy,
+              onChanged: (_) => _session = null,
               decoration: const InputDecoration(labelText: '用户名'),
             ),
             const SizedBox(height: 16),
             TextFormField(
               controller: _passwordController,
+              enabled: !_busy,
+              onChanged: (_) => _session = null,
               obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              validator: (_) {
+                if (widget.source == null &&
+                    _usernameController.text.trim().isEmpty !=
+                        _passwordController.text.isEmpty) {
+                  return '请同时填写 OpenList 用户名和密码';
+                }
+                return null;
+              },
               decoration: InputDecoration(
                 labelText: '密码',
-                helperText:
-                    widget.source == null ? '使用账号时必须填写 HTTPS 地址' : '留空将保留原密码',
+                helperText: widget.source == null
+                    ? '填写 OpenList 密码，远程登录须使用 HTTPS'
+                    : '同一地址留空将保留原密码，更换地址需重新填写账号',
               ),
             ),
             const SizedBox(height: 8),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('允许自签名证书'),
-              subtitle: const Text('仅在你信任此 OpenList 服务器时开启'),
-              value: _allowSelfSignedCertificate,
-              onChanged: (value) =>
-                  setState(() => _allowSelfSignedCertificate = value),
-            ),
+            if (!widget.local115)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('允许自签名证书'),
+                subtitle: const Text('仅在你信任此 OpenList 服务器时开启'),
+                value: _allowSelfSignedCertificate,
+                onChanged: (value) =>
+                    setState(() => _allowSelfSignedCertificate = value),
+              ),
             const SizedBox(height: 24),
             Wrap(
               alignment: WrapAlignment.end,

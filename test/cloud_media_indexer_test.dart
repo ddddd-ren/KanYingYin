@@ -31,6 +31,38 @@ void main() {
     rootPaths: <String>['/动漫'],
   );
 
+  test('115 和本机挂载串行读取，限流后停止队列且不覆盖先前片库', () async {
+    for (final target in [
+      source.copyWith(baseUrl: 'http://127.0.0.1:5244'),
+      const CloudSource(
+          id: '115',
+          type: CloudSourceType.p115,
+          name: '115',
+          baseUrl: 'https://proapi.115.com',
+          rootPaths: ['/动漫']),
+    ]) {
+      final repository =
+          CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+      final indexer = CloudMediaIndexer(
+          repository: repository, minRecognizedVideoSizeBytesProvider: () => 0);
+      await indexer.scan(
+          source: target,
+          client: _FakeCloudClient({
+            '/动漫': [_file('old', '/动漫/old.mkv', size: 123)],
+          }));
+      final client = _FakeCloudClient({},
+          failedPaths: {'/动漫'}, errorType: CloudDriveErrorType.rateLimited);
+      await expectLater(
+          indexer.scan(
+              source: target.copyWith(rootPaths: ['/动漫', '/电影']),
+              client: client),
+          throwsA(isA<CloudDriveException>()
+              .having((e) => e.type, '类型', CloudDriveErrorType.rateLimited)));
+      expect(client.listedPaths, ['/动漫']);
+      expect((await repository.getBySource(target.id)).single.remoteId, 'old');
+    }
+  });
+
   test('大小过滤独立于读取失败，授权和网络异常保留类型并可恢复', () async {
     final repository =
         CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());

@@ -182,6 +182,34 @@ void main() {
       throwsA(isA<StateError>()),
     );
   });
+
+  test('退出时仅重试短暂的文件共享冲突，不掩盖其他目录错误', () async {
+    final locked = _LockedDirectory(32);
+    final delayed = CloudRangeChunkCache(directory: locked, totalLength: 10);
+    await Future.wait([delayed.close(), delayed.close()]);
+    expect(locked.attempts, 2);
+    final denied = _LockedDirectory(5);
+    final blocked = CloudRangeChunkCache(directory: denied, totalLength: 10);
+    await expectLater(blocked.close(), throwsA(isA<FileSystemException>()));
+    expect(denied.attempts, 1);
+  });
+}
+
+class _LockedDirectory extends Fake implements Directory {
+  _LockedDirectory(this.code);
+  final int code;
+  int attempts = 0;
+
+  @override
+  Future<bool> exists() async => true;
+
+  @override
+  Future<Directory> delete({bool recursive = false}) async {
+    if (++attempts == 1) {
+      throw FileSystemException('测试目录', '', OSError('占用', code));
+    }
+    return this;
+  }
 }
 
 Future<List<int>> _read(

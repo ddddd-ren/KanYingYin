@@ -4,6 +4,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 class CloudCredential {
   const CloudCredential({
+    this.openListEndpoint,
     this.username,
     this.password,
     this.cookie,
@@ -19,6 +20,7 @@ class CloudCredential {
     this.accountLabel,
   });
 
+  final String? openListEndpoint;
   final String? username;
   final String? password;
   final String? cookie;
@@ -49,6 +51,7 @@ class CloudCredential {
       (accountLabel?.isEmpty ?? true);
 
   Map<String, String> toJson() => <String, String>{
+        if (openListEndpoint != null) 'openListEndpoint': openListEndpoint!,
         if (username != null) 'username': username!,
         if (password != null) 'password': password!,
         if (cookie != null) 'cookie': cookie!,
@@ -67,6 +70,9 @@ class CloudCredential {
 
   factory CloudCredential.fromJson(Map<String, dynamic> json) =>
       CloudCredential(
+        openListEndpoint: json['openListEndpoint'] is String
+            ? json['openListEndpoint'] as String
+            : null,
         username:
             json['username'] is String ? json['username'] as String : null,
         password:

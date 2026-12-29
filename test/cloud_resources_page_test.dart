@@ -330,7 +330,9 @@ CloudResourceMediaGroup _conflictMediaGroup() {
 Future<void> _openCloudMoreActions(WidgetTester tester) async {
   await tester.tap(find.byTooltip('更多网盘操作'));
   await tester.pump();
-  await tester.pump(const Duration(milliseconds: 250));
+  // 等菜单完整展开，避免最后一项仍在动画裁剪区域内。
+  final route = ModalRoute.of(tester.element(find.text('移除当前来源')));
+  await tester.pump(route!.transitionDuration);
 }
 
 void main() {
@@ -1488,7 +1490,7 @@ void main() {
         ['all']);
   });
 
-  testWidgets('无来源时显示四种网盘添加入口', (tester) async {
+  testWidgets('Windows 无来源时显示五种网盘添加入口', (tester) async {
     final fixture = await _PageFixture.create();
 
     await tester.pumpWidget(
@@ -1500,6 +1502,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('还没有可用的网盘来源'), findsOneWidget);
+    expect(find.text('添加 115 网盘'), findsOneWidget);
     expect(find.text('添加夸克网盘'), findsOneWidget);
     expect(find.text('添加百度网盘'), findsOneWidget);
     expect(find.text('添加迅雷网盘'), findsOneWidget);
@@ -1684,7 +1687,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('已有来源时更多菜单保留四种添加入口', (tester) async {
+  testWidgets('Windows 已有来源时更多菜单保留五种添加入口', (tester) async {
     final fixture = await _PageFixture.create(source: _quarkSource);
 
     await tester.pumpWidget(
@@ -1696,6 +1699,7 @@ void main() {
 
     await tester.tap(find.byTooltip('更多网盘操作'));
     await tester.pumpAndSettle();
+    expect(find.text('添加 115 网盘'), findsOneWidget);
     expect(find.text('添加夸克网盘'), findsOneWidget);
     expect(find.text('添加百度网盘'), findsOneWidget);
     expect(find.text('添加迅雷网盘'), findsOneWidget);

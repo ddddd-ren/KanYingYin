@@ -17,6 +17,7 @@ import 'package:kanyingyin/services/cloud/cloud_media_path_parser.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_tree_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/services/cloud/cloud_series_identity_resolver.dart';
+import 'package:kanyingyin/services/cloud/openlist_address.dart';
 import 'package:kanyingyin/services/local_episode_parser.dart';
 import 'package:kanyingyin/services/local_subtitle_matcher.dart';
 import 'package:kanyingyin/services/local_video_file_types.dart';
@@ -216,10 +217,17 @@ class CloudMediaIndexer {
         !_sameStringSet(previous.indexedRoots, roots) ||
         hasCachedPathsOutsideRoots;
 
+    final serial = source.type == CloudSourceType.p115 ||
+        source.type == CloudSourceType.openList &&
+            OpenListAddress.isLocal(source.baseUrl);
+    final batchSize = serial ? 1 : maxConcurrentDirectoryRequests;
     while (queue.isNotEmpty && await token.checkpoint()) {
+      if (serial && (scanned > 0 || failedPaths.isNotEmpty)) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (!await token.checkpoint()) break;
+      }
       final batch = <CloudRemoteRef>[];
-      while (
-          queue.isNotEmpty && batch.length < maxConcurrentDirectoryRequests) {
+      while (queue.isNotEmpty && batch.length < batchSize) {
         batch.add(queue.removeFirst());
       }
       final results = await Future.wait(batch.map((reference) async {
@@ -229,6 +237,7 @@ class CloudMediaIndexer {
             await client.listDirectory(reference),
           );
         } on CloudDriveException catch (error) {
+          if (error.type == CloudDriveErrorType.rateLimited) rethrow;
           return _DirectoryResult(reference, null, error.type);
         } on Object {
           return _DirectoryResult(reference, null);

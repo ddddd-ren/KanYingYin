@@ -14,6 +14,7 @@ import 'package:kanyingyin/pages/cloud/p115/p115_directory_picker.dart';
 import 'package:kanyingyin/pages/cloud/quark/quark_directory_picker.dart';
 import 'package:kanyingyin/pages/cloud/resource_search/magnet_dialogs.dart';
 import 'package:kanyingyin/pages/cloud/resource_search/seedhub_surface.dart';
+import 'package:kanyingyin/pages/cloud/widgets/cloud_directory_picker_page.dart';
 import 'package:kanyingyin/providers/cloud_library_controller.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 
@@ -119,20 +120,30 @@ class _ResourceSearchPageState extends State<ResourceSearchPage> {
     }
     final selected = await Navigator.of(context).push<List<CloudRemoteRef>>(
       MaterialPageRoute(
-          builder: (_) => source.type == CloudSourceType.p115
-              ? P115DirectoryPickerPage(
-                  source: source,
-                  controller: _cloud,
+          builder: (_) => source.type == CloudSourceType.openList
+              ? CloudDirectoryPickerPage<List<CloudRemoteRef>>(
+                  title: '选择挂载的 115 保存目录',
+                  root: const CloudRemoteRef(id: '/', path: '/'),
                   initialSelection: [if (_directory != null) _directory!],
+                  loader: (dir) => _cloud.browseRemoteDirectories(source, dir),
+                  errorBuilder: () => _cloud.errorMessage,
                   singleSelection: true,
+                  resultBuilder: (selected) => selected,
                 )
-              : QuarkDirectoryPickerPage(
-                  source: source,
-                  controller: _cloud,
-                  initialSelection: [if (_directory != null) _directory!],
-                  singleSelection: true,
-                  title: '选择磁力转存目录',
-                )),
+              : source.type == CloudSourceType.p115
+                  ? P115DirectoryPickerPage(
+                      source: source,
+                      controller: _cloud,
+                      initialSelection: [if (_directory != null) _directory!],
+                      singleSelection: true,
+                    )
+                  : QuarkDirectoryPickerPage(
+                      source: source,
+                      controller: _cloud,
+                      initialSelection: [if (_directory != null) _directory!],
+                      singleSelection: true,
+                      title: '选择磁力转存目录',
+                    )),
     );
     if (mounted && selected?.length == 1 && source.id == _source?.id) {
       setState(() => _directory = selected!.single);
@@ -294,16 +305,16 @@ class _ResourceSearchPageState extends State<ResourceSearchPage> {
         reportedTotal: total is int && total >= 0 ? total : null));
   }
 
-  Future<void> _review() async {
+  Future<void> _review({bool copy = false}) async {
     final release = _release;
     if (release == null || _loading != null) return;
-    if (_source == null || _directory == null) {
+    if (!copy && (_source == null || _directory == null)) {
       await _pickDirectory();
       if (!mounted) return;
     }
     final source = _source;
     final directory = _directory;
-    if (source == null || directory == null) return;
+    if (!copy && (source == null || directory == null)) return;
     var link = release.link;
     if (link == null && release.uri != null) {
       final data = await _read(release.uri!, '正在读取所选磁力链接');
@@ -314,7 +325,13 @@ class _ResourceSearchPageState extends State<ResourceSearchPage> {
       _notice('未获得有效磁力链接，请在搜索框粘贴磁力链接');
       return;
     }
-    if (source.id != _source?.id || directory != _directory) return;
+    if (copy) return copyMagnet(context, link);
+    if (source == null ||
+        directory == null ||
+        source.id != _source?.id ||
+        directory != _directory) {
+      return;
+    }
     final job = await reviewMagnet(context,
         transfers: _transfers,
         link: link,
@@ -657,6 +674,11 @@ class _ResourceSearchPageState extends State<ResourceSearchPage> {
                       .textTheme
                       .titleMedium
                       ?.copyWith(fontWeight: FontWeight.bold))),
+          if (_release != null)
+            IconButton(
+                tooltip: '复制磁力链接',
+                onPressed: _loading == null ? () => _review(copy: true) : null,
+                icon: const Icon(Icons.copy_outlined, size: 19)),
           if (_movie != null) ...[
             Badge(
                 isLabelVisible: _quality != null ||
@@ -857,9 +879,11 @@ class _ResourceSearchPageState extends State<ResourceSearchPage> {
                   style:
                       FilledButton.styleFrom(minimumSize: const Size(150, 46)),
                   icon: const Icon(Icons.cloud_download_outlined, size: 20),
-                  label: Text(source?.type == CloudSourceType.p115
-                      ? '整包云下载'
-                      : '解析并选择文件'),
+                  label: Text(source?.type == CloudSourceType.openList
+                      ? '检查 115 云下载'
+                      : source?.type == CloudSourceType.p115
+                          ? '整包云下载'
+                          : '解析并选择文件'),
                   onPressed:
                       _release == null || _loading != null || _loadingSources
                           ? null
@@ -868,14 +892,21 @@ class _ResourceSearchPageState extends State<ResourceSearchPage> {
               ]),
           const SizedBox(height: 8),
           Text(
-              source?.type == CloudSourceType.p115
-                  ? '115 将下载整包，无法逐文件勾选。请仅保存有权使用的资源。'
-                  : '仅转存磁力链接，请确认你有权保存所选内容。',
+              source?.type == CloudSourceType.openList
+                  ? '请选择已挂载的 115 目录。未启用云下载时，可复制磁力链接。'
+                  : source?.type == CloudSourceType.p115
+                      ? '115 将下载整包，无法逐文件勾选。请仅保存有权使用的资源。'
+                      : '仅转存磁力链接，请确认你有权保存所选内容。',
               style: Theme.of(context).textTheme.bodySmall),
         ]));
   }
 
   String _sourceLabel(CloudSource source) {
+    if (source.type == CloudSourceType.openList) {
+      return source.name.contains('OpenList')
+          ? source.name
+          : 'OpenList · ${source.name}';
+    }
     final provider = source.type == CloudSourceType.p115 ? '115' : '夸克';
     return source.name.contains(provider)
         ? source.name

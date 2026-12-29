@@ -215,6 +215,7 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
   final Queue<_TransferSample> _transferSamples = Queue<_TransferSample>();
   final Set<Future<void>> _prefetchTasks = <Future<void>>{};
   final Set<Future<void>> _requestTasks = <Future<void>>{};
+  final Set<Socket> _responses = <Socket>{};
 
   CloudRangeChunkCache? _cache;
   HttpServer? _server;
@@ -382,10 +383,9 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
           ..statusCode = HttpStatus.ok
           ..contentLength = totalLength
           ..persistentConnection = false;
-        responseSocket = await response.detachSocket(writeHeaders: true);
+        responseSocket = await _detach(response);
         await _reader.streamAll(responseSocket);
         await responseSocket.close();
-        responseSocket = null;
         _publish(phase: CloudRangeRelayPhase.ready);
         return;
       }
@@ -417,10 +417,9 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
       response
         ..contentLength = range.length
         ..persistentConnection = false;
-      responseSocket = await response.detachSocket(writeHeaders: true);
+      responseSocket = await _detach(response);
       await _serveRange(responseSocket, range);
       await responseSocket.close();
-      responseSocket = null;
     } on Object catch (error) {
       if (error is CloudRangeRemoteProtocolException ||
           error is CloudRangeRemoteAuthenticationException ||
@@ -444,7 +443,19 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
       } on Object {
         // 客户端主动断开不影响中转会话继续服务其他请求。
       }
+    } finally {
+      _responses.remove(responseSocket);
     }
+  }
+
+  Future<Socket> _detach(HttpResponse response) async {
+    final socket = await response.detachSocket(writeHeaders: true);
+    if (_closed) {
+      socket.destroy();
+      throw StateError('中转会话已关闭');
+    }
+    _responses.add(socket);
+    return socket;
   }
 
   bool _isAuthorizedLocalRequest(HttpRequest request) {
@@ -485,9 +496,13 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
         final end = handle.range.endInclusive < requested.endInclusive
             ? handle.range.endInclusive
             : requested.endInclusive;
-        await response.addStream(
-          handle.openRead(start: current, endInclusive: end),
-        );
+        // 播放器跳转会随时断开旧连接。由本层持有文件流，写入失败时
+        // await for 会先取消读取、等待文件关闭，再释放缓存分段。
+        await for (final bytes
+            in handle.openRead(start: current, endInclusive: end)) {
+          if (_closed) return;
+          await response.addStream(Stream<List<int>>.value(bytes));
+        }
         current = end + 1;
         _launchSequentialPrefetch(handle.range, generation);
       } finally {
@@ -689,6 +704,9 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
     }
     _prefetchGeneration++;
     await _server?.close(force: true);
+    for (final socket in _responses.toList()) {
+      socket.destroy();
+    }
     _scheduler.close();
     await _readerEvents?.cancel();
     await _reader.close();

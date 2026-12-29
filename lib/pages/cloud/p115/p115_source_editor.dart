@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:kanyingyin/features/settings/presentation/settings_presentation.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
+import 'package:kanyingyin/pages/cloud/openlist_source_editor.dart';
 import 'package:kanyingyin/pages/cloud/p115/p115_directory_picker.dart';
+import 'package:kanyingyin/platform/app_platform_io.dart';
 import 'package:kanyingyin/providers/cloud_library_controller.dart';
 import 'package:kanyingyin/services/cloud/cloud_provider_registry.dart';
 import 'package:kanyingyin/services/cloud/core/cloud_core.dart';
@@ -161,6 +163,17 @@ class _P115SourceEditorPageState extends State<P115SourceEditorPage> {
     });
   }
 
+  Future<void> _openList() async {
+    final id = await Navigator.of(context).push<String>(MaterialPageRoute(
+      builder: (_) => OpenListSourceEditorPage(
+        local115: true,
+        controller: widget.controller,
+        onRootSelectionChanged: widget.onRootSelectionChanged,
+      ),
+    ));
+    if (mounted && id != null) Navigator.of(context).pop(id);
+  }
+
   Future<void> _save() async {
     if (!_authorized || _busy || _api != null) return;
     final source = _source;
@@ -209,6 +222,15 @@ class _P115SourceEditorPageState extends State<P115SourceEditorPage> {
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (detectAppPlatform().isWindows && widget.source == null) ...[
+            OutlinedButton.icon(
+                onPressed: locked ? null : _openList,
+                icon: const Icon(Icons.computer),
+                label: const Text('通过本机 OpenList 添加')),
+            const Text('已挂载 115 可直接选择目录，无需申请 AppID。'),
+            const Divider(height: 32),
+            Text('115 官方扫码直连', style: Theme.of(context).textTheme.titleMedium),
+          ],
           TextField(
               controller: _name,
               enabled: !locked,

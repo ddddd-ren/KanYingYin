@@ -27,6 +27,18 @@ class VersionHistory {
 /// 区段拆分到 part 文件，展开顺序与原列表完全一致，不得重排。
 const List<VersionHistory> versionHistoryList = [
   VersionHistory(
+    version: '2.1.251',
+    date: '2026-12-30',
+    isPrerelease: true,
+    changes: [
+      '本地媒体库扫描中也能随时更换地址。切换目录时会自动停止上一个目录的扫描',
+      '地址栏加宽了。粘贴路径后按回车即可打开，也可以从下拉列表切换目录',
+      '「添加文件夹」有了独立按钮。点击「添加到媒体库」后才会保存为媒体源，选择整个磁盘时会先提醒',
+      '点击「停止当前目录扫描」只会停止当前文件夹的扫描，不影响后台全库索引',
+      '本次 Windows 测试版不会修改、移动或删除本地和网盘中的原始视频和字幕',
+    ],
+  ),
+  VersionHistory(
     version: '2.1.250',
     date: '2026-12-29',
     isPrerelease: true,
@@ -701,12 +713,15 @@ List<VersionHistory> versionHistoryForCurrent(
   String currentVersion, {
   AppPlatformKind? platform,
 }) {
-  if (const {'2.1.250', '2.1.249', '2.1.248', '2.1.247'}.contains(currentVersion) &&
-      platform == AppPlatformKind.android) {
+  if (platform == AppPlatformKind.android &&
+      const {'2.1.251', '2.1.250', '2.1.249', '2.1.248', '2.1.247'}
+          .contains(currentVersion)) {
     return <VersionHistory>[
       VersionHistory(
         version: currentVersion,
-        date: currentVersion == '2.1.250' ? '2026-12-29' : '2026-12-28',
+        date: versionHistoryList
+            .firstWhere((entry) => entry.version == currentVersion)
+            .date,
         isPrerelease: true,
         changes: const [
           '本轮仅同步手机版本配置，不交付 Android 安装包',

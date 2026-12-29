@@ -5,12 +5,15 @@ import 'package:flutter/services.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/bean/dialog/dialog_helper.dart';
+import 'package:kanyingyin/core/app_version.dart';
+import 'package:kanyingyin/features/app_update/presentation/app_update_flow.dart';
 import 'package:kanyingyin/features/settings/application/typed_settings.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
 import 'package:kanyingyin/shaders/shaders_controller.dart';
 import 'package:kanyingyin/app/startup_landing.dart';
 import 'package:kanyingyin/pages/init_page.dart';
+import 'package:kanyingyin/utils/version_history.dart';
 
 void main() {
   test('桌面和手机根入口直达用户首页，显式入站和 TV 预置保留原路由', () {
@@ -31,11 +34,11 @@ void main() {
     expect(reads, 1);
   });
 
-  testWidgets('启动询问在检测和弹窗两个阶段被路由中断，返回后均可继续', (tester) async {
+  testWidgets('启动询问中断后可继续，升级弹窗确认后再次启动不重复显示', (tester) async {
     const channel = MethodChannel('com.kanyingyin.player/shortcut');
     final inspection = Completer<int>();
     var checks = 0;
-    final settings = _FirstRunSettings();
+    final settings = _FirstRunSettings()..lastSeenVersion = '2.1.250';
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (call) async {
       expect(call.method, 'inspectShortcutEntries');
@@ -45,12 +48,12 @@ void main() {
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     installAppPlatformCapabilities(AppPlatformCapabilities.windows);
-    final route = resolveInitialRoute(
-      platformRoute: '/',
-      isAndroidTv: false,
-      preferredPage: () => '/tab/local/',
-    );
-    Modular.setInitialRoute(route);
+    String startupRoute() => resolveInitialRoute(
+          platformRoute: '/',
+          isAndroidTv: false,
+          preferredPage: () => '/tab/local/',
+        );
+    Modular.setInitialRoute(startupRoute());
     await tester.pumpWidget(ModularApp(
       module: _LandingModule(settings),
       child: Builder(builder: (_) {
@@ -93,6 +96,22 @@ void main() {
     expect(checks, 3);
     expect(find.text('创建快捷方式'), findsNothing);
     expect(find.text('版本更新日志'), findsOneWidget);
+    final current = versionHistoryForCurrent(
+      AppVersion.current,
+      platform: AppPlatformKind.windows,
+    ).single;
+    expect(find.textContaining(current.changes.first), findsOneWidget);
+    expect(settings.lastSeenVersion, '2.1.250');
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    expect(settings.lastSeenVersion, AppVersion.current);
+
+    // 重新创建启动页和提示序列，保留用户上次确认的版本。
+    await replaceRoute(startupRoute());
+    expect(find.text('默认首页'), findsOneWidget);
+    expect(checks, 4);
+    expect(settings.versionReads, 2);
+    expect(find.text('版本更新日志'), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
   });
@@ -126,18 +145,30 @@ void main() {
 
 class _FirstRunSettings extends Fake implements TypedSettings {
   bool asked = false;
+  String lastSeenVersion = '';
+  int versionReads = 0;
 
   @override
   T getTyped<T>(String key, {required T defaultValue}) =>
       key == SettingBoxKey.shortcutDialogShown ? asked as T : defaultValue;
 
   @override
-  Object? get(String key, {Object? defaultValue}) => defaultValue;
+  Object? get(String key, {Object? defaultValue}) {
+    if (key != SettingBoxKey.lastSeenVersion) return defaultValue;
+    versionReads++;
+    return lastSeenVersion;
+  }
 
   @override
   Future<void> put<T>(String key, T value) async {
     if (key == SettingBoxKey.shortcutDialogShown) asked = value == true;
+    if (key == SettingBoxKey.lastSeenVersion) lastSeenVersion = value as String;
   }
+}
+
+class _TestUpdateFlow extends Fake implements AppUpdateFlow {
+  @override
+  Future<bool> runAutomatic({bool Function()? canPresent}) async => true;
 }
 
 class _TestShaders extends Fake implements ShadersController {
@@ -154,11 +185,13 @@ class _LandingModule extends Module {
   void binds(Injector i) {
     i.addSingleton<TypedSettings>(() => settings);
     i.addSingleton<ShadersController>(() => _TestShaders());
+    i.addSingleton<AppUpdateFlow>(() => _TestUpdateFlow());
   }
 
   @override
   void routes(r) {
     r.child('/tab/local/',
+        transition: TransitionType.noTransition,
         child: (_) => const StartupPrompts(
               child: StartupLanding(child: Scaffold(body: Text('默认首页'))),
             ));

@@ -13,16 +13,17 @@ const _shortVersionHistory = VersionHistory(
   isPrerelease: true,
 );
 
-Future<void> _openVersionChangelogDialog(WidgetTester tester) async {
+Future<void> _openVersionChangelogDialog(
+  WidgetTester tester, {
+  List<VersionHistory> versions = const [_shortVersionHistory],
+}) async {
   await tester.pumpWidget(
     MaterialApp(
       home: Builder(
         builder: (context) => FilledButton(
           onPressed: () => showDialog<void>(
             context: context,
-            builder: (_) => const VersionChangelogDialog(
-              versions: <VersionHistory>[_shortVersionHistory],
-            ),
+            builder: (_) => VersionChangelogDialog(versions: versions),
           ),
           child: const Text('打开更新日志'),
         ),
@@ -34,9 +35,37 @@ Future<void> _openVersionChangelogDialog(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('当前测试版展示本轮 Windows 更新', (tester) async {
-    expect(AppVersion.current, '2.1.250');
-    final entries = versionHistoryForCurrent(AppVersion.current);
+  testWidgets('Windows 更新弹窗首先说明扫描中可换地址，并展示添加和停止操作', (tester) async {
+    expect(AppVersion.current, '2.1.251');
+    final entries = versionHistoryForCurrent(
+      AppVersion.current,
+      platform: AppPlatformKind.windows,
+    );
+    expect(entries.single.isPrerelease, isTrue);
+    expect(entries.single.changes.first, contains('扫描中也能随时更换地址'));
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.251  测试版  2026-12-30'), findsOneWidget);
+    for (final text in [
+      '自动停止上一个目录的扫描',
+      '地址栏加宽',
+      '粘贴路径后按回车',
+      '下拉列表切换目录',
+      '「添加文件夹」',
+      '「添加到媒体库」后才会保存',
+      '选择整个磁盘时会先提醒',
+      '「停止当前目录扫描」',
+      '不影响后台全库索引',
+    ]) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    expect(find.byType(VersionChangelogDialog), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('2.1.250 保留 115 网盘和磁力转存更新记录', (tester) async {
+    final entries = versionHistoryForCurrent('2.1.250');
     expect(entries, hasLength(1));
     expect(entries.single.isPrerelease, isTrue);
     await tester.pumpWidget(MaterialApp(
@@ -87,13 +116,15 @@ void main() {
       platform: AppPlatformKind.android,
     );
     expect(entries, hasLength(1));
-    expect(entries.single.version, '2.1.250');
+    expect(entries.single.version, '2.1.251');
+    expect(entries.single.date, '2026-12-30');
     expect(entries.single.isPrerelease, isTrue);
     final changes = entries.single.changes.join('\n');
     for (final text in ['仅同步', '不交付 Android 安装包', '原始视频']) {
       expect(changes, contains(text));
     }
     expect(changes, isNot(contains('Windows')));
+    expect(changes, isNot(contains('本地媒体库')));
     expect(changes, isNot(contains('Android TV')));
     expect(changes, isNot(contains('首次正式发布')));
   });

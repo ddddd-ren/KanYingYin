@@ -72,6 +72,7 @@ class LibraryMediaGridViewData {
     List<LibraryMediaItemViewData> items = const [],
     this.currentPath = '',
     this.isLoading = false,
+    this.scanStopped = false,
     this.errorMessage,
     this.hasSearchFilter = false,
     this.recognitionDescription = '视频大小限制可在识别设置中调整',
@@ -82,6 +83,7 @@ class LibraryMediaGridViewData {
   final List<LibraryMediaItemViewData> items;
   final String currentPath;
   final bool isLoading;
+  final bool scanStopped;
   final String? errorMessage;
   final bool hasSearchFilter;
   final String recognitionDescription;
@@ -292,6 +294,16 @@ class LibraryMediaGrid extends StatelessWidget {
     if (data.isLoading && data.items.isEmpty) {
       return MediaCardSkeletonGrid(capabilities: capabilities);
     }
+    if (data.scanStopped && data.items.isEmpty) {
+      return EmptyState(
+        icon: Icons.stop_circle_outlined,
+        title: '已停止扫描',
+        description: '可以在上方切换目录，或重新扫描当前文件夹。',
+        actionLabel: '重新扫描',
+        actionIcon: Icons.refresh,
+        action: onRetry == null ? null : () async => await onRetry!(),
+      );
+    }
     if (data.errorMessage != null && data.items.isEmpty) {
       return EmptyState(
         icon: Icons.error_outline,
@@ -321,7 +333,7 @@ class LibraryMediaGrid extends StatelessWidget {
         return EmptyState(
           icon: Icons.folder_open,
           title: '请先设置本地文件目录',
-          description: '设置 → 界面 → 本地文件默认路径',
+          description: '在地址栏粘贴路径并回车即可浏览，点“添加文件夹”保存为媒体源。',
           actionLabel: '选择文件夹',
           actionIcon: Icons.folder_outlined,
           action: onPickDirectory == null

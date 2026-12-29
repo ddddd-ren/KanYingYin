@@ -34,20 +34,83 @@ Future<void> _openVersionChangelogDialog(WidgetTester tester) async {
 }
 
 void main() {
-  test('当前版本按平台展示，未知版本保留原版本号', () {
+  testWidgets('当前测试版展示本轮 Windows 更新', (tester) async {
+    expect(AppVersion.current, '2.1.250');
+    final entries = versionHistoryForCurrent(AppVersion.current);
+    expect(entries, hasLength(1));
+    expect(entries.single.isPrerelease, isTrue);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: VersionChangelogContent(versions: entries)),
+    ));
+    expect(find.text('v2.1.250  测试版  2026-12-29'), findsOneWidget);
+    for (final text in ['115 网盘', 'AppID', '原画', '夸克', '整包', '剩余配额', '自动入库', '原始视频']) {
+      expect(find.textContaining(text), findsWidgets);
+    }
+  });
+
+  testWidgets('2.1.249 保留磁力列表修复记录', (tester) async {
+    final entries = versionHistoryForCurrent('2.1.249');
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: VersionChangelogContent(versions: entries)),
+    ));
+    expect(find.text('v2.1.249  测试版  2026-12-28'), findsOneWidget);
+    for (final text in ['资源搜索', 'SeedHub', '磁力资源', '重新读取', '网盘分享', '原始视频']) {
+      expect(find.textContaining(text), findsWidgets);
+    }
+  });
+
+  testWidgets('2.1.248 保留资源搜索海报更新记录', (tester) async {
+    final entries = versionHistoryForCurrent('2.1.248');
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: VersionChangelogContent(versions: entries)),
+    ));
+    expect(find.text('v2.1.248  测试版  2026-12-28'), findsOneWidget);
+    for (final text in ['资源搜索', 'SeedHub', '海报', 'TMDB', '背景图', '原始视频']) {
+      expect(find.textContaining(text), findsWidgets);
+    }
+  });
+
+  testWidgets('2.1.247 保留磁力转存更新记录', (tester) async {
+    final entries = versionHistoryForCurrent('2.1.247');
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: VersionChangelogContent(versions: entries)),
+    ));
+    expect(find.text('v2.1.247  测试版  2026-12-28'), findsOneWidget);
+    for (final text in ['资源搜索', 'SeedHub', '磁力', '转存任务', '夸克网盘', '原始视频']) {
+      expect(find.textContaining(text), findsWidgets);
+    }
+  });
+
+  test('当前 Android 测试版只展示手机同步更新', () {
+    final entries = versionHistoryForCurrent(
+      AppVersion.current,
+      platform: AppPlatformKind.android,
+    );
+    expect(entries, hasLength(1));
+    expect(entries.single.version, '2.1.250');
+    expect(entries.single.isPrerelease, isTrue);
+    final changes = entries.single.changes.join('\n');
+    for (final text in ['仅同步', '不交付 Android 安装包', '原始视频']) {
+      expect(changes, contains(text));
+    }
+    expect(changes, isNot(contains('Windows')));
+    expect(changes, isNot(contains('Android TV')));
+    expect(changes, isNot(contains('首次正式发布')));
+  });
+
+  test('正式版按平台展示，未知版本保留原版本号', () {
     expect(
-        displayVersionForPlatform(AppVersion.current, AppPlatformKind.windows),
+        displayVersionForPlatform('1.0.19', AppPlatformKind.windows),
         '1.0.19');
     expect(
-        displayVersionForPlatform(AppVersion.current, AppPlatformKind.android),
+        displayVersionForPlatform('1.0.19', AppPlatformKind.android),
         '1.0.15');
     expect(
         displayVersionForPlatform('9.8.7', AppPlatformKind.android), '9.8.7');
   });
 
-  testWidgets('当前正式版展示本轮 Windows 更新', (tester) async {
-    expect(AppVersion.current, '1.0.19');
-    final entries = versionHistoryForCurrent(AppVersion.current);
+  testWidgets('1.0.19 保留 Windows 正式版更新', (tester) async {
+    final entries = versionHistoryForCurrent('1.0.19');
     expect(entries, hasLength(1));
     expect(entries.single.isPrerelease, isFalse);
     await tester.pumpWidget(MaterialApp(
@@ -60,9 +123,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  test('当前 Android 正式版只展示手机版更新', () {
+  test('1.0.19 对应的 Android 1.0.15 只展示手机版更新', () {
     final entries = versionHistoryForCurrent(
-      AppVersion.current,
+      '1.0.19',
       platform: AppPlatformKind.android,
     );
     expect(entries, hasLength(1));

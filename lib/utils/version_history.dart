@@ -27,6 +27,53 @@ class VersionHistory {
 /// 区段拆分到 part 文件，展开顺序与原列表完全一致，不得重排。
 const List<VersionHistory> versionHistoryList = [
   VersionHistory(
+    version: '2.1.250',
+    date: '2026-12-29',
+    isPrerelease: true,
+    changes: [
+      'Windows 测试版新增 115 网盘。填写已获批的 115 开放平台 AppID 后，可用手机扫码授权并选择媒体目录',
+      '支持扫描 115 视频、匹配 TMDB 海报、原画播放和断点续播',
+      '「资源搜索」可在夸克和 115 之间切换，按网盘分别记住电影、电视剧和动漫目录',
+      '115 磁力链接按整包下载。确认前可查看剩余配额，在「转存任务」查看进度或重试，核对文件后可自动入库',
+      '仅支持磁力链接，不接受网盘分享链接。不会修改、移动或删除已有的原始视频和字幕',
+    ],
+  ),
+  VersionHistory(
+    version: '2.1.249',
+    date: '2026-12-28',
+    isPrerelease: true,
+    changes: [
+      '修复 Windows 测试版「资源搜索」中 SeedHub 有磁力资源却显示 0 条的问题',
+      '选择版本后可跟随站点跳转，核对所选磁力链接。遇到站点验证时，请按提示完成验证后重新读取',
+      '磁力列表读取失败时会提示重试，网盘分享链接仍会自动排除',
+      '本次更新不会修改、移动或删除已有的原始视频和字幕',
+    ],
+  ),
+  VersionHistory(
+    version: '2.1.248',
+    date: '2026-12-28',
+    isPrerelease: true,
+    changes: [
+      '修复 Windows 测试版「资源搜索」中 SeedHub 海报不显示的问题，支持延迟加载的封面',
+      '站点封面加载失败时，如果已配置 TMDB，会按片名、年份和类型查找匹配的海报',
+      '详情优先显示横向背景图，没有合适的背景图时沿用海报',
+      '图片加载失败不影响选择磁力版本或转存到网盘。不会修改、移动或删除已有的原始视频和字幕',
+    ],
+  ),
+  VersionHistory(
+    version: '2.1.247',
+    date: '2026-12-28',
+    isPrerelease: true,
+    changes: [
+      'Windows 测试版新增「资源搜索」，可在 SeedHub 搜索片名，按大小、清晰度和更新时间挑选磁力版本',
+      '支持直接粘贴磁力链接，选择夸克网盘目录并勾选视频和字幕，确认后由夸克下载',
+      '电影、动漫和电视剧可分别记住保存目录，也可仅更改本次保存位置',
+      '可在「转存任务」查看进度和重试，开启自动入库后会先核对网盘文件，再更新媒体库',
+      '修复缩小窗口时网盘媒体库工具栏按钮挤出窗口的问题',
+      '请仅保存有权使用的资源。不会修改、移动或删除已有的原始视频和字幕',
+    ],
+  ),
+  VersionHistory(
     version: '1.0.19',
     date: '2026-12-15',
     changes: [
@@ -36,6 +83,43 @@ const List<VersionHistory> versionHistoryList = [
       '打开片库工具栏的「识别任务与变动记录」，可查看识别进度、失败原因和片库变动，部分失败任务可直接重试',
       '在「设置」的「设备同步」中配对同一局域网内的设备，同步已刮削作品的收藏、待看、观看进度和观看记录。可开启每 5 分钟自动同步，退出应用后需重新配对',
       '本次 Windows 更新不会修改或删除本地及个人网盘中的原始视频、字幕和图片文件',
+    ],
+  ),
+  VersionHistory(
+    version: '2.1.246',
+    date: '2026-12-15',
+    isPrerelease: true,
+    changes: [
+      '待关联记录按电影、动漫和电视剧类型筛选，避免旧记录出现在错误的分类页',
+      '待关联记录优先显示片名，并补充收藏、待看、合集、来源和保存时间信息',
+      '关联候选按类型过滤，取消关联或没有合适候选时保留原有状态',
+      '新保存和配置合并时保留来源快照，设备同步仍不传输来源快照或敏感信息',
+      '本次更新不会修改、删除、改名或移动本地及个人网盘中的原始视频、字幕和图片文件',
+      '本轮仅交付 Windows 测试版 EXE；Android 手机仅同步版本配置，不构建 Android TV 安装包',
+    ],
+  ),
+  VersionHistory(
+    version: '2.1.245',
+    date: '2026-12-15',
+    isPrerelease: true,
+    changes: [
+      '待关联记录优先显示可识别的片名，方便选择需要恢复关联的收藏、待看和合集记录',
+      '根据 TMDB 作品编号或媒体成员身份匹配片名，无法确认时显示友好提示，关联仍使用原记录完成',
+      '本次更新不会修改、删除、改名或移动本地及个人网盘中的原始视频、字幕和图片文件',
+      '本轮仅交付 Windows 测试版 EXE；Android 手机仅同步版本配置，不构建 Android TV 安装包',
+    ],
+  ),
+  VersionHistory(
+    version: '2.1.244',
+    date: '2026-12-15',
+    isPrerelease: true,
+    changes: [
+      '我的片库增加智能合集、媒体状态管理和待关联记录，收藏、待看、分类和合集修改可以单独撤销或重试',
+      '新增识别任务与变动记录中心，扫描、刮削和资料变更可以查看进度、失败原因并重试失败项',
+      'Windows 与 Android 手机可以在局域网配对后同步收藏、待看、观看进度和观看记录，配对令牌一次有效并对同步消息防重放',
+      '设备同步不会传输影片文件、文件路径、网盘账号、远程路径或 API 密钥，默认关闭并由设置页手动启用',
+      '本轮仅交付 Windows 测试版 EXE；Android 手机同步版本配置，不构建 Android TV 安装包',
+      '本次更新不会修改、删除、改名或移动本地及个人网盘中的原始视频、字幕和图片文件',
     ],
   ),
   VersionHistory(
@@ -617,8 +701,62 @@ List<VersionHistory> versionHistoryForCurrent(
   String currentVersion, {
   AppPlatformKind? platform,
 }) {
+  if (const {'2.1.250', '2.1.249', '2.1.248', '2.1.247'}.contains(currentVersion) &&
+      platform == AppPlatformKind.android) {
+    return <VersionHistory>[
+      VersionHistory(
+        version: currentVersion,
+        date: currentVersion == '2.1.250' ? '2026-12-29' : '2026-12-28',
+        isPrerelease: true,
+        changes: const [
+          '本轮仅同步手机版本配置，不交付 Android 安装包',
+          '本次更新不会修改、移动或删除已有的原始视频和字幕',
+        ],
+      ),
+    ];
+  }
   if (currentVersion == '1.0.19' && platform == AppPlatformKind.android) {
     return const <VersionHistory>[_androidEleventhRelease];
+  }
+  if (currentVersion == '2.1.246' && platform == AppPlatformKind.android) {
+    return const <VersionHistory>[
+      VersionHistory(
+        version: '2.1.246',
+        date: '2026-12-15',
+        isPrerelease: true,
+        changes: [
+          '本轮仅同步 Android 手机版本配置，不交付 Android 安装包',
+          '本次更新不会修改、删除、改名或移动本地及个人网盘中的原始视频、字幕和图片文件',
+        ],
+      ),
+    ];
+  }
+  if (currentVersion == '2.1.245' && platform == AppPlatformKind.android) {
+    return const <VersionHistory>[
+      VersionHistory(
+        version: '2.1.245',
+        date: '2026-12-15',
+        isPrerelease: true,
+        changes: [
+          '本轮仅同步 Android 手机版本配置，不交付 Android 安装包',
+          '本次更新不会修改、删除、改名或移动本地及个人网盘中的原始视频、字幕和图片文件',
+        ],
+      ),
+    ];
+  }
+  if (currentVersion == '2.1.244' && platform == AppPlatformKind.android) {
+    return const <VersionHistory>[
+      VersionHistory(
+        version: '2.1.244',
+        date: '2026-12-15',
+        isPrerelease: true,
+        changes: [
+          '本轮仅同步 Android 手机版本配置，不交付 Android 安装包',
+          '设备同步需要在局域网内手动配对，不会传输影片、路径、网盘账号或 API 密钥',
+          '本次更新不会修改、删除、改名或移动本地及个人网盘中的原始视频、字幕和图片文件',
+        ],
+      ),
+    ];
   }
   if (currentVersion == '1.0.18' && platform == AppPlatformKind.android) {
     return const <VersionHistory>[_androidTenthRelease];

@@ -20,6 +20,7 @@ import 'package:kanyingyin/services/cloud/cloud_poster_cache.dart';
 import 'package:kanyingyin/services/cloud/cloud_provider_registry.dart';
 import 'package:kanyingyin/services/cloud/cloud_subtitle_cache.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
+import 'package:kanyingyin/services/cloud/p115/p115_api.dart';
 import 'package:kanyingyin/services/cloud/quark/quark_transfer_target_policy.dart';
 import 'package:kanyingyin/utils/logger.dart';
 
@@ -98,6 +99,7 @@ class CloudLibraryController extends ChangeNotifier {
 
   List<CloudSource> sources = <CloudSource>[];
   final Set<String> _usableQuarkSourceIds = <String>{};
+  final Set<String> _usable115SourceIds = <String>{};
   bool loading = false;
   bool saving = false;
   bool testing = false;
@@ -122,11 +124,18 @@ class CloudLibraryController extends ChangeNotifier {
     try {
       sources = await _repository.getAll();
       _usableQuarkSourceIds.clear();
+      _usable115SourceIds.clear();
       for (final source in sources) {
-        if (source.type != CloudSourceType.quark || !source.enabled) continue;
+        if (!source.enabled ||
+            source.type != CloudSourceType.quark &&
+                source.type != CloudSourceType.p115) {
+          continue;
+        }
         try {
           final credential = await _credentialStore.read(source.id);
-          if (credential?.cookie?.trim().isNotEmpty == true) {
+          if (source.type == CloudSourceType.p115) {
+            if (hasP115Credential(credential)) _usable115SourceIds.add(source.id);
+          } else if (credential?.cookie?.trim().isNotEmpty == true) {
             _usableQuarkSourceIds.add(source.id);
           }
         } on Object {
@@ -146,6 +155,13 @@ class CloudLibraryController extends ChangeNotifier {
 
   bool isQuarkSourceUsable(String sourceId) =>
       _usableQuarkSourceIds.contains(sourceId);
+
+  bool isMagnetSourceUsable(CloudSource source) => source.enabled &&
+      switch (source.type) {
+        CloudSourceType.quark => isQuarkSourceUsable(source.id),
+        CloudSourceType.p115 => _usable115SourceIds.contains(source.id),
+        _ => false,
+      };
 
   Future<void> testConnection({
     required CloudSource source,

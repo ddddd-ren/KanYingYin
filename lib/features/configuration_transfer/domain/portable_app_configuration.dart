@@ -108,6 +108,7 @@ final class PortableCloudSourceConfiguration {
       CloudSourceType.quark => 'https://pan.quark.cn',
       CloudSourceType.baidu => 'https://pan.baidu.com',
       CloudSourceType.xunlei => 'https://pan.xunlei.com',
+      CloudSourceType.p115 => 'https://proapi.115.com',
     };
     if (fixedUrl != null && source.baseUrl != fixedUrl) {
       throw const PortableConfigurationValidationException(

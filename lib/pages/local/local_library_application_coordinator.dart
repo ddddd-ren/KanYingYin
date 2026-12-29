@@ -2,10 +2,57 @@ part of 'local_controller.dart';
 
 /// 本地媒体库应用协调逻辑；控制器只保留状态和兼容入口。
 mixin _LocalLibraryApplicationCoordinator on _LocalController {
+  int _addressProbeId = 0;
+  final _directoryAction = AsyncAction('LocalController.openDirectory');
+  final _directoryScanStopped = Observable(false);
+
+  bool get directoryScanStopped => _directoryScanStopped.value;
+
+  void cancelDirectoryScan() {
+    if (!isLoading) return;
+    ++_navigationRequestId;
+    runInAction(() {
+      isLoading = false;
+      _directoryScanStopped.value = true;
+    });
+  }
+
+  // 手输地址先验证，输错时保留正在浏览的目录和它的扫描。
+  Future<String?> submitDirectoryAddress(
+    String path, {
+    bool Function()? isCancelled,
+  }) async {
+    final probeId = ++_addressProbeId;
+    final navigationId = _navigationRequestId;
+    final exists = await _canOpenDirectory(path);
+    if (probeId != _addressProbeId ||
+        navigationId != _navigationRequestId ||
+        isCancelled?.call() == true) {
+      return null;
+    }
+    if (!exists) return '目录不存在或无法访问';
+    final requestId = ++_navigationRequestId;
+    unawaited(_directoryAction.run(
+      () => _navigateTo(path, requestId, directoryVerified: true),
+    ));
+    return null;
+  }
+
+  Future<bool> _canOpenDirectory(String path) async {
+    try {
+      return path.isNotEmpty && await _directoryExists(path);
+    } on FileSystemException {
+      return false;
+    } on ArgumentError {
+      return false;
+    }
+  }
+
   @override
   @action
   Future<void> init() async {
     final requestId = ++_navigationRequestId;
+    _directoryScanStopped.value = false;
     await Future.wait([
       _loadRecentDirectoriesSafe(),
       _restoreStartDirectory(requestId),
@@ -29,12 +76,13 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     final userDefaultPath = _preferences.defaultPath;
 
     String? resolvedPath;
-    if (userDefaultPath.isNotEmpty && await _directoryExists(userDefaultPath)) {
+    if (userDefaultPath.isNotEmpty &&
+        await _canOpenDirectory(userDefaultPath)) {
       resolvedPath = userDefaultPath;
     } else if (requestId == _navigationRequestId &&
         lastDir.isNotEmpty &&
         lastDir != userDefaultPath &&
-        await _directoryExists(lastDir)) {
+        await _canOpenDirectory(lastDir)) {
       resolvedPath = lastDir;
     }
 
@@ -63,7 +111,9 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
 
   Future<void> _navigateTo(String path, int requestId,
       {bool directoryVerified = false}) async {
-    final exists = directoryVerified || await _directoryExists(path);
+    _directoryScanStopped.value = false;
+    isLoading = true;
+    final exists = directoryVerified || await _canOpenDirectory(path);
     if (requestId != _navigationRequestId) return;
     if (!exists) {
       isLoading = false;
@@ -81,16 +131,21 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     }
 
     errorMessage = null;
-    isLoading = true;
+    if (currentPath != path) {
+      items.clear();
+      lastDirectoryScan = null;
+    }
     currentPath = path;
     _recordPathHistory(path);
     await _trySaveLastDirectory(path);
+    if (requestId != _navigationRequestId) return;
 
     try {
       final result = await _scanner.scan(
         path,
         sortMode: LocalSortMode.fromValue(sortBy),
         ascending: sortAscending,
+        isCancelled: () => requestId != _navigationRequestId,
       );
       if (requestId != _navigationRequestId) {
         AppLogger().i('LocalController: ignored stale scan result from $path');
@@ -122,9 +177,12 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       if (result.failedPaths.isEmpty) {
         await _tryUpdateMediaSourceScanSummary(path, result);
       }
+      if (requestId != _navigationRequestId) return;
       AppLogger().i(
         'LocalController: loaded ${items.length} items from $path, skipped ${result.skippedCount}',
       );
+    } on LocalDirectoryScanCancelled {
+      if (requestId == _navigationRequestId) _directoryScanStopped.value = true;
     } catch (e) {
       if (requestId != _navigationRequestId) {
         AppLogger().i(
@@ -434,22 +492,33 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     }
   }
 
-  Future<bool> setRootDirectory(String path) async {
+  Future<bool> setRootDirectory(String path) =>
+      _directoryAction.run(() => _setRootDirectory(path));
+
+  Future<bool> _setRootDirectory(String path) async {
     final requestId = ++_navigationRequestId;
-    final exists = await _directoryExists(path);
+    _directoryScanStopped.value = false;
+    isLoading = true;
+    final exists = await _canOpenDirectory(path);
     if (requestId != _navigationRequestId) return false;
     if (!exists) {
+      isLoading = false;
       errorMessage = '目录暂不可用，请连接磁盘后重试，或重新选择目录：$path';
       AppLogger().w('LocalController: root directory not found: $path');
       return false;
     }
+    final saved = await _tryUpsertMediaSource(path);
+    if (requestId != _navigationRequestId) return false;
+    if (!saved) {
+      isLoading = false;
+      errorMessage = '未能将文件夹保存为媒体源，请重新添加：$path';
+      return false;
+    }
     await _trySaveDefaultDirectory(path);
-    await _tryUpsertMediaSource(path);
-    _reloadMediaSourcesSafe();
     if (requestId != _navigationRequestId) return false;
     _lastResolvedStartPath = path;
     await _navigateTo(path, requestId, directoryVerified: true);
-    return true;
+    return requestId == _navigationRequestId;
   }
 
   @override
@@ -1938,15 +2007,17 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     }
   }
 
-  Future<void> _tryUpsertMediaSource(String path) async {
+  Future<bool> _tryUpsertMediaSource(String path) async {
     try {
       await _mediaSourceRepository.upsertPath(path);
       _reloadMediaSourcesSafe();
+      return true;
     } catch (e) {
       AppLogger().w(
         'LocalController: failed to save local media source: $path',
         error: e,
       );
+      return false;
     }
   }
 
@@ -1966,6 +2037,8 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     LocalScanResult result,
   ) async {
     try {
+      // 浏览和访问上级目录只记录历史，只有明确添加的媒体源才写入统计。
+      if (_mediaSourceRepository.getByPath(path) == null) return;
       await _mediaSourceRepository.updateScanSummary(
         path: path,
         fileCount: result.items.length,

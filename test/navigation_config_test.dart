@@ -12,6 +12,7 @@ void main() {
       '电视剧',
       '媒体库',
       '网盘媒体库',
+      '资源搜索',
       '我的片库',
       '观看历史',
       '设置',
@@ -29,6 +30,7 @@ void main() {
     expect(isValidStartupPage('/tab/popular/'), isFalse);
     expect(isValidStartupPage('/tab/cloud/'), isTrue);
     expect(isValidStartupPage('/tab/my-library/'), isFalse);
+    expect(isValidStartupPage('/tab/resource-search/'), isFalse);
     expect(isValidStartupPage('/tab/local/'), isTrue);
     final removedLegacyPath = '/tab/${'tv'}${'box'}/movie/';
     expect(isValidStartupPage(removedLegacyPath), isFalse);
@@ -149,7 +151,7 @@ void main() {
         r'onRootSelectionChanged:\s*Modular\.get<'
         r'CloudSourceRootRefreshCoordinator>\(\)\.refreshSource',
       ).allMatches(settingsModule),
-      hasLength(5),
+      hasLength(6),
     );
   });
 

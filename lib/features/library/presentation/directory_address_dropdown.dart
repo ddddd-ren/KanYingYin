@@ -42,6 +42,7 @@ class DirectoryAddressDropdown extends StatefulWidget {
     required this.loadChildren,
     required this.onChildSelected,
     required this.onSubmitted,
+    this.addressController,
     this.addressKey = const ValueKey<String>('directory-address'),
     this.hintText = '输入文件夹地址',
     this.savedDirectories = const [],
@@ -54,6 +55,7 @@ class DirectoryAddressDropdown extends StatefulWidget {
   final DirectoryChildrenLoader loadChildren;
   final DirectoryChildSelected onChildSelected;
   final DirectoryAddressSubmit onSubmitted;
+  final TextEditingController? addressController;
   final Key addressKey;
   final String hintText;
   final List<DirectoryNavigationItem> savedDirectories;
@@ -67,44 +69,60 @@ class DirectoryAddressDropdown extends StatefulWidget {
 
 class _DirectoryAddressDropdownState extends State<DirectoryAddressDropdown> {
   final MenuController _menuController = MenuController();
-  late final TextEditingController _controller;
-  late final FocusNode _focusNode;
+  final FocusNode _focusNode = FocusNode();
+  TextEditingController? _localController;
+  TextEditingController get _controller =>
+      widget.addressController ??
+      (_localController ??= TextEditingController());
   List<DirectoryNavigationItem> _children = const <DirectoryNavigationItem>[];
   String? _error;
   bool _loadingChildren = false;
-  bool _submitting = false;
+  bool _childrenFailed = false;
+  bool _editing = false;
+  bool _checkingAddress = false;
   int _operationGeneration = 0;
-
-  bool get _disabled => !widget.enabled || _loadingChildren || _submitting;
+  int _childrenGeneration = 0;
 
   @override
   void initState() {
     super.initState();
-    _controller = TextEditingController(text: widget.currentPath);
-    _focusNode = FocusNode();
+    _showPath(widget.currentPath);
+  }
+
+  void _showPath(String path) {
+    _editing = false;
+    _controller.value = TextEditingValue(
+      text: path,
+      selection: TextSelection.collapsed(offset: path.length),
+    );
   }
 
   @override
   void didUpdateWidget(covariant DirectoryAddressDropdown oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.currentPath == widget.currentPath) return;
-    _controller.value = TextEditingValue(
-      text: widget.currentPath,
-      selection: TextSelection.collapsed(offset: widget.currentPath.length),
-    );
-    _error = null;
-    if (_loadingChildren) {
-      _operationGeneration++;
-      _loadingChildren = false;
-      _children = const [];
+    final controllerChanged =
+        oldWidget.addressController != widget.addressController;
+    if (oldWidget.currentPath == widget.currentPath && !controllerChanged) {
+      return;
     }
+    _operationGeneration++;
+    _childrenGeneration++;
+    // 旧地址刚验证成功时，用户可能已经在输入下一个地址。
+    if (controllerChanged || !_editing || !_focusNode.hasFocus) {
+      _showPath(widget.currentPath);
+    }
+    _error = null;
+    _checkingAddress = false;
+    _loadingChildren = false;
+    _childrenFailed = false;
+    _children = const [];
     if (_menuController.isOpen) _menuController.close();
   }
 
   @override
   void dispose() {
     _operationGeneration++;
-    _controller.dispose();
+    _localController?.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -114,61 +132,83 @@ class _DirectoryAddressDropdownState extends State<DirectoryAddressDropdown> {
       _menuController.close();
       return;
     }
-    if (_disabled) return;
-    final generation = ++_operationGeneration;
+    if (!widget.enabled) return;
+    final generation = ++_childrenGeneration;
+    bool canShowChildren() =>
+        mounted && generation == _childrenGeneration && _menuController.isOpen;
     setState(() {
+      _children = const [];
       _loadingChildren = true;
+      _childrenFailed = false;
       _error = null;
     });
+    // 先让用户切换已添加目录或最近访问，慢盘的子目录稍后补上。
+    _menuController.open();
     try {
       final children = await widget.loadChildren(widget.currentPath);
-      if (!mounted || generation != _operationGeneration) return;
+      if (!canShowChildren()) return;
       setState(() {
         _children = List<DirectoryNavigationItem>.unmodifiable(children);
         _loadingChildren = false;
       });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || generation != _operationGeneration) return;
-        _menuController.open();
-      });
     } on Object {
-      if (!mounted || generation != _operationGeneration) return;
+      if (!canShowChildren()) return;
       setState(() {
         _children = const [];
         _loadingChildren = false;
-        _error = '目录不存在或无法访问';
+        _childrenFailed = true;
       });
-      if (widget.savedDirectories.isNotEmpty ||
-          widget.recentDirectories.isNotEmpty) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && generation == _operationGeneration) {
-            _menuController.open();
-          }
-        });
-      }
     }
   }
 
   Future<void> _selectChild(DirectoryNavigationItem item) async {
     _menuController.close();
+    final generation = ++_operationGeneration;
+    setState(() {
+      _showPath(widget.currentPath);
+      _checkingAddress = false;
+      _error = null;
+    });
     try {
       await widget.onChildSelected(item);
     } on Object {
-      if (!mounted) return;
+      if (!mounted || generation != _operationGeneration) return;
       setState(() => _error = '目录不存在或无法访问');
     }
   }
 
+  void _editAddress(String value) {
+    _operationGeneration++;
+    if (_menuController.isOpen) _menuController.close();
+    setState(() {
+      _editing = value != widget.currentPath;
+      _checkingAddress = false;
+      _error = null;
+    });
+  }
+
+  void _restoreAddress() {
+    _operationGeneration++;
+    setState(() {
+      _showPath(widget.currentPath);
+      _checkingAddress = false;
+      _error = null;
+    });
+    _focusNode.unfocus();
+  }
+
   Future<void> _submit() async {
+    if (!widget.enabled) return;
+    if (_menuController.isOpen) _menuController.close();
+    final generation = ++_operationGeneration;
     final path = normalizeDirectoryAddress(_controller.text);
     if (path.isEmpty) {
       setState(() => _error = '请输入文件夹地址');
       return;
     }
-    if (_menuController.isOpen) _menuController.close();
-    final generation = ++_operationGeneration;
     setState(() {
-      _submitting = true;
+      _showPath(path);
+      _checkingAddress = true;
       _error = null;
     });
     String? error;
@@ -179,14 +219,9 @@ class _DirectoryAddressDropdownState extends State<DirectoryAddressDropdown> {
     }
     if (!mounted || generation != _operationGeneration) return;
     setState(() {
-      _submitting = false;
       _error = error;
-      if (error == null) {
-        _controller.value = TextEditingValue(
-          text: path,
-          selection: TextSelection.collapsed(offset: path.length),
-        );
-      }
+      _checkingAddress = false;
+      _editing = error != null;
     });
   }
 
@@ -214,6 +249,8 @@ class _DirectoryAddressDropdownState extends State<DirectoryAddressDropdown> {
                 const SingleActivator(LogicalKeyboardKey.escape): () {
                   if (controller.isOpen) {
                     controller.close();
+                  } else {
+                    _restoreAddress();
                   }
                 },
               },
@@ -221,33 +258,45 @@ class _DirectoryAddressDropdownState extends State<DirectoryAddressDropdown> {
                 key: widget.addressKey,
                 controller: _controller,
                 focusNode: _focusNode,
-                enabled: !_disabled,
+                enabled: widget.enabled,
+                selectAllOnFocus: true,
+                onChanged: _editAddress,
                 textInputAction: TextInputAction.go,
                 onSubmitted: (_) => _submit(),
                 decoration: InputDecoration(
                   hintText: widget.hintText,
-                  prefixIcon: const Icon(Icons.folder_outlined, size: 18),
-                  suffixIcon: _loadingChildren || _submitting
+                  prefixIcon: _checkingAddress
                       ? const Padding(
-                          padding: EdgeInsets.all(10),
+                          padding: EdgeInsets.all(14),
                           child: SizedBox.square(
-                            dimension: 16,
+                            dimension: 18,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           ),
                         )
-                      : IconButton(
-                          tooltip: widget.savedDirectories.isEmpty &&
-                                  widget.recentDirectories.isEmpty
-                              ? '展开子文件夹'
-                              : '选择目录与子文件夹',
-                          onPressed: _disabled ? null : _toggleChildren,
-                          icon: Icon(
-                            controller.isOpen
-                                ? Icons.arrow_drop_up_rounded
-                                : Icons.arrow_drop_down_rounded,
-                            size: 20,
-                          ),
-                        ),
+                      : _editing
+                          ? null
+                          : const Icon(Icons.folder_outlined, size: 18),
+                  suffixIcon: Row(mainAxisSize: MainAxisSize.min, children: [
+                    if (_editing)
+                      IconButton(
+                        tooltip: '跳转到此目录',
+                        onPressed: widget.enabled ? _submit : null,
+                        icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+                      ),
+                    IconButton(
+                      tooltip: widget.savedDirectories.isEmpty &&
+                              widget.recentDirectories.isEmpty
+                          ? '展开子文件夹'
+                          : '选择目录与子文件夹',
+                      onPressed: widget.enabled ? _toggleChildren : null,
+                      icon: Icon(
+                        controller.isOpen
+                            ? Icons.arrow_drop_up_rounded
+                            : Icons.arrow_drop_down_rounded,
+                        size: 20,
+                      ),
+                    ),
+                  ]),
                   isDense: true,
                   filled: !widget.borderless,
                   fillColor: colors.surface,
@@ -301,16 +350,6 @@ class _DirectoryAddressDropdownState extends State<DirectoryAddressDropdown> {
   }
 
   List<Widget> _menuItems(BuildContext context) {
-    if (_children.isEmpty &&
-        widget.savedDirectories.isEmpty &&
-        widget.recentDirectories.isEmpty) {
-      return const <Widget>[
-        MenuItemButton(
-          onPressed: null,
-          child: Text('没有子文件夹'),
-        ),
-      ];
-    }
     final colors = Theme.of(context).colorScheme;
     return <Widget>[
       if (widget.savedDirectories.isNotEmpty) ...[
@@ -325,8 +364,14 @@ class _DirectoryAddressDropdownState extends State<DirectoryAddressDropdown> {
           _directoryItem(context, colors, item),
         const Divider(height: 8),
       ],
-      const MenuItemButton(onPressed: null, child: Text('当前目录的子文件夹')),
-      if (_children.isEmpty)
+      if (widget.savedDirectories.isNotEmpty ||
+          widget.recentDirectories.isNotEmpty)
+        const MenuItemButton(onPressed: null, child: Text('当前目录的子文件夹')),
+      if (_loadingChildren)
+        const MenuItemButton(onPressed: null, child: Text('正在读取子文件夹…'))
+      else if (_childrenFailed)
+        const MenuItemButton(onPressed: null, child: Text('目录不存在或无法访问'))
+      else if (_children.isEmpty)
         const MenuItemButton(onPressed: null, child: Text('没有子文件夹')),
       for (final item in _children) _directoryItem(context, colors, item),
     ];

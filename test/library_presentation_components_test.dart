@@ -41,7 +41,7 @@ Future<void> _tapToolbarAction(WidgetTester tester, String label) async {
 Future<void> _sortToolbar(WidgetTester tester, String label) async {
   await tester.tap(find.byTooltip('排序'));
   await tester.pumpAndSettle();
-  await tester.tap(find.text(label));
+  await tester.tap(find.widgetWithText(CheckedPopupMenuItem<String>, label));
   await tester.pumpAndSettle();
 }
 
@@ -132,6 +132,7 @@ void main() {
       WidgetTester tester, {
       required double width,
       String currentPath = r'D:\a TV\动画',
+      bool loading = false,
       Future<String?> Function(String path)? onPathSubmitted,
       DirectoryChildrenLoader? onLoadChildDirectories,
       DirectoryChildSelected? onChildDirectorySelected,
@@ -147,6 +148,8 @@ void main() {
             body: LibraryPathBar(
               data: LibraryPathBarViewData(
                 currentPath: currentPath,
+                isLoading: loading,
+                canNavigateUp: true,
                 mediaCount: 26,
                 breadcrumbs: const [
                   LibraryBreadcrumbViewData(label: 'D:', path: 'D:\\'),
@@ -172,6 +175,8 @@ void main() {
               searchController: pathBarSearchController,
               onPickDirectory: () async => recordedActions.add('pick'),
               onRefresh: () async => recordedActions.add('refresh'),
+              onCancelDirectoryScan: () => recordedActions.add('stop'),
+              onNavigateUp: () => recordedActions.add('up'),
               onSort: (field) async => recordedActions.add('sort:$field'),
               onSearchChanged: (value) => recordedActions.add('search:$value'),
               onClearSearch: () => recordedActions.add('clear-search'),
@@ -202,6 +207,13 @@ void main() {
         );
         expect(find.text('媒体库'), findsOneWidget);
         expect(find.text('26 部'), findsOneWidget);
+        expect(find.byTooltip('添加文件夹'), findsOneWidget);
+        expect(
+          tester
+              .getSize(find.byKey(const ValueKey('library-path-address')))
+              .width,
+          greaterThanOrEqualTo(190),
+        );
         expect(
           find.byKey(const ValueKey('library-path-breadcrumb-surface')),
           findsOneWidget,
@@ -273,13 +285,29 @@ void main() {
         tester
             .getSize(find.byKey(const ValueKey('library-path-address')))
             .width,
-        lessThanOrEqualTo(250),
+        greaterThanOrEqualTo(300),
       );
+    });
+
+    testWidgets('扫描中仍能添加文件夹、切换地址、上移和单独停止当前目录扫描', (tester) async {
+      await pumpPathBar(tester, width: 900, loading: true);
+      final field = find.byKey(const ValueKey('library-path-address'));
+      expect(tester.widget<TextField>(field).enabled, isTrue);
+      expect(find.byTooltip('刷新当前目录'), findsNothing);
+      await tester.tap(find.byTooltip('添加文件夹'));
+      await tester.tap(find.byTooltip('上级目录'));
+      await tester.enterText(field, r'Z:\电影');
+      await tester.pump();
+      await tester.tap(find.byTooltip('跳转到此目录'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('停止当前目录扫描'));
+      expect(recordedActions, ['pick', 'up', r'address:Z:\电影', 'stop']);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('轻量优化后全部工具动作仍按原参数转发', (tester) async {
       await pumpPathBar(tester, width: 900);
-      await _tapToolbarAction(tester, '选择目录');
+      await tester.tap(find.byTooltip('添加文件夹'));
       await tester.tap(find.byTooltip('刷新当前目录'));
       await _sortToolbar(tester, '日期');
       await tester.enterText(
@@ -374,7 +402,7 @@ void main() {
       expect(generatedThumbnails, isTrue);
       expect(matchedMetadata, isTrue);
 
-      await _tapToolbarAction(tester, '选择目录');
+      await tester.tap(find.byTooltip('添加文件夹'));
       await tester.tap(find.byTooltip('刷新当前目录'));
       await _sortToolbar(tester, '大小');
       await tester.enterText(
@@ -454,7 +482,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
     });
 
-    testWidgets('紧凑地址框按 Enter 跳转并显示失败错误', (tester) async {
+    testWidgets('地址框按 Enter 跳转并显示失败错误', (tester) async {
       var submitted = '';
       var shouldFail = false;
       await pumpPathBar(
@@ -468,7 +496,7 @@ void main() {
 
       final field = find.byKey(const ValueKey('library-path-address'));
       expect(field, findsOneWidget);
-      expect(tester.getSize(field).width, lessThanOrEqualTo(250));
+      expect(tester.getSize(field).width, greaterThanOrEqualTo(300));
 
       await tester.enterText(field, r' "E:\新目录" ');
       await tester.testTextInput.receiveAction(TextInputAction.go);
@@ -1355,6 +1383,23 @@ void main() {
         isTrue,
       );
       expect(find.byIcon(Icons.movie_outlined), findsOneWidget);
+    });
+
+    testWidgets('停止扫描后可重新扫描，不误报目录为空', (tester) async {
+      var retried = false;
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: LibraryMediaGrid(
+            data: LibraryMediaGridViewData(
+                currentPath: r'D:\', scanStopped: true),
+            onRetry: () => retried = true,
+          ),
+        ),
+      ));
+      expect(find.text('没有发现视频文件'), findsNothing);
+      expect(find.text('已停止扫描'), findsOneWidget);
+      await tester.tap(find.text('重新扫描'));
+      expect(retried, isTrue);
     });
 
     testWidgets('空目录保留选择文件夹入口', (tester) async {

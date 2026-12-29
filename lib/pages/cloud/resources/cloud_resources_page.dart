@@ -306,6 +306,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       CloudSourceType.quark => '/settings/cloud-sources/quark/edit',
       CloudSourceType.baidu => '/settings/cloud-sources/baidu/edit',
       CloudSourceType.xunlei => '/settings/cloud-sources/xunlei/edit',
+      CloudSourceType.p115 => '/settings/cloud-sources/115/edit',
     };
     await Modular.to.pushNamed(route, arguments: source);
     if (!mounted) return;

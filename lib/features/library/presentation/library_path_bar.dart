@@ -119,8 +119,10 @@ class LibraryPathBar extends StatelessWidget {
     required this.data,
     required this.sourceMenu,
     required this.searchController,
+    this.addressController,
     required this.onPickDirectory,
     required this.onRefresh,
+    this.onCancelDirectoryScan,
     required this.onSort,
     required this.onSearchChanged,
     required this.onClearSearch,
@@ -144,8 +146,10 @@ class LibraryPathBar extends StatelessWidget {
   final LibraryPathBarViewData data;
   final LibrarySourceMenu sourceMenu;
   final TextEditingController searchController;
+  final TextEditingController? addressController;
   final FutureOr<void> Function() onPickDirectory;
   final FutureOr<void> Function() onRefresh;
+  final VoidCallback? onCancelDirectoryScan;
   final FutureOr<void> Function(String field) onSort;
   final ValueChanged<String> onSearchChanged;
   final VoidCallback onClearSearch;
@@ -187,19 +191,34 @@ class LibraryPathBar extends StatelessWidget {
                           .textTheme
                           .titleLarge
                           ?.copyWith(fontWeight: FontWeight.w600))),
-              const SizedBox(width: 10),
-              Text('${data.mediaCount} 部',
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.copyWith(color: colors.outline)),
+              if (constraints.maxWidth >= 340 || onOpenMyLibrary == null) ...[
+                const SizedBox(width: 10),
+                Text('${data.mediaCount} 部',
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: colors.outline)),
+              ],
             ]);
+            final addFolder = constraints.maxWidth < 500
+                ? _button(context, Icons.create_new_folder_outlined, '添加文件夹',
+                    onPickDirectory)
+                : Tooltip(
+                    message: '添加文件夹',
+                    child: FilledButton.tonalIcon(
+                      onPressed: () async => await onPickDirectory(),
+                      icon: const Icon(Icons.create_new_folder_outlined,
+                          size: 18),
+                      label: const Text('添加文件夹'),
+                    ),
+                  );
             final address = DirectoryAddressDropdown(
               key: const ValueKey('library-path-breadcrumb-surface'),
               addressKey: const ValueKey<String>('library-path-address'),
+              addressController: addressController,
               currentPath: data.currentPath,
-              enabled: !data.isLoading,
-              borderless: true,
+              enabled: true,
+              hintText: '粘贴路径，按回车打开',
               savedDirectories: [
                 for (final source in sourceMenu.data.sources)
                   if (source.isAvailable)
@@ -223,11 +242,16 @@ class LibraryPathBar extends StatelessWidget {
               },
               onSubmitted: onPathSubmitted,
             );
-            final actions = [
+            final navigation = [
               _button(context, Icons.keyboard_arrow_up_rounded, '上级目录',
                   data.canNavigateUp ? onNavigateUp : null),
-              _button(context, Icons.refresh, '刷新当前目录',
-                  data.isLoading ? null : onRefresh),
+              if (data.isLoading)
+                _button(context, Icons.stop_circle_outlined, '停止当前目录扫描',
+                    onCancelDirectoryScan)
+              else
+                _button(context, Icons.refresh, '刷新当前目录', onRefresh),
+            ];
+            final actions = [
               if (onOpenMyLibrary != null)
                 _button(context, Icons.collections_bookmark_outlined, '我的片库',
                     onOpenMyLibrary),
@@ -237,7 +261,6 @@ class LibraryPathBar extends StatelessWidget {
                 icon: const Icon(Icons.more_horiz_rounded),
                 onSelected: (action) async => await action(),
                 itemBuilder: (context) => [
-                  _menuAction('选择目录', data.isLoading ? null : onPickDirectory),
                   _menuAction(
                       '扫描所有媒体源', data.canScanLibrary ? onScanLibrary : null,
                       busy: data.isIndexing),
@@ -262,19 +285,29 @@ class LibraryPathBar extends StatelessWidget {
                 ],
               ),
             ];
-            if (constraints.maxWidth < 600) {
+            if (constraints.maxWidth < 760) {
               return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    title,
-                    const SizedBox(height: 4),
-                    Row(children: [Expanded(child: address), ...actions]),
+                    Row(children: [
+                      Expanded(child: title),
+                      addFolder,
+                      ...actions
+                    ]),
+                    const SizedBox(height: 6),
+                    Row(children: [Expanded(child: address), ...navigation]),
                   ]);
             }
             return Row(children: [
               Expanded(child: title),
-              SizedBox(width: 250, child: address),
+              addFolder,
+              const SizedBox(width: 12),
+              SizedBox(
+                width: (constraints.maxWidth * .4).clamp(300.0, 540.0),
+                child: address,
+              ),
               const SizedBox(width: 8),
+              ...navigation,
               ...actions,
             ]);
           }),

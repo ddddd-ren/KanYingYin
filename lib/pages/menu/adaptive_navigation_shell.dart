@@ -501,24 +501,27 @@ class _CompactSidebar extends StatelessWidget {
       width: 88,
       child: Stack(
         children: [
-          NavigationRail(
-            selectedIndex: selectedIndex,
-            labelType: NavigationRailLabelType.none,
-            groupAlignment: -0.72,
-            leading: const Padding(
-              padding: EdgeInsets.only(top: 10, bottom: 18),
-              child: Icon(Icons.play_circle_fill_rounded, size: 30),
-            ),
-            onDestinationSelected: onDestinationSelected,
-            destinations: [
-              for (final item in destinations)
-                NavigationRailDestination(
-                  selectedIcon: Icon(item.selectedIcon),
-                  icon: Icon(item.icon),
-                  label: Text(item.label),
+          Padding(
+              padding: const EdgeInsets.only(bottom: 104),
+              child: NavigationRail(
+                scrollable: true,
+                selectedIndex: selectedIndex,
+                labelType: NavigationRailLabelType.none,
+                groupAlignment: -0.72,
+                leading: const Padding(
+                  padding: EdgeInsets.only(top: 10, bottom: 18),
+                  child: Icon(Icons.play_circle_fill_rounded, size: 30),
                 ),
-            ],
-          ),
+                onDestinationSelected: onDestinationSelected,
+                destinations: [
+                  for (final item in destinations)
+                    NavigationRailDestination(
+                      selectedIcon: Icon(item.selectedIcon),
+                      icon: Icon(item.icon),
+                      label: Text(item.label),
+                    ),
+                ],
+              )),
           Positioned(
             left: 4,
             right: 4,
@@ -581,17 +584,26 @@ class _ExpandedSidebar extends StatelessWidget {
                   ],
                 ),
               ),
-              for (var index = 0;
-                  index < primaryDestinations.length;
-                  index++) ...[
-                _SidebarDestination(
-                  destination: destinations[index],
-                  selected: selectedIndex == index,
-                  onTap: () => onDestinationSelected(index),
+              Expanded(
+                child: SingleChildScrollView(
+                  primary: false,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var index = 0;
+                          index < primaryDestinations.length;
+                          index++) ...[
+                        _SidebarDestination(
+                          destination: destinations[index],
+                          selected: selectedIndex == index,
+                          onTap: () => onDestinationSelected(index),
+                        ),
+                        const SizedBox(height: 4),
+                      ],
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 4),
-              ],
-              const Spacer(),
+              ),
               if (utilityIndex >= 0)
                 Row(
                   children: [

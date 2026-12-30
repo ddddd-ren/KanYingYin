@@ -17,6 +17,7 @@ import 'package:kanyingyin/pages/cloud/resource_search/seedhub_surface.dart';
 import 'package:kanyingyin/pages/cloud/widgets/cloud_directory_picker_page.dart';
 import 'package:kanyingyin/providers/cloud_library_controller.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
+import 'package:kanyingyin/services/cloud/cloud_source_badge.dart';
 
 part 'search_results.dart';
 
@@ -126,6 +127,8 @@ class _ResourceSearchPageState extends State<ResourceSearchPage> {
                   root: const CloudRemoteRef(id: '/', path: '/'),
                   initialSelection: [if (_directory != null) _directory!],
                   loader: (dir) => _cloud.browseRemoteDirectories(source, dir),
+                  refreshLoader: (dir) => _cloud
+                      .browseRemoteDirectories(source, dir, refresh: true),
                   errorBuilder: () => _cloud.errorMessage,
                   singleSelection: true,
                   resultBuilder: (selected) => selected,
@@ -781,6 +784,17 @@ class _ResourceSearchPageState extends State<ResourceSearchPage> {
   Widget _destination() {
     final source = _source;
     final directory = _directory;
+    final connections =
+        _sources.where((s) => s.type != CloudSourceType.quark).toList();
+    final split = connections.length > 1;
+    final through115 = source != null && source.type != CloudSourceType.quark;
+    void select(CloudSource next) {
+      setState(() {
+        _source = next;
+        _resetDirectory();
+      });
+    }
+
     final colors = Theme.of(context).colorScheme;
     return Padding(
         padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
@@ -796,18 +810,22 @@ class _ResourceSearchPageState extends State<ResourceSearchPage> {
                     : DropdownButtonHideUnderline(
                         child: DropdownButton<String>(
                         isExpanded: true,
-                        value: source.id,
+                        key: const ValueKey('magnet-provider'),
+                        value: split && through115 ? 'provider/115' : source.id,
                         items: [
                           for (final s in _sources)
-                            DropdownMenuItem(
-                                value: s.id,
-                                child: Text(_sourceLabel(s),
-                                    overflow: TextOverflow.ellipsis))
+                            if (!split || s.type == CloudSourceType.quark)
+                              DropdownMenuItem(
+                                  value: s.id,
+                                  child: Text(_sourceLabel(s),
+                                      overflow: TextOverflow.ellipsis)),
+                          if (split)
+                            const DropdownMenuItem(
+                                value: 'provider/115', child: Text('115 网盘')),
                         ],
-                        onChanged: (id) => setState(() {
-                          _source = _sources.firstWhere((s) => s.id == id);
-                          _resetDirectory();
-                        }),
+                        onChanged: (id) => select(split && id == 'provider/115'
+                            ? connections.first
+                            : _sources.firstWhere((s) => s.id == id)),
                       ))),
             const SizedBox(width: 10),
             DropdownButtonHideUnderline(
@@ -823,6 +841,30 @@ class _ResourceSearchPageState extends State<ResourceSearchPage> {
               ],
             )),
           ]),
+          if (split && through115)
+            Row(children: [
+              const Text('连接'),
+              const SizedBox(width: 12),
+              Expanded(
+                  child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                key: const ValueKey('magnet-connection'),
+                isExpanded: true,
+                value: source.id,
+                items: [
+                  for (final s in connections)
+                    DropdownMenuItem(
+                        value: s.id,
+                        child: Text(
+                            s.type == CloudSourceType.openList
+                                ? s.connectionName
+                                : '官方直连 · ${s.name}',
+                            overflow: TextOverflow.ellipsis))
+                ],
+                onChanged: (id) =>
+                    select(connections.firstWhere((s) => s.id == id)),
+              ))),
+            ]),
           DecoratedBox(
               decoration: BoxDecoration(
                   color: colors.surfaceContainerLow,
@@ -903,9 +945,7 @@ class _ResourceSearchPageState extends State<ResourceSearchPage> {
 
   String _sourceLabel(CloudSource source) {
     if (source.type == CloudSourceType.openList) {
-      return source.name.contains('OpenList')
-          ? source.name
-          : 'OpenList · ${source.name}';
+      return source.openList115Label;
     }
     final provider = source.type == CloudSourceType.p115 ? '115' : '夸克';
     return source.name.contains(provider)

@@ -1,13 +1,20 @@
+import 'package:kanyingyin/services/cloud/range/openlist_stream_policy.dart';
+
 enum CloudPlaybackTransport { direct, rangeRelay }
 
-// 官方直连和本机挂载共用同一套 115 下载地址限制。
+const _trusted115DomainsWithSubdomains = ['115.com', '115cdn.com', 'anxia.com'];
+
+// 官方直连与 OpenList 挂载共用同一套 115 下载地址限制。
 bool isTrusted115Download(Uri uri) =>
     uri.scheme == 'https' &&
     uri.port == 443 &&
     uri.userInfo.isEmpty &&
     !uri.hasFragment &&
-    const ['115.com', '115cdn.com', 'anxia.com']
-        .any((domain) => uri.host == domain || uri.host.endsWith('.$domain'));
+    // 只接纳已核对的 .net 节点，取链、重定向和续签共用此限制。
+    (uri.host == '115cdn.net' ||
+        uri.host == 'cdnfhnfile.115cdn.net' ||
+        _trusted115DomainsWithSubdomains.any(
+            (domain) => uri.host == domain || uri.host.endsWith('.$domain')));
 
 enum CloudRangeRelayPhase {
   connecting,
@@ -26,6 +33,7 @@ class CloudRangeRelayStatus {
     this.receivedBytes = 0,
     this.cachedBytes = 0,
     this.bufferedDuration,
+    this.diagnostics,
     this.message,
   });
 
@@ -35,6 +43,7 @@ class CloudRangeRelayStatus {
   final int receivedBytes;
   final int cachedBytes;
   final Duration? bufferedDuration;
+  final StreamDiagnostics? diagnostics;
   final String? message;
 }
 

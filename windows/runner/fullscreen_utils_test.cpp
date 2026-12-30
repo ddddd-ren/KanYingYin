@@ -4,6 +4,20 @@
 #include <iostream>
 
 namespace {
+int frame_messages = 0;
+LRESULT CALLBACK TestWindowProc(HWND window, UINT message, WPARAM w, LPARAM l) {
+  if (message == FullscreenUtils::kFrameReadyMessage) {
+    FullscreenUtils::OnFrameReady(window, w);
+    return 0;
+  }
+  if (message == FullscreenUtils::kFrameMessage) {
+    ++frame_messages;
+    FullscreenUtils::OnFrame(window, w);
+    return 0;
+  }
+  if (message == WM_DESTROY) FullscreenUtils::OnWindowDestroyed(window);
+  return ::DefWindowProc(window, message, w, l);
+}
 void Check(bool condition, const char* message) {
   if (!condition) {
     std::cerr << message << std::endl;
@@ -46,9 +60,13 @@ void RoundTrip(bool maximized) {
   RECT before{};
   ::GetWindowRect(window, &before);
   bool entered = false;
-  FullscreenUtils::EnterNativeFullscreen(window, [&] { entered = true; });
+  FullscreenUtils::EnterNativeFullscreen(window, [&] { entered = true; },
+      [](FullscreenUtils::Completion) { Check(false, "invisible window cannot use DWM"); });
+  FullscreenUtils::OnFrameReady(window, 0);
   Check(!entered, "enter completion must wait for animation");
   PumpUntil([&] { return entered; });
+  Check(FullscreenUtils::LastReport().find("已回退") != std::string::npos, "expected fallback");
+  Check(FullscreenUtils::LastReport().find("P95") != std::string::npos, "missing timing");
   bool exited = false;
   FullscreenUtils::ExitNativeFullscreen(window, [&] { exited = true; });
   Check(!exited, "exit completion must wait even when maximized");
@@ -77,13 +95,14 @@ void InterruptedTransition() {
 
 int main() {
   WNDCLASS window_class{};
-  window_class.lpfnWndProc = ::DefWindowProc;
+  window_class.lpfnWndProc = TestWindowProc;
   window_class.hInstance = ::GetModuleHandle(nullptr);
   window_class.lpszClassName = L"KanYingYinFullscreenTest";
   Check(::RegisterClass(&window_class) != 0, "window class registration failed");
   RoundTrip(false);
   RoundTrip(true);
   InterruptedTransition();
+  std::cout << "High resolution frame messages: " << frame_messages << std::endl;
   std::cout << "3 native fullscreen scenarios passed" << std::endl;
   return 0;
 }

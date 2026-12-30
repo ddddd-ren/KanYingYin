@@ -228,7 +228,23 @@ void main() {
         credentialStore: f.store);
     expect(reader, isA<SignedUrlRangeRemoteReader>());
     await reader.close();
+    queue('https://115cdn.net/example.mkv');
+    expect((await client.resolvePlayback(file)).uri.host, '115cdn.net');
+    queue('https://cdnfhnfile.115cdn.net/movie.mkv');
+    expect(
+        (await client.resolvePlayback(file)).uri.host, 'cdnfhnfile.115cdn.net');
     for (final url in [
+      'https://cdnfhnfile.115cdn.net.example.org/a',
+      'https://edge.cdnfhnfile.115cdn.net/a',
+      'https://cdnfhnfile.115cdn.net:8443/a',
+      'https://user@cdnfhnfile.115cdn.net/a',
+      'https://cdnfhnfile.115cdn.net/a#fragment',
+      'https://edge.115cdn.net/a',
+      'https://115cdn.net.example.org/a',
+      'https://fake115cdn.net/a',
+      'https://115cdn.net:8443/a',
+      'https://user@115cdn.net/a',
+      'https://115cdn.net/a#part',
       'https://cdn.115.com.invalid/a',
       'https://user@115.com/a',
       'https://127.0.0.1/a',

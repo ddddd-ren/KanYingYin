@@ -797,6 +797,40 @@ void main() {
     expect(find.text('重新匹配'), findsNothing);
   });
 
+  testWidgets('未匹配的连号剧集只需点击一次匹配整剧', (tester) async {
+    final base = _variantMediaGroup();
+    final numbered = CloudResourceMediaGroup(
+      stableKey: 'source|work|numbered-demo|season:1',
+      workKey: 'source|work|numbered-demo',
+      seriesName: '示例剧',
+      isSeries: true,
+      seasonNumber: 1,
+      videos: base.videos,
+      seasons: base.seasons,
+      record: null,
+      isWorkScoped: true,
+    );
+    final calls = <CloudResourceMediaGroup>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: CloudResourcePosterWall(
+          sourceId: 'source',
+          collection: CloudResourceCollection(groups: [numbered]),
+          scrapingKeys: const <String>{},
+          onOpenGroup: (_) {},
+          onEditTitle: (_) {},
+          onScrape: calls.add,
+          onRematch: (_) => fail('不应进入逐季重刮'),
+        ),
+      ),
+    ));
+    await tester.tap(find.byTooltip('资源操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('一键匹配整剧'));
+    await tester.pumpAndSettle();
+    expect(calls, [numbered]);
+  });
+
   testWidgets('未匹配资源菜单只显示 TMDB 刮削动作', (tester) async {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
@@ -1490,7 +1524,7 @@ void main() {
         ['all']);
   });
 
-  testWidgets('Windows 无来源时显示五种网盘添加入口', (tester) async {
+  testWidgets('Windows 无来源时显示六种网盘添加入口', (tester) async {
     final fixture = await _PageFixture.create();
 
     await tester.pumpWidget(
@@ -1506,11 +1540,12 @@ void main() {
     expect(find.text('添加夸克网盘'), findsOneWidget);
     expect(find.text('添加百度网盘'), findsOneWidget);
     expect(find.text('添加迅雷网盘'), findsOneWidget);
-    expect(find.text('添加 OpenList'), findsOneWidget);
+    expect(find.text('添加本机 OpenList'), findsOneWidget);
+    expect(find.text('添加服务器 OpenList'), findsOneWidget);
     fixture.controller.dispose();
   });
 
-  testWidgets('工具栏在宽窄窗口中靠右排列并保留长来源名称与数量', (tester) async {
+  testWidgets('工具栏在宽窄窗口中靠右排列并保留排序及数量', (tester) async {
     final fixture = await _PageFixture.create(
       source: _quarkSource.copyWith(name: '这是一个很长很长的个人网盘媒体来源名称'),
       entries: [_pageVideo('toolbar-video', '/影视/测试.mkv', '测试.mkv')],
@@ -1526,7 +1561,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('1 部'), findsOneWidget);
       expect(find.byTooltip('识别任务与变动记录').hitTestable(), findsOneWidget);
-      final source = find.byKey(const ValueKey('cloud-source-selector'));
+      final source = find.byKey(const ValueKey('cloud-sort-selector'));
       final refresh = find.byTooltip('刷新当前来源');
       final more = find.byTooltip('更多网盘操作');
       expect(tester.getCenter(refresh).dx,
@@ -1687,7 +1722,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Windows 已有来源时更多菜单保留五种添加入口', (tester) async {
+  testWidgets('Windows 已有来源时更多菜单保留六种添加入口', (tester) async {
     final fixture = await _PageFixture.create(source: _quarkSource);
 
     await tester.pumpWidget(
@@ -1703,9 +1738,10 @@ void main() {
     expect(find.text('添加夸克网盘'), findsOneWidget);
     expect(find.text('添加百度网盘'), findsOneWidget);
     expect(find.text('添加迅雷网盘'), findsOneWidget);
-    expect(find.text('添加 OpenList'), findsOneWidget);
+    expect(find.text('添加本机 OpenList'), findsOneWidget);
+    expect(find.text('添加服务器 OpenList'), findsOneWidget);
     expect(find.text('管理网盘来源'), findsOneWidget);
-    expect(find.text('调试中'), findsOneWidget);
+    expect(find.text('调试中'), findsNothing);
     fixture.controller.dispose();
   });
 
@@ -1752,7 +1788,7 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('添加 OpenList'));
+    await tester.tap(find.text('添加服务器 OpenList'));
     await tester.pumpAndSettle();
     expect(openListFixture.controller.selectedSource?.id, openList.id);
     openListFixture.controller.dispose();
@@ -1806,13 +1842,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('网盘媒体库'), findsOneWidget);
+    expect(find.byKey(const ValueKey('cloud-quick-夸克')), findsOneWidget);
+    expect(find.byKey(const ValueKey('cloud-quick-动漫')), findsOneWidget);
     expect(
         find.descendant(
-          of: find.byKey(const ValueKey('cloud-source-selector')),
-          matching: find.text('夸克媒体库'),
-        ),
-        findsOneWidget);
-    expect(find.text('动漫'), findsNothing);
+            of: find.byType(ImmersiveMediaCard), matching: find.text('动漫')),
+        findsNothing);
     expect(find.text('第01集.mkv'), findsOneWidget);
     expect(find.text('第01集.ass'), findsNothing);
     expect(find.textContaining('700.0 MB'), findsOneWidget);
@@ -1889,7 +1924,7 @@ void main() {
     fixture.controller.dispose();
   });
 
-  testWidgets('当前网盘名称右侧的类型菜单支持多选任一匹配和清除', (tester) async {
+  testWidgets('排序菜单右侧的类型菜单支持多选任一匹配和清除', (tester) async {
     final entries = <CloudFileEntry>[
       _pageVideo('science-fiction', '/影视/科幻作品.mkv', '科幻作品.mkv'),
       _pageVideo('documentary', '/影视/纪录片作品.mkv', '纪录片作品.mkv'),
@@ -1916,7 +1951,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final sourceSelector = find.byKey(
-      const ValueKey<String>('cloud-source-selector'),
+      const ValueKey<String>('cloud-sort-selector'),
     );
     final filter = find.byKey(const ValueKey<String>('cloud-resource-filter'));
     expect(filter, findsOneWidget);
@@ -2265,7 +2300,9 @@ void main() {
     fixture.controller.dispose();
   });
 
-  testWidgets('网盘目录按作品显示海报墙并从选集播放真实分集', (tester) async {
+  testWidgets('海报墙默认分季，切换合集或分集后仍按本季播放', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1360, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     CloudResourcePlaybackRequest? playbackRequest;
     final fixture = await _PageFixture.create(
       source: _quarkSource,
@@ -2345,33 +2382,42 @@ void main() {
       findsNothing,
     );
     expect(find.text('子目录'), findsNothing);
-    expect(find.byType(ImmersiveMediaCard), findsNWidgets(2));
+    expect(find.byType(ImmersiveMediaCard), findsNWidgets(3));
     expect(find.text('Show.S01E02.mkv'), findsNothing);
     expect(find.text('Show.S01E02.ass'), findsNothing);
     expect(find.text('样片.mkv'), findsNothing);
-    expect(find.text('3 集'), findsOneWidget);
+    expect(find.text('2 集'), findsOneWidget);
+    expect(find.text('分季显示'), findsOneWidget);
+    Future<void> display(String name) async {
+      await tester.tap(find.byKey(const ValueKey('cloud-display-mode')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey('cloud-display-$name')));
+      await tester.pumpAndSettle();
+    }
 
-    await tester.tap(
-      find.ancestor(
-        of: find.text('3 集'),
-        matching: find.byType(ImmersiveMediaCard),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await display('episode');
+    expect(find.byType(ImmersiveMediaCard), findsNWidgets(4));
+    await tester.tap(find.ancestor(
+        of: find.text('Show.S02E01'),
+        matching: find.byType(ImmersiveMediaCard)));
+    await tester.pumpAndSettle();
+    expect(playbackRequest?.targets.single.remoteId, 'episode-s2');
+    playbackRequest = null;
+    await display('collection');
+    expect(find.byType(ImmersiveMediaCard), findsNWidgets(2));
+    await tester.tap(find.ancestor(
+        of: find.text('2 季 · 3 集'), matching: find.byType(ImmersiveMediaCard)));
+    await tester.pumpAndSettle();
+    expect(find.text('选择季度'), findsOneWidget);
+    expect(find.textContaining('未刮削'), findsAtLeastNWidgets(2));
+    await tester.tap(find.widgetWithText(ListTile, '第 1 季 · Show'));
+    await tester.pumpAndSettle();
     expect(
-      find.byKey(const ValueKey<String>('cloud-season-1')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const ValueKey<String>('cloud-season-2')),
-      findsOneWidget,
-    );
-    expect(find.text('第 1 季'), findsOneWidget);
-    expect(find.text('第 2 季'), findsOneWidget);
+        find.byKey(const ValueKey<String>('cloud-season-1')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('cloud-season-2')), findsNothing);
     expect(find.text('S01E01'), findsOneWidget);
     expect(find.text('S01E02'), findsOneWidget);
-    expect(find.text('S02E01'), findsOneWidget);
+    expect(find.text('S02E01'), findsNothing);
 
     await tester.tap(find.text('Show.S01E02.mkv'));
     await tester.pump();
@@ -2540,10 +2586,11 @@ void main() {
     expect(
       tester
           .widget<DropdownButton<String>>(
-            find.byKey(const ValueKey<String>('cloud-source-selector')),
+            find.byKey(const ValueKey<String>('cloud-sort-selector')),
           )
           .onChanged,
-      isNull,
+      isNotNull,
+      reason: '排序只影响显示，整理期间仍能切换',
     );
     final refreshButton = find
         .ancestor(

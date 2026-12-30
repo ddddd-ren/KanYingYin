@@ -135,7 +135,11 @@ final class P115DriveClient implements CloudDriveClient {
     if (uri != null && uri.scheme == 'http' && uri.port == 80) {
       uri = uri.replace(scheme: 'https', port: 443);
     }
-    if (uri == null || !trustedDownload(uri)) throw p115Invalid;
+    if (uri == null) throw p115Invalid;
+    if (!trustedDownload(uri)) {
+      throw CloudDriveException(CloudDriveErrorType.incompatible,
+          downloadHost: uri.host);
+    }
     return CloudPlaybackResource(
       uri: uri,
       headers: const {'User-Agent': P115Api.userAgent},

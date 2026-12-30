@@ -15,7 +15,7 @@ import 'package:kanyingyin/features/library/application/media_watch_state.dart';
 import 'package:kanyingyin/widgets/cloud_poster_image.dart';
 
 void main() {
-  testWidgets('电视剧分类排除已识别动漫', (tester) async {
+  testWidgets('电视剧分类排除已识别动漫和综艺', (tester) async {
     final anime = _series(
       key: 'local|anime',
       title: '已识别动漫',
@@ -25,12 +25,21 @@ void main() {
       mediaType: TmdbMediaType.tv,
       genres: const ['动画'],
     );
+    final variety = _series(
+      key: 'quark|show',
+      title: '周末舞台',
+      sourceKind: MediaSourceKind.cloud,
+      sourceId: 'quark',
+      sourceName: '夸克网盘',
+      mediaType: TmdbMediaType.tv,
+      genres: const ['真人秀'],
+    );
     await tester.pumpWidget(MaterialApp(
       home: MediaCategoryPage(
         category: MediaLibraryCategory.tvSeries,
         initialize: () async {},
         libraryProvider: () => CloudMediaLibrary(
-          series: [anime],
+          series: [anime, variety],
           filters: const [MediaLibrarySourceFilter('all', '全部', null)],
         ),
         onPlayEpisode: (_, __) async {},
@@ -40,6 +49,99 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(ImmersiveMediaCard), findsNothing);
+  });
+
+  testWidgets('综艺聚合本地和网盘，可搜索、筛选来源、查看人工分类和播放所选集', (tester) async {
+    final local = _series(
+        key: 'local|talk',
+        title: '周末访谈',
+        sourceKind: MediaSourceKind.local,
+        sourceId: 'local',
+        sourceName: '本地',
+        mediaType: TmdbMediaType.tv,
+        genres: const ['Talk']);
+    final show = _series(
+        key: 'cloud|show',
+        title: '周末舞台',
+        sourceKind: MediaSourceKind.cloud,
+        sourceId: 'cloud',
+        sourceName: '网盘',
+        mediaType: TmdbMediaType.tv,
+        seasonNumber: 2,
+        extraEpisodes: [
+          MediaLibraryEpisode.cloud(
+              stableId: 'show-2',
+              name: '第二季第二集',
+              sourceId: 'cloud',
+              sourceName: '网盘',
+              isAvailable: true,
+              remoteId: 'episode2',
+              remotePath: '/综艺/周末舞台/S02E02.mkv',
+              seasonNumber: 2,
+              episodeNumber: 2),
+        ]);
+    final drama = _series(
+        key: 'cloud|drama',
+        title: '普通剧集',
+        sourceKind: MediaSourceKind.cloud,
+        sourceId: 'cloud',
+        sourceName: '网盘',
+        mediaType: TmdbMediaType.tv);
+    final library = CloudMediaLibrary(series: [
+      local,
+      show,
+      drama
+    ], filters: const [
+      MediaLibrarySourceFilter('all', '全部', null),
+      MediaLibrarySourceFilter('local', '本地', MediaSourceKind.local),
+      MediaLibrarySourceFilter('cloud', '网盘', MediaSourceKind.cloud),
+    ]);
+    MediaLibraryEpisode? played;
+    await tester.pumpWidget(MaterialApp(
+      home: MediaCategoryPage(
+        category: MediaLibraryCategory.variety,
+        initialize: () async {},
+        libraryProvider: () => library,
+        userStatesProvider: () => {
+          show.key: const MediaLibraryUserState(
+              favorite: true, categoryOverride: ['综艺']),
+        },
+        onPlayEpisode: (_, episode) async => played = episode,
+        observeLibrary: false,
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byType(ImmersiveMediaCard), findsNWidgets(2));
+    expect(find.text(drama.title), findsNothing);
+    final search = find.byKey(const ValueKey('media-category-search'));
+    await tester.enterText(search, '访谈');
+    await tester.pumpAndSettle();
+    expect(find.text(local.title), findsOneWidget);
+    expect(find.text(show.title), findsNothing);
+    await tester.enterText(search, '');
+    await tester
+        .tap(find.byKey(const ValueKey('media-category-source-filter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('网盘').last);
+    await tester.pumpAndSettle();
+    final card = find.byType(ImmersiveMediaCard);
+    expect(tester.widget<ImmersiveMediaCard>(card).title, show.title);
+    await tester.tap(find.byTooltip('媒体操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('媒体详情'));
+    await tester.pumpAndSettle();
+    final details = find.byKey(const ValueKey('media-details-dialog'));
+    expect(find.descendant(of: details, matching: find.text('综艺')),
+        findsOneWidget);
+    expect(
+        find.descendant(of: details, matching: find.text('电视剧')), findsNothing);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('第二季第二集'));
+    await tester.pumpAndSettle();
+    expect(played, same(show.episodes.last));
   });
 
   for (final category in MediaLibraryCategory.values) {
@@ -416,6 +518,54 @@ void main() {
     await tester.pumpAndSettle();
     expect(linked, [oldTvKey, targetTv.key]);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('旧电视剧收藏匹配到综艺后可在综艺中关联，已人工确认的分类优先', (tester) async {
+    final target = _series(
+        key: 'local|tmdb|tv|42',
+        title: '周末舞台',
+        sourceKind: MediaSourceKind.local,
+        sourceId: 'local',
+        sourceName: '本地',
+        mediaType: TmdbMediaType.tv,
+        tmdbId: 42,
+        genres: ['真人秀']);
+    final origin = MediaLibraryUserStateOrigin(
+        title: target.title,
+        category: '电视剧',
+        sourceId: 'old',
+        sourceName: '原网盘',
+        savedAt: DateTime.utc(2026));
+    final states = {
+      'old|tmdb|tv|42': MediaLibraryUserState(favorite: true, origin: origin),
+      'edited': MediaLibraryUserState(
+          watchLater: true, origin: origin, categoryOverride: ['综艺']),
+      'drama': MediaLibraryUserState(
+          favorite: true,
+          mediaIds: [target.episodes.single.stableId],
+          origin: origin,
+          categoryOverride: ['电视剧']),
+    };
+    Widget page(MediaLibraryCategory category) => MaterialApp(
+          home: MediaCategoryPage(
+            category: category,
+            initialize: () async {},
+            libraryProvider: () => CloudMediaLibrary(
+                series: [target],
+                filters: const [MediaLibrarySourceFilter('all', '全部', null)]),
+            onPlayEpisode: (_, __) async {},
+            observeLibrary: false,
+            userStatesProvider: () => states,
+            onRelinkUserState: (_, __) async {},
+          ),
+        );
+    await tester.pumpWidget(page(MediaLibraryCategory.variety));
+    await tester.pumpAndSettle();
+    expect(find.text('2 项收藏/待看记录待关联'), findsOneWidget);
+    await tester.pumpWidget(page(MediaLibraryCategory.tvSeries));
+    await tester.pumpAndSettle();
+    expect(find.text('1 项收藏/待看记录待关联'), findsOneWidget);
+    expect(origin.category, '电视剧');
   });
 
   testWidgets('明确标记为电影的旧记录不被媒体ID关联误判为电视剧', (tester) async {
@@ -844,9 +994,11 @@ void main() {
       final mediaType = category == MediaLibraryCategory.movie
           ? TmdbMediaType.movie
           : TmdbMediaType.tv;
-      final genres = category == MediaLibraryCategory.anime
-          ? const <String>['动画']
-          : const <String>['剧情'];
+      final genres = switch (category) {
+        MediaLibraryCategory.anime => const ['动画'],
+        MediaLibraryCategory.variety => const ['真人秀'],
+        _ => const ['剧情'],
+      };
       final item = _series(
         key: 'local|${category.name}',
         title: '${category.label}测试资源',
@@ -1112,6 +1264,7 @@ MediaLibrarySeries _series({
   String? posterUrl,
   int? tmdbId,
   int? seasonNumber,
+  List<MediaLibraryEpisode> extraEpisodes = const [],
   MediaReleaseTags releaseTags = const MediaReleaseTags(),
 }) {
   final episode = sourceKind == MediaSourceKind.local
@@ -1158,7 +1311,7 @@ MediaLibrarySeries _series({
     sourceId: sourceId,
     sourceName: sourceName,
     isAvailable: true,
-    episodes: <MediaLibraryEpisode>[episode],
+    episodes: <MediaLibraryEpisode>[episode, ...extraEpisodes],
     mediaType: mediaType,
     genres: genres,
     tmdbMetadata: TmdbMetadata(

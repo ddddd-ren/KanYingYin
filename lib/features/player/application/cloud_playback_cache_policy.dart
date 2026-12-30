@@ -25,6 +25,22 @@ class CloudPlaybackCachePolicy {
     'demuxer-max-back-bytes': '32MiB',
   }, playerBufferSize: 256 * 1024 * 1024);
 
+  static const highBitrateProperties = {
+    'cache-secs': '90',
+    'demuxer-max-bytes': '512MiB',
+  };
+  static final highBitrate115 = CloudPlaybackCachePolicy._({
+    ...cloudRangeRelay.mpvProperties,
+    ...highBitrateProperties,
+  }, playerBufferSize: 512 * 1024 * 1024);
+
+  // 打开前用大文件预设，拿到实际时长后也覆盖体积较小的高码率短片。
+  static bool needsLarge115Cache(int bytes, [Duration? duration]) =>
+      bytes >= (16 << 30) ||
+      (duration != null &&
+          duration.inMilliseconds > 0 &&
+          bytes >= duration.inMilliseconds * 4000);
+
   static const CloudPlaybackCachePolicy androidDirect =
       CloudPlaybackCachePolicy._(
     <String, String>{},
@@ -84,8 +100,15 @@ class CloudPlaybackCachePolicy {
     CloudPlaybackTransport transport, {
     required AppPlatformCapabilities capabilities,
     required bool lowMemoryMode,
+    bool large115 = false,
   }) {
     if (!capabilities.isAndroid) {
+      if (capabilities.isWindows &&
+          !lowMemoryMode &&
+          large115 &&
+          transport == CloudPlaybackTransport.rangeRelay) {
+        return highBitrate115;
+      }
       return switch (transport) {
         CloudPlaybackTransport.direct => direct,
         CloudPlaybackTransport.rangeRelay => cloudRangeRelay,

@@ -42,6 +42,11 @@ class CloudSeasonIdentity {
 
 @immutable
 class CloudWorkIdentity {
+  static bool hasAbsoluteNumbers(String? key) =>
+      key != null && key.contains('|work|numbered-');
+
+  bool get usesAbsoluteNumbers => hasAbsoluteNumbers(workKey);
+
   const CloudWorkIdentity({
     required this.sourceId,
     required this.workKey,

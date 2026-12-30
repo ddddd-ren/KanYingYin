@@ -74,7 +74,9 @@ final class SeedArtwork {
         .hasMatch(names.join(' '));
     final types = switch (movie.category) {
       MediaLibraryCategory.movie => [TmdbMediaType.movie],
-      MediaLibraryCategory.tvSeries => [TmdbMediaType.tv],
+      MediaLibraryCategory.tvSeries || MediaLibraryCategory.variety => [
+          TmdbMediaType.tv
+        ],
       MediaLibraryCategory.anime =>
         film ? [TmdbMediaType.movie] : [TmdbMediaType.tv, TmdbMediaType.movie],
     };

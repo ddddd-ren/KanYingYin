@@ -82,13 +82,7 @@ class _PlayerItemSurfaceState extends State<PlayerItemSurface> {
         shadows: shadows,
       );
 
-      return LayoutBuilder(
-        builder: (context, constraints) {
-          playerController.updateAnime4kOutputSize(
-            logicalSize: constraints.biggest,
-            devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
-          );
-          return Stack(
+      final surface = Stack(
             children: <Widget>[
               Video(
                 controller: videoController,
@@ -118,6 +112,14 @@ class _PlayerItemSurfaceState extends State<PlayerItemSurface> {
                 ),
             ],
           );
+
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          playerController.updateAnime4kOutputSize(
+            logicalSize: constraints.biggest,
+            devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+          );
+          return surface;
         },
       );
     });

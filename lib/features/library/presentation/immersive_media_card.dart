@@ -13,6 +13,7 @@ class ImmersiveMediaCardBadge {
   const ImmersiveMediaCardBadge({
     required this.icon,
     required this.label,
+    this.tooltip,
     this.loading = false,
     this.key,
     this.onTap,
@@ -20,6 +21,7 @@ class ImmersiveMediaCardBadge {
 
   final IconData icon;
   final String label;
+  final String? tooltip;
   final bool loading;
   final Key? key;
   final VoidCallback? onTap;
@@ -300,6 +302,7 @@ class _ImmersiveMediaCardState extends State<ImmersiveMediaCard> {
   ) {
     return InputChip(
       key: badge.key,
+      tooltip: badge.tooltip,
       avatar: badge.loading
           ? const SizedBox(
               width: 12,
@@ -468,7 +471,11 @@ class _ImmersiveMediaCardState extends State<ImmersiveMediaCard> {
       ),
     );
     final onTap = badge.onTap;
-    if (onTap == null) return content;
+    if (onTap == null) {
+      return badge.tooltip == null
+          ? content
+          : Tooltip(message: badge.tooltip!, child: content);
+    }
     return Material(
       key: badge.key,
       color: Colors.transparent,

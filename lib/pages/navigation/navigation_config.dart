@@ -65,6 +65,15 @@ final appNavigationDestinations = <NavigationDestinationConfig>[
     canBeStartupPage: false,
   ),
   NavigationDestinationConfig(
+    path: '/variety',
+    label: MediaLibraryCategory.variety.label,
+    icon: Icons.mic_outlined,
+    selectedIcon: Icons.mic_rounded,
+    moduleBuilder: () => MediaCategoryModule(MediaLibraryCategory.variety),
+    showInBottomNavigation: false,
+    canBeStartupPage: false,
+  ),
+  NavigationDestinationConfig(
     path: '/local',
     label: '媒体库',
     icon: Icons.video_library_outlined,

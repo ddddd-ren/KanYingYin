@@ -45,10 +45,11 @@ class CloudTmdbMetadataService {
     if (!outcome.ranked.shouldAutoMatch || best == null) {
       return CloudTmdbMatchOutcome(candidates: candidates);
     }
-    final selected = await select(
+    final selected = await _select(
       sourceId: sourceId,
       seriesName: seriesName,
       candidate: best.metadata,
+      confidence: best.score,
       options: options,
     );
     return CloudTmdbMatchOutcome(candidates: candidates, selected: selected);
@@ -73,6 +74,21 @@ class CloudTmdbMetadataService {
     required String seriesName,
     required TmdbMetadata candidate,
     TmdbScrapeOptions options = const TmdbScrapeOptions.defaults(),
+  }) =>
+      _select(
+        sourceId: sourceId,
+        seriesName: seriesName,
+        candidate: candidate,
+        confidence: 1,
+        options: options,
+      );
+
+  Future<TmdbMetadata> _select({
+    required String sourceId,
+    required String seriesName,
+    required TmdbMetadata candidate,
+    required double confidence,
+    required TmdbScrapeOptions options,
   }) async {
     final items = await _repository.getBySource(sourceId);
     final normalizedSeries = seriesName.trim().toLowerCase();
@@ -103,7 +119,7 @@ class CloudTmdbMetadataService {
       existing: existing,
       fetched: metadata,
       options: options,
-      matchConfidence: candidate.matchConfidence,
+      matchConfidence: confidence,
       existingSeasons: const <int>{},
     );
     String? cachePath;

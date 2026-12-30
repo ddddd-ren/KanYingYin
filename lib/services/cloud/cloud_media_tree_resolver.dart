@@ -8,6 +8,7 @@ import 'package:kanyingyin/services/cloud/cloud_series_identity_resolver.dart';
 import 'package:kanyingyin/services/local_episode_parser.dart';
 import 'package:kanyingyin/services/local_video_file_types.dart';
 import 'package:kanyingyin/services/media_name_analyzer.dart';
+import 'package:kanyingyin/services/numbered_episode_name.dart';
 import 'package:path/path.dart' as p;
 
 class CloudMediaTreeResolver {
@@ -229,6 +230,7 @@ class _ResolutionContext {
         _ignore(entry);
       }
     }
+    _resolveNumberedSeries(directVideos);
     final promotedPaths = _resolveFlatEpisodeWorks(
       directoryPath,
       directVideos,
@@ -238,6 +240,81 @@ class _ResolutionContext {
         _resolveStandaloneFile(video);
       }
     }
+  }
+
+  /// 只在同一个目录、同一个规范剧名内归并。重复集保留原文件，缺集不递补。
+  void _resolveNumberedSeries(List<CloudFileEntry> videos) {
+    if (videos.isEmpty) return;
+    final batches =
+        <(String, String), List<(CloudFileEntry, NumberedEpisodeName)>>{};
+    for (final file in videos) {
+      final parsed = NumberedEpisodeName.parse(file.name);
+      if (parsed == null) continue;
+      final folder = p.posix.dirname(_pathOf(file));
+      final title = parsed.title.toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+      (batches[(folder, title)] ??= []).add((file, parsed));
+    }
+    final promoted = <String>{};
+    for (final batch in batches.entries) {
+      final (folder, name) = batch.key;
+      final numbers = batch.value.map((pair) => pair.$2.number).toSet();
+      if (!batch.value.any((pair) => pair.$2.explicit) &&
+          !numbers.any((number) => numbers.contains(number + 1))) {
+        continue;
+      }
+      final parts = <int, List<_FlatEpisodeCandidate>>{};
+      for (final (file, parsed) in batch.value) {
+        final offset = parsed.seriesOffset;
+        final titles = !parsed.isNarutoCollection
+            ? [parsed.title]
+            : offset == 0
+                ? ['火影忍者', 'Naruto']
+                : ['火影忍者疾风传', 'Naruto Shippuden'];
+        (parts[offset] ??= []).add(_FlatEpisodeCandidate(
+          entry: file,
+          seriesName: titles.first,
+          titleCandidates: titles,
+          seasonNumber: 1,
+          episodeNumber: parsed.seriesEpisode,
+          releaseTags:
+              nameAnalyzer.analyze(file.name, isDirectory: false).releaseTags,
+          strongEvidence: true,
+        ));
+        promoted.add(_pathOf(file));
+      }
+      for (final part in parts.entries) {
+        final candidates = part.value;
+        final first = candidates.first;
+        final digest = sha256.convert(
+            utf8.encode(jsonEncode([sourceId, folder, name, part.key])));
+        final id = 'numbered-${digest.toString().substring(0, 24)}';
+        final key = '$sourceId|work|$id';
+        _works.add(CloudWorkIdentity(
+          sourceId: sourceId,
+          workKey: key,
+          root: CloudFileEntry(
+              id: id,
+              remotePath: folder,
+              name: first.seriesName,
+              size: 0,
+              modifiedAt: null,
+              isDirectory: true),
+          remoteName: first.seriesName,
+          displayTitle: first.seriesName,
+          titleCandidates: first.titleCandidates,
+          seasons: [
+            _flatSeason(
+                workKey: key,
+                displayTitle: first.seriesName,
+                seasonNumber: 1,
+                candidates: candidates)
+          ],
+        ));
+      }
+    }
+    if (promoted.isEmpty) return;
+    _resolvedWorkRoots.addAll(promoted);
+    videos.removeWhere((file) => promoted.contains(_pathOf(file)));
   }
 
   _FlatEpisodeCandidate? _episodeCandidate(CloudFileEntry entry) {
@@ -562,6 +639,9 @@ class _ResolutionContext {
           _ignore(entry);
         }
       }
+      if (rootAnalysis.seasonNumber == null) {
+        _resolveNumberedSeries(standaloneVideos);
+      }
       _promoteImplicitEpisodes(
         builders: builders,
         standaloneVideos: standaloneVideos,
@@ -859,7 +939,9 @@ class _ResolutionContext {
         );
         continue;
       }
-      final episodeNumber = analysis.episodeNumber ?? parsed?.episodeNumber;
+      final episodeNumber = analysis.episodeNumber ??
+          parsed?.episodeNumber ??
+          NumberedEpisodeName.parse(entry.name)?.number;
       final leadingEpisodeNumber =
           episodeNumber == null ? _leadingEpisodeNumber(entry.name) : null;
       final resolvedEpisodeNumber = episodeNumber ?? leadingEpisodeNumber;

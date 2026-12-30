@@ -9,6 +9,55 @@ import 'package:kanyingyin/repositories/cloud_episode_match_rule_repository.dart
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 
 void main() {
+  test('连号剧撤销人工修正后立即恢复按原文件号换算的季集', () async {
+    final index =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final rules = CloudEpisodeMatchRuleRepository(
+        storage: MemoryCloudEpisodeMatchRuleStorage());
+    const item = CloudMediaIndexItem(
+      sourceId: 'quark-1',
+      remoteId: 'video-1',
+      remotePath: '/动漫/《Naruto》 -221.mkv',
+      name: '《Naruto》 -221.mkv',
+      workKey: 'quark-1|work|numbered-sequel',
+      size: 100,
+      modifiedAt: null,
+      seriesName: '火影忍者疾风传',
+      seasonNumber: 1,
+      episodeNumber: 1,
+      absoluteEpisodeNumber: 1,
+      mediaType: CloudMediaType.episode,
+    );
+    await index.replaceSource(item.sourceId, [item], {}, {}, ['/动漫']);
+    final service =
+        CloudEpisodeMatchService(ruleRepository: rules, indexRepository: index);
+    Future<CloudMediaIndexItem> save(ManualEpisodeAssignment assignment) async {
+      final result = await service.save(
+        sourceId: item.sourceId,
+        resourceIds: [item.remoteId],
+        assignments: [assignment],
+        metadata: _metadata().copyWith(title: item.seriesName),
+        selectedSeasonNumber: 1,
+      );
+      expect(result.indexSynced, isTrue);
+      return (await index.getBySource(item.sourceId)).single;
+    }
+
+    final manual = await save(ManualEpisodeAssignment.mapped(
+        resourceId: item.remoteId, seasonNumber: 1, episodeNumber: 2));
+    expect(manual.absoluteEpisodeNumber, isNull);
+    expect(manual.episodeNumber, 2);
+    final migrated = {item.remotePath: item};
+    await service.applySavedAssignments(item.sourceId, migrated);
+    expect(migrated[item.remotePath]?.episodeNumber, 2);
+    expect(migrated[item.remotePath]?.absoluteEpisodeNumber, isNull);
+    final automatic =
+        await save(ManualEpisodeAssignment.restoreAutomatic(item.remoteId));
+    expect((automatic.seasonNumber, automatic.episodeNumber), (1, 1));
+    expect(automatic.absoluteEpisodeNumber, 1);
+    expect(await rules.getBySource(item.sourceId), isEmpty);
+  });
+
   test('加载匹配资源时同时恢复手动规则和严格自动识别结果', () async {
     final indexRepository =
         CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());

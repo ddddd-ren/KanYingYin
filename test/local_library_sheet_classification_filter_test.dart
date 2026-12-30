@@ -25,6 +25,19 @@ void main() {
     expect(refreshes, 0);
   });
 
+  testWidgets('本地索引新增真人秀后可以直接按综艺筛选并保留题材', (tester) async {
+    final controller = await _showLibrary(tester);
+    controller.localLibraryItems.add(_item(3, '周末舞台', ['真人秀']));
+    await tester.pumpAndSettle();
+    await _openFilters(tester);
+    expect(_filterItems('真人秀'), findsOneWidget);
+    await tester.tap(_filterItems('综艺'));
+    await tester.pumpAndSettle();
+    expect(find.text('周末舞台'), findsOneWidget);
+    expect(find.text('真人剧作品'), findsNothing);
+    expect(find.text('动画作品'), findsNothing);
+  });
+
   testWidgets('本地抽屉分类筛选不接受同名自定义标签', (tester) async {
     await _showLibrary(tester);
     await _openFilters(tester);

@@ -202,7 +202,7 @@ class AdaptiveNavigationShell extends StatelessWidget {
       builder: (context) => FocusTraversalGroup(
         key: const ValueKey<String>('tv-category-focus-group'),
         child: SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Column(
               mainAxisSize: MainAxisSize.min,

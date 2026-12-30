@@ -5,12 +5,24 @@ import 'package:kanyingyin/platform/app_platform_io.dart';
 import 'package:kanyingyin/utils/logger.dart';
 
 class WindowUtils {
+  static final liveFullscreen = ValueNotifier<bool>(true);
+  static final lastFullscreenReport = ValueNotifier<String?>(null);
+
+  static Future<void> _transition(String method) async {
+    const platform = MethodChannel('com.kanyingyin.player/intent');
+    final report =
+        await platform.invokeMethod<Object?>(method, liveFullscreen.value);
+    if (report is String && report.startsWith('Fullscreen ')) {
+      lastFullscreenReport.value = report;
+      AppLogger().i(report);
+    }
+  }
+
   static const AndroidSystemService _androidSystem = AndroidSystemService();
 
   static Future<void> enterWindowsFullscreen() async {
-    const platform = MethodChannel('com.kanyingyin.player/intent');
     try {
-      await platform.invokeMethod('enterFullscreen');
+      await _transition('enterFullscreen');
     } on PlatformException catch (e) {
       AppLogger().e("进入 Windows 原生全屏失败：'${e.message}'。");
       rethrow;
@@ -18,9 +30,8 @@ class WindowUtils {
   }
 
   static Future<void> exitWindowsFullscreen() async {
-    const platform = MethodChannel('com.kanyingyin.player/intent');
     try {
-      await platform.invokeMethod('exitFullscreen');
+      await _transition('exitFullscreen');
     } on PlatformException catch (e) {
       AppLogger().e("退出 Windows 原生全屏失败：'${e.message}'。");
       rethrow;

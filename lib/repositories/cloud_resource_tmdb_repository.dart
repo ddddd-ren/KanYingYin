@@ -82,11 +82,8 @@ class CloudResourceTmdbRepository {
     return null;
   }
 
-  Future<List<CloudResourceTmdbRecord>> getBySource(String sourceId) async {
-    return (await _getAll())
-        .where((record) => record.sourceId == sourceId)
-        .toList(growable: false);
-  }
+  Future<List<CloudResourceTmdbRecord>> getBySource(String sourceId) =>
+      _getAll(sourceId: sourceId);
 
   Future<void> upsert(
     CloudResourceTmdbRecord record, {
@@ -187,9 +184,10 @@ class CloudResourceTmdbRepository {
     });
   }
 
-  Future<List<CloudResourceTmdbRecord>> _getAll() async {
+  Future<List<CloudResourceTmdbRecord>> _getAll({String? sourceId}) async {
     final records = <CloudResourceTmdbRecord>[];
     for (final item in await _storage.read()) {
+      if (sourceId != null && item['sourceId'] != sourceId) continue;
       try {
         final record = CloudResourceTmdbRecord.fromJson(item);
         if (record.sourceId.isNotEmpty) records.add(record);

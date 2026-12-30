@@ -1,3 +1,5 @@
+import 'package:kanyingyin/features/library/application/media_library_category.dart';
+
 /// 媒体库作品的本地用户状态，媒体成员标识用于分组变化后的关联。
 class MediaLibraryUserState {
   const MediaLibraryUserState({
@@ -136,10 +138,8 @@ class MediaLibraryUserState {
       throw const FormatException('人工分类或题材无效');
     }
     final values = raw.cast<String>().map((value) => value.trim()).toSet();
-    if (categories &&
-        (values.any((value) => !const {'电影', '动漫', '电视剧'}.contains(value)) ||
-            (values.contains('动漫') && values.contains('电视剧')))) {
-      throw const FormatException('人工分类无效，动漫与电视剧不能同时选择');
+    if (categories && !MediaLibraryCategory.isValidSelection(values)) {
+      throw const FormatException('人工分类无效或相互冲突');
     }
     return List<String>.unmodifiable(values);
   }
@@ -222,10 +222,10 @@ class MediaLibraryUserStateOrigin {
       return null;
     }
     final rawCategory = json['category'];
-    final category =
-        rawCategory is String && const {'电影', '动漫', '电视剧'}.contains(rawCategory)
-            ? rawCategory
-            : null;
+    final category = rawCategory is String &&
+            MediaLibraryCategory.labels.contains(rawCategory)
+        ? rawCategory
+        : null;
     return MediaLibraryUserStateOrigin(
       title: title,
       sourceId: sourceId,

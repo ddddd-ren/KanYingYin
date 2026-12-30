@@ -4,10 +4,19 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kanyingyin/bean/dialog/async_confirmation_dialog.dart';
+import 'package:kanyingyin/features/cloud/presentation/openlist_playback_dialog.dart';
 import 'package:kanyingyin/features/cloud/application/cloud_resources_toolbar.dart';
 import 'package:kanyingyin/features/episode_matching/application/cloud_episode_match_service.dart';
 import 'package:kanyingyin/features/episode_matching/presentation/manual_episode_match_dialog.dart';
 import 'package:kanyingyin/features/library/presentation/library_media_grid.dart';
+import 'package:kanyingyin/features/library/application/library_management.dart';
+import 'package:kanyingyin/features/library/application/library_versions.dart';
+import 'package:kanyingyin/features/library/application/media_card_info.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_resource_card_view_data.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_unified_collection.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_version_info.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_wall_controls.dart';
+import 'package:kanyingyin/services/cloud/cloud_source_badge.dart';
 import 'package:kanyingyin/features/library/presentation/library_toolbar.dart';
 import 'package:kanyingyin/features/library/application/media_library_classification.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
@@ -31,9 +40,12 @@ import 'package:kanyingyin/pages/video/local_video_controller.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
 import 'package:kanyingyin/providers/cloud_library_controller.dart';
+import 'package:kanyingyin/repositories/cloud_video_info_repository.dart';
+import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
+import 'package:kanyingyin/services/cloud/cloud_video_info.dart';
+import 'package:kanyingyin/services/cloud/cloud_video_info_probe.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
-import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_search.dart';
 import 'package:kanyingyin/services/cloud/cloud_work_tmdb_service.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_prepared_search.dart';
@@ -43,6 +55,7 @@ import 'package:kanyingyin/services/cloud/cloud_tmdb_subject_builder.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_ai_search_assist.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_credentials.dart';
 import 'package:kanyingyin/utils/logger.dart';
+import 'package:kanyingyin/utils/proxy_utils.dart';
 
 String cloudPlaybackFailureDiagnostic(
   CloudSource source,
@@ -58,12 +71,12 @@ String cloudPlaybackFailureDiagnostic(
   return 'CloudResourcesPage: playback failed '
       'provider=${source.type.name} sourceId=${source.id} '
       'stage=resolve-or-load sdk=${platform.androidSdkInt} '
-      'profile=$profile errorType=${error.runtimeType}';
+      'profile=$profile ${cloudPlaybackErrorDetails(error)}';
 }
 
 typedef CloudSourceAddCallback = FutureOr<String?> Function();
 
-enum _CloudAddAction { quark, p115, baidu, xunlei, openList }
+enum _CloudAddAction { quark, p115, baidu, xunlei, localOpenList, openList }
 
 class CloudResourcesPage extends StatefulWidget {
   const CloudResourcesPage({
@@ -74,12 +87,14 @@ class CloudResourcesPage extends StatefulWidget {
     this.onAddBaidu,
     this.onAddXunlei,
     this.onAddOpenList,
+    this.onAddLocalOpenList,
     this.onManageSources,
     this.onPlayRequest,
     this.onDeleteSource,
     this.capabilities,
     this.userStateRepository,
     this.settings,
+    this.videoInfoProbe,
   });
 
   final CloudResourcesController? controller;
@@ -88,6 +103,7 @@ class CloudResourcesPage extends StatefulWidget {
   final CloudSourceAddCallback? onAddBaidu;
   final CloudSourceAddCallback? onAddXunlei;
   final CloudSourceAddCallback? onAddOpenList;
+  final CloudSourceAddCallback? onAddLocalOpenList;
   final VoidCallback? onManageSources;
   final FutureOr<void> Function(CloudResourcePlaybackRequest request)?
       onPlayRequest;
@@ -95,6 +111,7 @@ class CloudResourcesPage extends StatefulWidget {
   final AppPlatformCapabilities? capabilities;
   final MediaLibraryUserStateRepository? userStateRepository;
   final TypedSettings? settings;
+  final CloudVideoInfoProbe? videoInfoProbe;
 
   @override
   State<CloudResourcesPage> createState() => _CloudResourcesPageState();
@@ -102,10 +119,20 @@ class CloudResourcesPage extends StatefulWidget {
 
 class _CloudResourcesPageState extends State<CloudResourcesPage> {
   late final CloudResourcesController _controller;
+  CloudUnifiedCollection? _lastWall;
+  String? _provider;
+  String? _connection;
+  String? _category;
+  CloudWallSort _sort = CloudWallSort.title;
+  bool _merge = false;
+  CloudWallDisplay _display = CloudWallDisplay.season;
+  TypedSettings? _settings;
+  CloudVideoInfoRepository? _videoInfo;
+  final _preferred = <String, String>{};
+  final _scrollBucket = PageStorageBucket();
   int _reconciledVersion = 0;
   int _classificationLoad = 0;
   late final AppPlatformCapabilities _capabilities;
-  final CloudPlaybackResolver _playbackResolver = CloudPlaybackResolver();
   final CloudPlaybackNavigationCoordinator _playbackNavigation =
       CloudPlaybackNavigationCoordinator();
   final CloudResourcesToolbarPolicy _toolbarPolicy =
@@ -123,6 +150,21 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     super.initState();
     _controller = widget.controller ?? Modular.get<CloudResourcesController>();
     _capabilities = widget.capabilities ?? detectAppPlatform();
+    if (_capabilities.isWindows) {
+      _controller.enableUnifiedSources();
+      _merge = true;
+      try {
+        _settings = widget.settings ?? Modular.get<TypedSettings>();
+        _videoInfo = CloudVideoInfoRepository(_settings!)
+          ..addListener(_refresh);
+        final saved = _settings?.readRaw(SettingBoxKey.cloudMergeWorks);
+        if (saved is bool) _merge = saved;
+        _display = CloudWallDisplay.restore(
+            _settings?.readRaw(SettingBoxKey.cloudWallDisplay));
+      } on Object {
+        // 设置暂不可用时仍按默认规则展示，用户可以随时关闭合并。
+      }
+    }
     _searchController = TextEditingController(text: _controller.query);
     _controller.addListener(_refresh);
     _userStateRepository =
@@ -136,6 +178,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
 
   @override
   void dispose() {
+    _videoInfo?.removeListener(_refresh);
     MediaLibraryUserStateRepository.changes
         .removeListener(_reloadClassifications);
     _controller.mediaLibrarySnapshotListenable
@@ -147,6 +190,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
   }
 
   Future<TmdbVisionSuggestion?> _identifyCloudTitle(
+    CloudResourcesController owner,
     CloudResourceMediaGroup group,
   ) async {
     final config = TmdbVisionModelConfig.fromMap(
@@ -157,10 +201,9 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     }
     final key = await Modular.get<TmdbVisionModelCredentials>().read();
     if (key.isEmpty) throw StateError('请先在我页配置 AI 识别与分类模型 API Key');
-    if (_isWorkGroup(group)) {
+    if (_isWorkGroup(owner, group)) {
       return Modular.get<TmdbAiSearchAssist>().identify(
-        const CloudTmdbSubjectBuilder()
-            .forWork(_controller.workForGroup(group)),
+        const CloudTmdbSubjectBuilder().forWork(owner.workForGroup(group)),
       );
     }
     final paths = group.videos
@@ -236,6 +279,18 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     }
   }
 
+  List<MediaLibrarySeries> get _reviewItems =>
+      _controller.mediaLibrarySnapshot.series
+          .where((item) => _capabilities.isWindows
+              ? (_provider == null || item.sourceBadge == _provider) &&
+                  (_controller
+                          .ownerForSource(item.sourceId)
+                          ?.selectedSource
+                          ?.matchesConnection(_connection) ??
+                      false)
+              : item.sourceId == _controller.selectedSource?.id)
+          .toList();
+
   Future<void> _reviewClassifications(bool needsConfirmation) async {
     final source = _controller.selectedSource;
     if (source == null) return;
@@ -245,29 +300,31 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       if (!mounted || _controller.selectedSource?.id != source.id) return;
       await showMediaClassificationReviewDialog(
         context,
-        seriesProvider: () => _controller.mediaLibrarySnapshot.series
-            .where((item) => item.sourceId == source.id)
-            .toList(growable: false),
-        sourceLabel: source.name,
+        seriesProvider: () => _reviewItems,
+        sourceLabel: _capabilities.isWindows && _controller.sources.length > 1
+            ? _provider ?? '全部网盘'
+            : source.name,
         userStatesProvider: () => _controller.classificationStates,
         modeProvider: () => _controller.classificationMode,
         initialNeedsConfirmation: needsConfirmation,
         libraryListenable: _controller,
         onEdit: (series) async {
-          final group = _controller.classificationGroupForSeries(series);
-          if (group == null) {
+          final owner = _controller.ownerForSource(series.sourceId);
+          final group = owner?.classificationGroupForSeries(series);
+          if (owner == null || group == null) {
             _showMessage('作品已不在当前来源中，请刷新后重试');
             return;
           }
-          await _editTags(group, librarySeries: series);
+          await _editTags(owner, group, librarySeries: series);
         },
         onOpen: (series) async {
-          final group = _controller.classificationGroupForSeries(series);
-          if (group == null) {
+          final owner = _controller.ownerForSource(series.sourceId);
+          final group = owner?.classificationGroupForSeries(series);
+          if (owner == null || group == null) {
             _showMessage('作品已不在当前来源中，请刷新后重试');
             return;
           }
-          await _showMediaDetails(group);
+          await _showMediaDetails(owner, group);
         },
       );
     } on Object {
@@ -282,16 +339,31 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       _CloudAddAction.baidu => widget.onAddBaidu,
       _CloudAddAction.xunlei => widget.onAddXunlei,
       _CloudAddAction.openList => widget.onAddOpenList,
+      _CloudAddAction.localOpenList => widget.onAddLocalOpenList,
     };
     final sourceId = callback != null
         ? await callback()
-        : await Modular.to.pushNamed<String>(_routeFor(action));
+        : await Modular.to.pushNamed<String>(_routeFor(action),
+            arguments: switch (action) {
+              _CloudAddAction.localOpenList => CloudConnection.local,
+              _CloudAddAction.openList when _capabilities.isWindows =>
+                CloudConnection.server,
+              _ => null,
+            });
     if (!mounted || sourceId == null || sourceId.isEmpty) return;
     await _controller.reloadSourcesAndSnapshot(
       preferredSourceId: sourceId,
     );
-    if (!mounted || _controller.errorMessage == null) return;
-    _showMessage('网盘来源刷新失败，已保留当前媒体库，请重试');
+    if (!mounted) return;
+    if (_controller.errorMessage != null &&
+        _controller.ownerForSource(sourceId) == null) {
+      _showMessage('网盘来源刷新失败，已保留当前媒体库，请重试');
+    } else if (_capabilities.isWindows) {
+      setState(() {
+        _provider = null;
+        _connection = null;
+      });
+    }
   }
 
   String _routeFor(_CloudAddAction action) => switch (action) {
@@ -299,11 +371,13 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         _CloudAddAction.p115 => '/settings/cloud-sources/115/edit',
         _CloudAddAction.baidu => '/settings/cloud-sources/baidu/edit',
         _CloudAddAction.xunlei => '/settings/cloud-sources/xunlei/edit',
-        _CloudAddAction.openList => '/settings/cloud-sources/openlist/edit',
+        _CloudAddAction.localOpenList ||
+        _CloudAddAction.openList =>
+          '/settings/cloud-sources/openlist/edit',
       };
 
-  Future<void> _recoverSource() async {
-    final source = _controller.selectedSource;
+  Future<void> _recoverSource(CloudResourcesController owner) async {
+    final source = owner.selectedSource;
     if (source == null) return;
     final route = switch (source.type) {
       CloudSourceType.openList => '/settings/cloud-sources/openlist/edit',
@@ -315,7 +389,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     await Modular.to.pushNamed(route, arguments: source);
     if (!mounted) return;
     await _controller.reloadSourcesAndSnapshot(preferredSourceId: source.id);
-    await _controller.refresh();
+    await _controller.ownerForSource(source.id)?.refresh();
   }
 
   void _manageSources() {
@@ -327,25 +401,281 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     }
   }
 
+  // 管理页可能在弹窗打开期间停用网盘，主控制器随后会接管另一个账号。
+  bool _ownsSource(CloudResourcesController owner, String? id) =>
+      mounted &&
+      id != null &&
+      owner.selectedSource?.id == id &&
+      _controller.ownerForSource(id) == owner;
+
+  void _requireSource(CloudResourcesController owner, String? id) {
+    if (!_ownsSource(owner, id)) {
+      throw StateError('网盘来源已更改，请重新选择资源');
+    }
+  }
+
+  Future<CloudResourcesController?> _chooseOwner(String title,
+      {bool idle = false}) async {
+    final owners = _controller.sourceControllers;
+    if (owners.isEmpty) return null;
+    final ids = {for (final owner in owners) owner: owner.selectedSource?.id};
+    final owner = await chooseCloudSource(context, owners, title,
+        enabled: (owner) =>
+            !owner.loading &&
+            (!idle || !owner.scanning && !owner.autoOrganizing));
+    if (owner == null || !_ownsSource(owner, ids[owner])) {
+      return null;
+    }
+    return owner;
+  }
+
+  Future<CloudWallCard?> _chooseSeason(CloudWallCard card,
+      {bool requireAvailable = false}) async {
+    final choice = await chooseCloudTarget(
+        context,
+        '选择季度',
+        card.parts,
+        (part) => '第 ${part.first.group.seasonNumber} 季 · ${part.seriesTitle}',
+        (part) => [
+              '${part.episodeCount} 集 · ${UnifiedMediaCardInfoBuilder.formatBytes(part.totalBytes)}',
+              for (final resource in part.members)
+                '${resource.label} · ${resource.source.connectionName} · '
+                    '${CloudResourceCardViewData.scrapeLabel(resource.group)}'
+                    '${resource.owner.unavailable ? ' · 来源不可用' : ''}',
+            ].join('\n'),
+        enabled: (part) => !requireAvailable || !part.unavailable);
+    if (choice == null ||
+        !choice.members.any((m) => _ownsSource(m.owner, m.source.id))) {
+      return null;
+    }
+    return choice;
+  }
+
+  Future<void> _openCard(CloudWallCard card) async {
+    if (card.isCollection) {
+      final season = await _chooseSeason(card, requireAvailable: true);
+      if (mounted && season != null) await _openCard(season);
+      return;
+    }
+    var target = card.first;
+    MediaLibraryEpisode? selected;
+    if (card.merged || (_capabilities.isWindows && card.versionCount > 1)) {
+      final scope = card.merged
+          ? 'cloud:${(target.seasonResource ?? target).mergeKey!.split(':episodes:').first}'
+          : 'cloud:source:${target.source.id}:${target.group.stableKey}';
+      final settings = _settings;
+      final store = settings == null ? null : LibraryManagementStore(settings);
+      String? preferred = _preferred[scope];
+      try {
+        preferred ??= store?.preferred(scope);
+      } on Object {
+        // 偏好不可读时仍允许选择。
+      }
+      final choice = await chooseCloudVersion(context, card, preferred,
+          cache: _videoInfo,
+          onRead: _videoInfo == null ? null : _readVersionInfo);
+      if (choice == null ||
+          !_ownsSource(choice.resource.owner, choice.resource.source.id)) {
+        return;
+      }
+      target = choice.resource;
+      selected = choice.version.episodes.firstOrNull;
+      if (choice.remember) {
+        _preferred[scope] = choice.version.key;
+      } else {
+        _preferred.remove(scope);
+      }
+      try {
+        await store?.prefer(scope, choice.remember ? choice.version.key : null);
+      } on Object {
+        if (mounted) _showMessage('本次可以播放，未能保存版本偏好');
+      }
+    }
+    if (!_ownsSource(target.owner, target.source.id)) return;
+    if (_capabilities.isWindows && target.owner.unavailable) {
+      _showMessage('该网盘暂时不可用，请先重试或重新授权');
+      return;
+    }
+    final original = target.seasonResource;
+    if (original != null) {
+      final choice =
+          selected ?? target.versions.firstOrNull?.episodes.firstOrNull;
+      final entry = choice == null
+          ? target.group.anchor
+          : target.group.videos
+              .where((v) =>
+                  v.remotePath == choice.remotePath &&
+                  (v.id.isEmpty ? v.remotePath : v.id) == choice.remoteId)
+              .firstOrNull;
+      if (entry == null) return;
+      final selectedFile = CloudFileEntry(
+          id: entry.id,
+          remotePath: entry.remotePath,
+          name: entry.name,
+          size: entry.size,
+          modifiedAt: entry.modifiedAt,
+          isDirectory: false,
+          seasonNumber: entry.seasonNumber,
+          episodeNumber: entry.episodeNumber,
+          playbackVersionKey: choice?.playbackVersionKey,
+          releaseTags: entry.releaseTags);
+      await _play(target.owner, original.group, selectedFile);
+      return;
+    }
+    await _openGroup(target.owner, target.group, initialVersion: selected);
+  }
+
+  Future<void> _readCardInfo(CloudWallCard card) async {
+    if (card.isCollection) {
+      final season = await _chooseSeason(card, requireAvailable: true);
+      if (mounted && season != null) await _readCardInfo(season);
+      return;
+    }
+    final options = [
+      for (final resource in card.members)
+        for (final version in resource.versions)
+          (resource: resource, version: version),
+    ];
+    if (options.isEmpty) {
+      _showMessage('暂时没有可以读取的视频');
+      return;
+    }
+    final choice = options.length == 1
+        ? options.single
+        : await chooseCloudTarget(
+            context,
+            '选择要读取的版本',
+            options,
+            (item) => [
+                  item.resource.label,
+                  item.resource.source.connectionName,
+                  if (item.resource.versions.length > 1) item.version.label,
+                ].join(' · '),
+            (item) => CloudVersionInfo(item.version, _videoInfo).summary,
+            enabled: (item) =>
+                item.version.available && !item.resource.owner.unavailable);
+    if (choice == null || !mounted) return;
+    final message = await _readVersionInfo(choice.resource, choice.version);
+    if (mounted && message.isNotEmpty) _showMessage(message);
+  }
+
+  Future<String> _readVersionInfo(
+      CloudWallResource resource, LibraryVersion version) async {
+    final cache = _videoInfo;
+    final episode = CloudVersionInfo(version, cache).representative;
+    if (cache == null || episode == null) return '暂时没有可以读取的视频';
+    final target = cloudVideoTarget(episode);
+    final owner = resource.owner;
+    bool isCurrent() =>
+        _ownsSource(owner, resource.source.id) &&
+        owner.selectedSource?.baseUrl == resource.source.baseUrl &&
+        resource.source.id == target.sourceId &&
+        !owner.unavailable &&
+        owner.entries.any((video) =>
+            (video.id.isEmpty ? video.remotePath : video.id) ==
+                target.remoteId &&
+            video.remotePath == target.remotePath &&
+            video.size == target.size &&
+            video.modifiedAt == target.modifiedAt &&
+            owner.containsPlayableFile(video));
+    if (!isCurrent()) return '来源或文件已变更，请刷新后重试';
+    try {
+      final proxy = _settings?.readRaw(SettingBoxKey.proxyUrl);
+      final info =
+          await (widget.videoInfoProbe ?? CloudVideoInfoProbe.shared).read(
+        target,
+        resolve: openListPlaybackResolver(context, settings: _settings).resolve,
+        isCurrent: isCurrent,
+        proxy: _settings?.readRaw(SettingBoxKey.proxyEnable) == true &&
+                proxy is String
+            ? ProxyUtils.getFormattedProxyUrl(proxy)
+            : null,
+      );
+      if (!isCurrent()) return '来源或文件已变更，本次未保存';
+      if (info.isEmpty) return '未能读取视频参数，可在播放时自动补充';
+      await cache.save(target, info);
+      return '${resource.label} · 媒体信息已保存';
+    } on CloudPlaybackCancelled {
+      return '';
+    } on TimeoutException {
+      return '读取超时，请稍后重试';
+    } on CloudDriveException catch (error) {
+      if (error.type == CloudDriveErrorType.rateLimited) return '读取过于频繁，请稍后再试';
+      return '网盘暂时不可用，请检查登录状态或稍后重试';
+    } on Object {
+      return '读取或保存媒体信息失败，原有标签已保留';
+    }
+  }
+
+  Future<void> _actOnCard(
+      CloudWallCard card,
+      Future<void> Function(CloudResourcesController, CloudResourceMediaGroup)
+          action) async {
+    if (card.isCollection) {
+      final season = await _chooseSeason(card);
+      if (mounted && season != null) await _actOnCard(season, action);
+      return;
+    }
+    final target = card.merged
+        ? await chooseCloudTarget(
+            context,
+            '选择要操作的网盘',
+            card.members,
+            (entry) => '${entry.label} · ${entry.source.connectionName}',
+            (entry) => entry.group.anchor.remotePath)
+        : card.first;
+    if (target == null || !_ownsSource(target.owner, target.source.id)) {
+      return;
+    }
+    final original = target.seasonResource;
+    // 编辑作品资料需要原始身份，隐藏操作仅限当前分集。
+    await action(
+        target.owner,
+        original != null &&
+                action != _hideVideos &&
+                (original.group.isWorkScoped ||
+                    action == _editTags ||
+                    action == _showMediaDetails ||
+                    action == _matchEpisodes)
+            ? original.group
+            : target.group);
+  }
+
   Future<void> _play(
+    CloudResourcesController owner,
     CloudResourceMediaGroup group,
     CloudFileEntry entry,
   ) async {
-    final source = _controller.selectedSource;
-    if (source == null) return;
+    final source = owner.selectedSource;
+    if (source == null || _controller.ownerForSource(source.id) != owner) {
+      return;
+    }
+    if (_capabilities.isWindows && owner.unavailable) {
+      _showMessage('该网盘暂时不可用，请先重试或重新授权');
+      return;
+    }
     final generation = _playbackNavigation.tryBegin();
     if (generation == null) return;
     try {
-      await _controller.ensureMediaLibrarySnapshot();
+      // 海报所属来源已有可播放文件时，不等待其他网盘的分类快照。
+      if (!owner.containsPlayableFile(entry)) {
+        await _controller.ensureMediaLibrarySnapshot();
+      }
       if (!mounted ||
           !_playbackNavigation.isCurrent(generation) ||
-          _controller.selectedSource?.id != source.id) {
+          owner.selectedSource?.id != source.id ||
+          _controller.ownerForSource(source.id) != owner) {
         return;
       }
-      final currentGroups = _controller.collection.groups.where((candidate) =>
+      final currentGroups = owner.collection.groups.where((candidate) =>
           candidate.videos.any((video) =>
               video.id == entry.id && video.remotePath == entry.remotePath));
       final matches = currentGroups.take(2).toList(growable: false);
+      // 分类检查可打开被搜索条件过滤掉的资源，回退时仍要核对来源和真实文件。
+      if (matches.length != 1 && !owner.containsPlayableFile(entry)) {
+        _showMessage('该版本已不在当前媒体库中，请刷新后重试');
+        return;
+      }
       final currentGroup = matches.length == 1 ? matches.single : group;
       final sourceSeries = _controller.mediaLibrarySnapshot.series
           .where((series) =>
@@ -356,8 +686,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         sourceId: source.id,
         group: currentGroup,
         selected: entry,
-        subtitleFor: _matchingSubtitle,
-        legacySeriesTitles: sourceSeries?.legacySeriesTitles ?? const [],
+        subtitleFor: owner.subtitleFor,
+        legacySeriesTitles: sourceSeries?.legacySeriesTitles,
       );
       final callback = widget.onPlayRequest;
       if (callback != null) {
@@ -370,10 +700,13 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         legacySeriesTitles: request.legacySeriesTitles,
         targets: request.targets,
         selectedStableId: request.selectedStableId,
-        resolver: _playbackResolver.resolve,
+        resolver:
+            openListPlaybackResolver(context, settings: _settings).resolve,
       );
       if (!mounted || !_playbackNavigation.isCurrent(generation)) return;
       await Modular.to.pushNamed('/video/');
+    } on CloudPlaybackCancelled {
+      return;
     } on Object catch (error, stackTrace) {
       AppLogger().w(
         cloudPlaybackFailureDiagnostic(
@@ -385,94 +718,142 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('网盘视频解析或加载失败')),
+        SnackBar(content: Text(cloudPlaybackErrorMessage(error))),
       );
     } finally {
       _playbackNavigation.finish(generation);
     }
   }
 
-  Future<void> _openGroup(CloudResourceMediaGroup group) async {
+  Future<void> _openGroup(
+      CloudResourcesController owner, CloudResourceMediaGroup group,
+      {MediaLibraryEpisode? initialVersion}) async {
     final isAndroidMobile =
         _capabilities.isAndroid && !_capabilities.isAndroidTv;
-    if (!isAndroidMobile && !group.isSeries && group.videos.length == 1) {
-      await _play(group, group.anchor);
+    if (!isAndroidMobile &&
+        !group.isSeries &&
+        (group.videos.length == 1 || initialVersion != null)) {
+      final entry = initialVersion == null
+          ? group.anchor
+          : group.videos
+              .where((video) =>
+                  video.remotePath == initialVersion.remotePath &&
+                  (video.id.isEmpty ? video.remotePath : video.id) ==
+                      initialVersion.remoteId)
+              .firstOrNull;
+      if (entry != null) await _play(owner, group, entry);
       return;
     }
-    final source = _controller.selectedSource;
+    final source = owner.selectedSource;
     if (source == null || !mounted) return;
     var currentGroup = group;
     final selected = await showCloudResourceEpisodeSheet(
       context: context,
       sourceId: source.id,
       group: group,
-      groupListenable: _controller,
-      userStatesProvider: () => _controller.classificationStates,
-      classificationModeProvider: () => _controller.classificationMode,
-      classificationSeriesForGroup: _controller.classificationSeriesForGroup,
+      groupListenable: owner,
+      initialVersionKey: initialVersion?.playbackVersionKey,
+      userStatesProvider: () => owner.classificationStates,
+      classificationModeProvider: () => owner.classificationMode,
+      classificationSeriesForGroup: owner.classificationSeriesForGroup,
       groupProvider: () {
-        if (_controller.selectedSource?.id != source.id) return currentGroup;
-        final matches = _controller.collection.groups
+        if (owner.selectedSource?.id != source.id) return currentGroup;
+        final matches = owner.collection.groups
             .where((candidate) => candidate.videos.any((video) =>
                 currentGroup.videos.any((original) => original.id.isNotEmpty
-                    ? video.id == original.id
+                    ? video.id == original.id &&
+                        video.remotePath == original.remotePath
                     : video.remotePath == original.remotePath)))
             .take(2)
             .toList(growable: false);
         if (matches.length == 1) currentGroup = matches.single;
         return currentGroup;
       },
-      subtitleVideoKeys: _subtitleVideoKeys(source.id),
+      subtitleVideoKeys: _subtitleVideoKeys(owner, source.id),
       sourceName: source.name,
       capabilities: _capabilities,
     );
-    if (selected != null && mounted) await _play(currentGroup, selected);
+    if (selected != null && _ownsSource(owner, source.id)) {
+      await _play(owner, currentGroup, selected);
+    }
   }
 
-  Future<void> _hideVideos(CloudResourceMediaGroup group) async {
+  Future<void> _hideVideos(
+      CloudResourcesController owner, CloudResourceMediaGroup group) async {
+    final sourceId = owner.selectedSource?.id;
     final selected = await showCloudHideVideoDialog(
       context: context,
       videos: group.videos,
     );
     if (selected == null || selected.isEmpty || !mounted) return;
+    if (!_ownsSource(owner, sourceId)) {
+      _showMessage('网盘来源已更改，本次未隐藏视频');
+      return;
+    }
     try {
-      await _controller.hideVideos(selected);
+      await owner.hideVideos(selected);
       if (mounted) _showMessage('已隐藏 ${selected.length} 个视频');
     } on Object {
       if (mounted) _showMessage('隐藏设置保存失败，请重试');
     }
   }
 
-  CloudRemoteRef? _matchingSubtitle(CloudFileEntry video) =>
-      _controller.subtitleFor(video);
+  Set<String> _subtitleVideoKeys(
+          CloudResourcesController owner, String sourceId) =>
+      owner.entries
+          .where(owner.hasSubtitle)
+          .map(
+            (entry) => cloudResourceTmdbKey(
+              sourceId: sourceId,
+              remoteId: entry.id,
+              remotePath: entry.remotePath,
+            ),
+          )
+          .toSet();
 
-  Set<String> _subtitleVideoKeys(String sourceId) => _controller.entries
-      .where(_controller.hasSubtitle)
-      .map(
-        (entry) => cloudResourceTmdbKey(
-          sourceId: sourceId,
-          remoteId: entry.id,
-          remotePath: entry.remotePath,
-        ),
-      )
-      .toSet();
-
-  Future<void> _scrapeEntry(CloudResourceMediaGroup group) async {
-    await _openTmdbDialog(group, rematch: false);
+  Future<void> _scrapeEntry(
+      CloudResourcesController owner, CloudResourceMediaGroup group) async {
+    if (group.usesAbsoluteNumbers && _isWorkGroup(owner, group)) {
+      final sourceId = owner.selectedSource?.id;
+      try {
+        final result = await owner.scrapeWork(group);
+        if (!_ownsSource(owner, sourceId)) return;
+        if (result.selected?.metadata case final metadata?) {
+          _showMessage('已匹配《${metadata.title}》，按文件集号整理整部剧');
+          return;
+        }
+      } on Object catch (error) {
+        if (_ownsSource(owner, sourceId)) {
+          _showMessage(_tmdbErrorMessage(error));
+        }
+        return;
+      }
+      // 自动匹配有歧义时，只需确认一次作品，无需逐集选择。
+      await _openTmdbDialog(owner, group, rematch: false, wholeWork: true);
+      return;
+    }
+    await _openTmdbDialog(owner, group, rematch: false);
   }
 
-  Future<void> _rematchEntry(CloudResourceMediaGroup group) async {
-    await _openTmdbDialog(group, rematch: true);
+  Future<void> _rematchEntry(
+      CloudResourcesController owner, CloudResourceMediaGroup group) async {
+    await _openTmdbDialog(owner, group, rematch: true);
   }
 
-  Future<void> _rescrapeWork(CloudResourceMediaGroup group) async {
-    if (!await _confirmWholeWork(group) || !mounted) return;
-    await _openTmdbDialog(group, rematch: true, wholeWork: true);
+  Future<void> _rescrapeWork(
+      CloudResourcesController owner, CloudResourceMediaGroup group) async {
+    final sourceId = owner.selectedSource?.id;
+    if (!await _confirmWholeWork(owner, group) ||
+        !_ownsSource(owner, sourceId)) {
+      return;
+    }
+    await _openTmdbDialog(owner, group, rematch: true, wholeWork: true);
   }
 
-  Future<bool> _confirmWholeWork(CloudResourceMediaGroup group,
+  Future<bool> _confirmWholeWork(
+      CloudResourcesController owner, CloudResourceMediaGroup group,
       {String? newTitle}) async {
-    final seasons = _controller
+    final seasons = owner
         .worksForGroup(group)
         .expand((work) => work.seasons.map((season) => season.seasonNumber))
         .where((number) => number > 0)
@@ -501,21 +882,24 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         false;
   }
 
-  Future<void> _manualMatchEntry(CloudResourceMediaGroup group) async {
-    await _openTmdbDialog(group, rematch: true);
+  Future<void> _manualMatchEntry(
+      CloudResourcesController owner, CloudResourceMediaGroup group) async {
+    await _openTmdbDialog(owner, group, rematch: true);
   }
 
-  Future<void> _matchEpisodes(CloudResourceMediaGroup group) async {
+  Future<void> _matchEpisodes(
+      CloudResourcesController owner, CloudResourceMediaGroup group) async {
     try {
       final entry = group.anchor;
-      final workGroup = _isWorkGroup(group);
+      final workGroup = _isWorkGroup(owner, group);
+      final sourceId = owner.selectedSource?.id;
       final draft = workGroup
-          ? _controller.tmdbDraftForGroup(group)
-          : _controller.tmdbDraftFor(entry);
+          ? owner.tmdbDraftForGroup(group)
+          : owner.tmdbDraftFor(entry);
       final selected = await showDialog<TmdbMetadata>(
         context: context,
         builder: (_) => TmdbMatchDialog<TmdbMetadata>(
-          title: '选择 TMDB 电视剧',
+          title: '选择 TMDB 电视剧或综艺',
           safetyText: '仅更新看影音中的资料，不会修改网盘文件',
           draft: TmdbMatchDraft(
             originalName: draft.originalName,
@@ -525,10 +909,10 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
             seasonNumber: draft.seasonNumber,
             episodeNumber: draft.episodeNumber,
           ),
-          initialOptions: _controller.tmdbScrapeOptions.copyWith(
+          initialOptions: owner.tmdbScrapeOptions.copyWith(
             mediaTypeMode: TmdbMediaTypeMode.tv,
           ),
-          onIdentify: () => _identifyCloudTitle(group),
+          onIdentify: () => _identifyCloudTitle(owner, group),
           onSearch: (request) async {
             final prepared = CloudResourceTmdbSearchRequest(
               queryTitle: request.queryTitle,
@@ -540,25 +924,24 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
             );
             if (workGroup) {
               return TmdbPreparedSearchOutcome(
-                ranked: await _controller.searchWorkTmdb(group, prepared),
+                ranked: await owner.searchWorkTmdb(group, prepared),
               );
             }
             return TmdbPreparedSearchOutcome(
-              ranked: (await _controller.searchTmdb(entry, prepared)).ranked,
+              ranked: (await owner.searchTmdb(entry, prepared)).ranked,
             );
           },
           onApply: (candidate, _) async {
             if (candidate.metadata.mediaType != TmdbMediaType.tv) {
-              throw StateError('请选择电视剧作品');
+              throw StateError('请选择电视剧或综艺节目');
             }
             return candidate.metadata;
           },
         ),
       );
-      if (!mounted || selected == null) return;
+      if (selected == null || !_ownsSource(owner, sourceId)) return;
 
-      final matchController =
-          await _controller.manualEpisodeMatchControllerForGroup(
+      final matchController = await owner.manualEpisodeMatchControllerForGroup(
         group: group,
         selectedSeries: selected,
       );
@@ -571,7 +954,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         builder: (_) => ManualEpisodeMatchDialog<void>(
           controller: matchController,
           onSave: (metadata, seasonNumber, assignments) async {
-            saveOutcome = await _controller.saveManualEpisodeAssignments(
+            _requireSource(owner, sourceId);
+            saveOutcome = await owner.saveManualEpisodeAssignments(
               group: group,
               assignments: assignments,
               metadata: metadata,
@@ -592,13 +976,15 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
   }
 
   Future<void> _openTmdbDialog(
+    CloudResourcesController owner,
     CloudResourceMediaGroup group, {
     required bool rematch,
     bool wholeWork = false,
   }) async {
     try {
       final entry = group.anchor;
-      final workGroup = _isWorkGroup(group);
+      final workGroup = _isWorkGroup(owner, group);
+      final sourceId = owner.selectedSource?.id;
       final seasonScoped =
           workGroup && group.seasonNumber != null && !wholeWork;
       final outcome = await showDialog<CloudResourceTmdbSelectionOutcome>(
@@ -613,10 +999,10 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
                       : 'TMDB 刮削',
           safetyText: '仅更新看影音中的资料，不会修改网盘文件',
           draft: workGroup
-              ? _controller.tmdbDraftForGroup(group)
-              : _controller.tmdbDraftFor(entry),
-          initialOptions: _controller.tmdbScrapeOptions,
-          onIdentify: () => _identifyCloudTitle(group),
+              ? owner.tmdbDraftForGroup(group)
+              : owner.tmdbDraftFor(entry),
+          initialOptions: owner.tmdbScrapeOptions,
+          onIdentify: () => _identifyCloudTitle(owner, group),
           errorMessageBuilder: (error) {
             if (error is StateError && error.message == '整剧更新已取消') {
               return '整剧更新已取消，原资料未修改';
@@ -626,14 +1012,15 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
           onSearch: (request) async {
             if (workGroup) {
               return CloudResourceTmdbSearchOutcome(
-                ranked: await _controller.searchWorkTmdb(group, request),
+                ranked: await owner.searchWorkTmdb(group, request),
               );
             }
-            return _controller.searchTmdb(entry, request);
+            return owner.searchTmdb(entry, request);
           },
           onApply: (candidate, options) async {
+            _requireSource(owner, sourceId);
             if (!workGroup) {
-              return _controller.applyTmdbCandidate(
+              return owner.applyTmdbCandidate(
                 entry,
                 candidate,
                 options: options,
@@ -641,7 +1028,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
             }
             CloudWorkTmdbSelectionOutcome selected;
             try {
-              selected = await _controller.applyWorkTmdbCandidate(
+              selected = await owner.applyWorkTmdbCandidate(
                 group,
                 candidate,
                 options: options,
@@ -649,12 +1036,12 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
               );
             } on CloudWorkTmdbIdentityChangeException {
               if (!mounted ||
-                  !await _confirmWholeWork(group,
+                  !await _confirmWholeWork(owner, group,
                       newTitle: candidate.metadata.title)) {
                 throw StateError('整剧更新已取消');
               }
-              if (!mounted) throw StateError('整剧更新已取消');
-              selected = await _controller.applyWorkTmdbCandidate(
+              _requireSource(owner, sourceId);
+              selected = await owner.applyWorkTmdbCandidate(
                 group,
                 candidate,
                 options: options,
@@ -708,15 +1095,18 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     }
   }
 
-  bool _isWorkGroup(CloudResourceMediaGroup group) {
-    return _controller.works.any((work) => work.workKey == group.workKey);
+  bool _isWorkGroup(
+      CloudResourcesController owner, CloudResourceMediaGroup group) {
+    return owner.works.any((work) => work.workKey == group.workKey);
   }
 
-  Future<void> _editTitle(CloudResourceMediaGroup group) async {
+  Future<void> _editTitle(
+      CloudResourcesController owner, CloudResourceMediaGroup group) async {
+    final sourceId = owner.selectedSource?.id;
     final entry = group.anchor;
-    final workGroup = _isWorkGroup(group);
-    final workRecord = workGroup ? _controller.workRecordForGroup(group) : null;
-    final record = workGroup ? null : _controller.tmdbRecordFor(entry);
+    final workGroup = _isWorkGroup(owner, group);
+    final workRecord = workGroup ? owner.workRecordForGroup(group) : null;
+    final record = workGroup ? null : owner.tmdbRecordFor(entry);
     var inputValue = workGroup
         ? workRecord?.scrapeTitleOverride ??
             workRecord?.metadata?.title ??
@@ -746,6 +1136,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
                   ? null
                   : (value) async {
                       await _saveEditedTitle(
+                        owner,
+                        sourceId,
                         group,
                         value,
                         dialogContext,
@@ -765,10 +1157,11 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
                       : () async {
                           setDialogState(() => saving = true);
                           try {
+                            _requireSource(owner, sourceId);
                             if (workGroup) {
-                              await _controller.clearScrapeTitle(group);
+                              await owner.clearScrapeTitle(group);
                             } else {
-                              await _controller.clearCustomTitle(entry);
+                              await owner.clearCustomTitle(entry);
                             }
                             if (dialogContext.mounted) {
                               Navigator.of(dialogContext).pop();
@@ -795,6 +1188,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
                 onPressed: saving
                     ? null
                     : () => _saveEditedTitle(
+                          owner,
+                          sourceId,
                           group,
                           inputValue,
                           dialogContext,
@@ -812,6 +1207,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
   }
 
   Future<void> _saveEditedTitle(
+    CloudResourcesController owner,
+    String? sourceId,
     CloudResourceMediaGroup group,
     String value,
     BuildContext dialogContext,
@@ -823,7 +1220,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     if (normalized.isEmpty) {
       setDialogState(
         () => setError(
-          _isWorkGroup(group) ? '刮削名称不能为空' : '剧名不能为空',
+          _isWorkGroup(owner, group) ? '刮削名称不能为空' : '剧名不能为空',
         ),
       );
       return;
@@ -833,10 +1230,11 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       setSaving(true);
     });
     try {
-      if (_isWorkGroup(group)) {
-        await _controller.saveScrapeTitle(group, normalized);
+      _requireSource(owner, sourceId);
+      if (_isWorkGroup(owner, group)) {
+        await owner.saveScrapeTitle(group, normalized);
       } else {
-        await _controller.saveCustomTitle(group.anchor, normalized);
+        await owner.saveCustomTitle(group.anchor, normalized);
       }
       if (dialogContext.mounted) Navigator.of(dialogContext).pop();
     } on Object {
@@ -844,33 +1242,31 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       setDialogState(() {
         setSaving(false);
         setError(
-          _isWorkGroup(group) ? '修改刮削名称失败' : '修改剧名失败',
+          _isWorkGroup(owner, group) ? '修改刮削名称失败' : '修改剧名失败',
         );
       });
     }
   }
 
-  Future<void> _editTags(CloudResourceMediaGroup group,
+  Future<void> _editTags(
+      CloudResourcesController owner, CloudResourceMediaGroup group,
       {MediaLibrarySeries? librarySeries}) async {
-    final sourceId = _controller.selectedSource?.id;
-    final series =
-        librarySeries ?? _controller.classificationSeriesForGroup(group);
-    if (series == null) return;
-    final initialTags = _controller.customTagsForGroup(group);
+    final sourceId = owner.selectedSource?.id;
+    final series = librarySeries ?? owner.classificationSeriesForGroup(group);
+    if (sourceId == null || series == null) return;
+    final initialTags = owner.customTagsForGroup(group);
     final initialFilters = _controller.selectedGenres;
     final saved = await showMediaClassificationDialog(
       context,
       series: series,
-      state: _controller.classificationStates[series.key] ??
-          MediaLibraryUserState.empty,
-      mode: _controller.classificationMode,
+      state:
+          owner.classificationStates[series.key] ?? MediaLibraryUserState.empty,
+      mode: owner.classificationMode,
       customTags: initialTags,
       onSave: (state, tags) async {
-        if (_controller.selectedSource?.id != sourceId) {
-          throw StateError('网盘来源已切换，请返回当前来源后重试');
-        }
+        _requireSource(owner, sourceId);
         final currentSeries = librarySeries == null
-            ? _controller.classificationSeriesForGroup(group)
+            ? owner.classificationSeriesForGroup(group)
             : _controller.mediaLibrarySnapshot.series
                 .where((item) =>
                     item.key == series.key && item.sourceId == sourceId)
@@ -879,7 +1275,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
           throw StateError('作品已不在媒体库中，请刷新后重试');
         }
         try {
-          await _controller.saveCustomTags(group, tags);
+          await owner.saveCustomTags(group, tags);
           await _userStateRepository.saveClassification(
             series.key,
             categories: state.categoryOverride,
@@ -887,8 +1283,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
             mediaIds: currentSeries.episodes.map((episode) => episode.stableId),
           );
         } on Object {
-          if (_controller.selectedSource?.id == sourceId) {
-            await _controller.saveCustomTags(group, initialTags);
+          if (_ownsSource(owner, sourceId)) {
+            await owner.saveCustomTags(group, initialTags);
             _controller.clearGenres();
             for (final tag in initialFilters) {
               _controller.toggleGenre(tag);
@@ -902,37 +1298,49 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     if (saved == true && mounted) _showMessage('标签已保存');
   }
 
-  Future<void> _showMediaDetails(CloudResourceMediaGroup group) async {
+  Future<void> _showMediaDetails(
+      CloudResourcesController owner, CloudResourceMediaGroup group) async {
     Future<void>? playback;
+    final sourceId = owner.selectedSource?.id;
+    final item = owner.detailsFor(group.anchor);
     await showCloudMediaDetailsDialog(
       context: context,
-      item: _controller.detailsFor(group.anchor),
+      item: item,
       capabilities: _capabilities,
-      onPlay: () => playback ??= _openGroup(group),
-      onLoadImages: (kind) => _controller.loadTmdbImagesForItem(
-        _controller.detailsFor(group.anchor),
-        kind: kind,
-      ),
-      onSaveImage: (kind, filePath) => _controller.saveTmdbImageForItem(
-        _controller.detailsFor(group.anchor),
-        kind: kind,
-        filePath: filePath,
-      ),
-      onClearImage: (kind) => _controller.clearTmdbImageForItem(
-        _controller.detailsFor(group.anchor),
-        kind: kind,
-      ),
+      onPlay: () async {
+        if (_ownsSource(owner, sourceId)) {
+          await (playback ??= _openGroup(owner, group));
+        }
+      },
+      onLoadImages: (kind) {
+        _requireSource(owner, sourceId);
+        return owner.loadTmdbImagesForItem(owner.detailsFor(group.anchor),
+            kind: kind);
+      },
+      onSaveImage: (kind, filePath) {
+        _requireSource(owner, sourceId);
+        return owner.saveTmdbImageForItem(owner.detailsFor(group.anchor),
+            kind: kind, filePath: filePath);
+      },
+      onClearImage: (kind) {
+        _requireSource(owner, sourceId);
+        return owner.clearTmdbImageForItem(owner.detailsFor(group.anchor),
+            kind: kind);
+      },
     );
     await playback;
   }
 
   Future<void> _scrapeSelectedSource() async {
+    final owner = await _chooseOwner('选择要刮削的网盘', idle: true);
+    if (owner == null || !mounted) return;
     if (_batchScraping || _autoOrganizing) return;
+    final sourceId = owner.selectedSource?.id;
     final workGroups = <String, CloudResourceMediaGroup>{
-      for (final group in _controller.collection.groups)
-        if (_isWorkGroup(group)) group.workKey: group,
+      for (final group in owner.collection.groups)
+        if (_isWorkGroup(owner, group)) group.workKey: group,
     }.values.toList(growable: false);
-    final entries = _controller.tmdbEntriesForSelectedSource;
+    final entries = owner.tmdbEntriesForSelectedSource;
     if (workGroups.isEmpty && entries.isEmpty) {
       _showMessage('当前来源没有需要刮削的资源');
       return;
@@ -949,10 +1357,10 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     try {
       if (workGroups.isNotEmpty) {
         for (final group in workGroups) {
-          if (!mounted) return;
+          if (!_ownsSource(owner, sourceId)) return;
           setState(() => _batchCurrent++);
           try {
-            final outcome = await _controller.scrapeWork(group);
+            final outcome = await owner.scrapeWork(group);
             if (outcome.selected != null) {
               matched++;
             } else if (outcome.candidates.isNotEmpty) {
@@ -967,10 +1375,10 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         }
       } else {
         for (final entry in entries) {
-          if (!mounted) return;
+          if (!_ownsSource(owner, sourceId)) return;
           setState(() => _batchCurrent++);
           try {
-            final outcome = await _controller.scrapeTmdb(entry);
+            final outcome = await owner.scrapeTmdb(entry);
             if (outcome.selected != null) {
               matched++;
             } else if (outcome.candidates.isNotEmpty) {
@@ -996,7 +1404,9 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
   }
 
   Future<void> _confirmAutoOrganize() async {
-    final source = _controller.selectedSource;
+    final owner = await _chooseOwner('选择要整理的网盘', idle: true);
+    if (owner == null || !mounted) return;
+    final source = owner.selectedSource;
     if (source == null || _autoOrganizing) return;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -1020,11 +1430,11 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
-    await _autoOrganizeSource();
+    if (confirmed != true || !_ownsSource(owner, source.id)) return;
+    await _autoOrganizeSource(owner);
   }
 
-  Future<void> _autoOrganizeSource() async {
+  Future<void> _autoOrganizeSource(CloudResourcesController owner) async {
     setState(() {
       _autoOrganizing = true;
       _autoOrganizeProgress = const CloudResourceAutoOrganizeProgress(
@@ -1036,7 +1446,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       );
     });
     try {
-      final summary = await _controller.autoOrganizeSelectedSource(
+      final summary = await owner.autoOrganizeSelectedSource(
         onProgress: (progress) {
           if (mounted) setState(() => _autoOrganizeProgress = progress);
         },
@@ -1092,8 +1502,9 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
   }
 
   Future<void> _confirmRemoveSource() async {
-    final source = _controller.selectedSource;
-    if (source == null) return;
+    final owner = await _chooseOwner('选择要移除的网盘', idle: true);
+    final source = owner?.selectedSource;
+    if (source == null || !mounted) return;
     await showDialog<bool>(
       context: context,
       barrierDismissible: false,
@@ -1113,7 +1524,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
           } else {
             await Modular.get<CloudLibraryController>().delete(source.id);
           }
-          await _controller.load();
+          await _controller.reloadSourcesAndSnapshot();
         },
       ),
     );
@@ -1122,12 +1533,58 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
   @override
   Widget build(BuildContext context) {
     final sources = _controller.sources;
+    final owners = _controller.sourceControllers;
+    final connections = cloudConnectionOptions(sources);
+    if (!connections.containsKey(_connection)) _connection = null;
+    final visible = owners
+        .where((owner) =>
+            owner.selectedSource?.matchesConnection(_connection) == true)
+        .toList();
+    final providers = {for (final source in sources) ...source.providerBadges};
+    final provider = providers.contains(_provider) ? _provider : null;
+    final previous = _lastWall;
+    final wall = previous != null &&
+            previous.reusable(
+                visible, provider, _category, _merge, _sort, _display)
+        ? previous
+        : CloudUnifiedCollection(visible,
+            provider: provider,
+            category: _category,
+            merge: _merge,
+            display: _display,
+            sort: _sort);
+    _lastWall = wall;
     return Scaffold(
       body: SafeArea(
         child: Column(
           children: [
-            _toolbar(sources),
-            if (!_controller.scanning && _controller.scanSummary != null)
+            _toolbar(sources, wall.collection.groups.length),
+            if (_capabilities.isWindows && sources.isNotEmpty)
+              CloudWallFilters(
+                  display: _display,
+                  onDisplay: (mode) async {
+                    if (mode == _display) return;
+                    setState(() => _display = mode);
+                    try {
+                      await _settings?.write(
+                          SettingBoxKey.cloudWallDisplay, mode.name);
+                    } on Object {
+                      if (mounted) _showMessage('本次切换已生效，未能保存显示方式');
+                    }
+                  },
+                  available: providers,
+                  connection: _connection,
+                  connections: connections,
+                  onConnection: (value) => setState(() => _connection = value),
+                  provider: provider,
+                  category: _category,
+                  onProvider: (value) => setState(() => _provider = value),
+                  onCategory: (value) => setState(() => _category = value)),
+            if (owners.length > 1)
+              CloudSourceActivities(owners: owners, onRecover: _recoverSource),
+            if (owners.length <= 1 &&
+                !_controller.scanning &&
+                _controller.scanSummary != null)
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
@@ -1153,7 +1610,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
             ),
             if (_controller.loading && _controller.selectedSource != null)
               const LinearProgressIndicator(),
-            if (_controller.errorMessage != null)
+            if (owners.length <= 1 && _controller.errorMessage != null)
               MaterialBanner(
                 forceActionsBelow: true,
                 content: Text(_controller.errorMessage!),
@@ -1170,7 +1627,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
                     TextButton(
                       onPressed: _controller.loading || _controller.scanning
                           ? null
-                          : _recoverSource,
+                          : () => _recoverSource(_controller),
                       child: Text(_controller.scanRecoveryLabel!),
                     ),
                 ],
@@ -1182,7 +1639,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
                       : MediaCardSkeletonGrid(
                           capabilities: widget.capabilities,
                         )
-                  : _directoryContent(),
+                  : _directoryContent(wall, owners),
             ),
           ],
         ),
@@ -1190,42 +1647,66 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     );
   }
 
-  Widget _toolbar(List<CloudSource> sources) {
+  Widget _toolbar(List<CloudSource> sources, int count) {
+    final owners = _controller.sourceControllers;
+    final multiple = owners.length > 1;
+    final idle = owners.any(
+        (owner) => !owner.scanning && !owner.loading && !owner.autoOrganizing);
     final selected = _controller.selectedSource;
     final toolbarState = _toolbarPolicy.evaluate(
       hasSelectedSource: selected != null,
-      loading: _controller.loading,
-      scanning: _controller.scanning,
+      loading: !multiple && _controller.loading,
+      scanning: multiple ? !idle : _controller.scanning,
       batchScraping: _batchScraping,
       autoOrganizing: _autoOrganizing,
-      tmdbBusy: _controller.tmdbScrapingKeys.isNotEmpty,
+      tmdbBusy: owners.isNotEmpty &&
+          owners.every((owner) => owner.tmdbScrapingKeys.isNotEmpty),
     );
-    final sourceSelector = DropdownButtonHideUnderline(
-      child: DropdownButton<String>(
-        key: const ValueKey<String>('cloud-source-selector'),
-        value: selected?.id,
-        isExpanded: true,
-        itemHeight: null,
-        selectedItemBuilder: (_) => [
-          for (final source in sources)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text(source.name,
-                  maxLines: 1, overflow: TextOverflow.ellipsis),
+    final sourceSelector = _capabilities.isWindows
+        ? DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+                key: const ValueKey('cloud-sort-selector'),
+                value: _sort.name,
+                isExpanded: true,
+                itemHeight: null,
+                items: [
+                  for (final option in CloudWallSort.values)
+                    DropdownMenuItem(
+                        value: option.name,
+                        child: Text('排序 · ${option.label}',
+                            maxLines: 1, overflow: TextOverflow.ellipsis))
+                ],
+                onChanged: (value) {
+                  if (value != null) {
+                    setState(() => _sort = CloudWallSort.values.byName(value));
+                  }
+                }))
+        : DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              key: const ValueKey<String>('cloud-source-selector'),
+              value: selected?.id,
+              isExpanded: true,
+              itemHeight: null,
+              selectedItemBuilder: (_) => [
+                for (final source in sources)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(source.name,
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              items: [
+                for (final source in sources)
+                  DropdownMenuItem<String>(
+                    value: source.id,
+                    child: Text(source.name),
+                  ),
+              ],
+              onChanged: !toolbarState.canChangeSource
+                  ? null
+                  : (sourceId) => _controller.selectSource(sourceId),
             ),
-        ],
-        items: [
-          for (final source in sources)
-            DropdownMenuItem<String>(
-              value: source.id,
-              child: Text(source.name),
-            ),
-        ],
-        onChanged: !toolbarState.canChangeSource
-            ? null
-            : (sourceId) => _controller.selectSource(sourceId),
-      ),
-    );
+          );
     final actions = <Widget>[
       PopupMenuButton<String>(
         key: const ValueKey<String>('cloud-resource-filter'),
@@ -1246,15 +1727,13 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       MediaClassificationReviewMenu(
         mode: _controller.classificationMode,
         compact: true,
-        series: _controller.mediaLibrarySnapshot.series
-            .where((item) => item.sourceId == selected?.id)
-            .toList(growable: false),
+        series: _reviewItems,
         userStates: _controller.classificationStates,
         onReview: selected == null ? null : _reviewClassifications,
       ),
       IconButton(
-        tooltip: '刷新当前来源',
-        onPressed: toolbarState.canRefresh ? _controller.refresh : null,
+        tooltip: multiple ? '刷新全部网盘' : '刷新当前来源',
+        onPressed: toolbarState.canRefresh ? _refreshAll : null,
         icon: const Icon(Icons.refresh),
       ),
       PopupMenuButton<CloudToolbarAction>(
@@ -1262,28 +1741,47 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         icon: const Icon(Icons.more_horiz_rounded),
         onSelected: _handleToolbarAction,
         itemBuilder: (context) => [
-          for (final entry in {
-            CloudToolbarAction.addQuark: '添加夸克网盘',
-            if (_capabilities.isWindows) CloudToolbarAction.add115: '添加 115 网盘',
-            CloudToolbarAction.addBaidu: '添加百度网盘',
-            CloudToolbarAction.addXunlei: '添加迅雷网盘',
-            CloudToolbarAction.addOpenList: '添加 OpenList',
-          }.entries)
+          if (multiple) ...[
             PopupMenuItem(
-                height: _capabilities.isWindows ? 38 : kMinInteractiveDimension,
-                value: entry.key,
+                value: CloudToolbarAction.refreshAll,
+                enabled: toolbarState.canRefresh,
+                child: const Text('刷新全部网盘')),
+            PopupMenuItem(
+                value: CloudToolbarAction.refreshOne,
+                enabled: toolbarState.canRefresh,
+                child: const Text('刷新指定网盘')),
+            PopupMenuItem(
+                value: CloudToolbarAction.addSource,
                 enabled: toolbarState.canChangeSource,
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Text(entry.value),
-                  if (entry.key == CloudToolbarAction.addOpenList) ...[
-                    const SizedBox(width: 8),
-                    const Text('调试中'),
-                  ],
-                ])),
+                child: const Text('添加网盘')),
+          ] else
+            for (final entry in {
+              CloudToolbarAction.addQuark: '添加夸克网盘',
+              if (_capabilities.isWindows)
+                CloudToolbarAction.add115: '添加 115 网盘',
+              CloudToolbarAction.addBaidu: '添加百度网盘',
+              CloudToolbarAction.addXunlei: '添加迅雷网盘',
+              if (_capabilities.isWindows)
+                CloudToolbarAction.addLocalOpenList: '添加本机 OpenList',
+              CloudToolbarAction.addOpenList:
+                  _capabilities.isWindows ? '添加服务器 OpenList' : '添加 OpenList',
+            }.entries)
+              PopupMenuItem(
+                  height:
+                      _capabilities.isWindows ? 38 : kMinInteractiveDimension,
+                  value: entry.key,
+                  enabled: toolbarState.canChangeSource,
+                  child: Text(entry.value)),
           PopupMenuItem(
               value: CloudToolbarAction.manageSources,
               enabled: toolbarState.canChangeSource,
               child: const Text('管理网盘来源')),
+          if (_capabilities.isWindows && selected != null)
+            CheckedPopupMenuItem(
+                value: CloudToolbarAction.mergeWorks,
+                checked: _merge,
+                height: 38,
+                child: const Text('合并相同作品')),
           const PopupMenuDivider(),
           _cloudToolbarMenuItem(
             context: context,
@@ -1297,7 +1795,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
             context: context,
             action: CloudToolbarAction.autoOrganize,
             icon: Icons.auto_awesome_motion,
-            label: '自动整理当前来源',
+            label: multiple ? '自动整理指定网盘' : '自动整理当前来源',
             busy: _autoOrganizing,
             enabled: toolbarState.canAutoOrganize,
           ),
@@ -1305,7 +1803,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
             context: context,
             action: CloudToolbarAction.scrape,
             icon: Icons.auto_awesome_outlined,
-            label: '刮削当前来源',
+            label: multiple ? '刮削指定网盘' : '刮削当前来源',
             busy: _batchScraping,
             enabled: toolbarState.canScrape,
           ),
@@ -1314,7 +1812,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
             context: context,
             action: CloudToolbarAction.removeSource,
             icon: Icons.delete_outline,
-            label: '移除当前来源',
+            label: multiple ? '移除指定网盘' : '移除当前来源',
             enabled: toolbarState.canRemoveSource,
             destructive: true,
           ),
@@ -1326,7 +1824,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       title: '网盘媒体库',
       titleKey: const ValueKey<String>('cloud-resource-title'),
       icon: Icons.cloud_outlined,
-      count: selected == null ? 0 : _controller.collection.groups.length,
+      count: count,
+      countUnit: _display == CloudWallDisplay.episode ? '项' : '部',
       searchController: _searchController,
       searchKey: const ValueKey<String>('cloud-resource-search'),
       searchHint: '搜索全部网盘资源',
@@ -1368,7 +1867,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         PopupMenuItem<String>(
           value: '__scrape_source__',
           enabled: canScrape,
-          child: const Text('刮削当前来源生成标签'),
+          child: Text(
+              _controller.sources.length > 1 ? '选择网盘刮削生成标签' : '刮削当前来源生成标签'),
         ),
       );
     }
@@ -1468,8 +1968,80 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     );
   }
 
+  Future<void> _refreshAll() async {
+    await Future.wait([
+      for (final owner in _controller.sourceControllers)
+        if (!owner.scanning && !owner.loading && !owner.autoOrganizing)
+          owner.refresh()
+    ]);
+  }
+
   Future<void> _handleToolbarAction(CloudToolbarAction action) async {
     switch (action) {
+      case CloudToolbarAction.refreshAll:
+        await _refreshAll();
+      case CloudToolbarAction.refreshOne:
+        final target = await _chooseOwner('刷新指定网盘', idle: true);
+        await target?.refresh();
+      case CloudToolbarAction.mergeWorks:
+        setState(() => _merge = !_merge);
+        try {
+          await _settings?.write(SettingBoxKey.cloudMergeWorks, _merge);
+        } on Object {
+          if (mounted) _showMessage('未能保存合并设置，本次仍然生效');
+        }
+      case CloudToolbarAction.addSource:
+        const choices = {
+          _CloudAddAction.quark: '夸克网盘',
+          _CloudAddAction.p115: '115 网盘',
+          _CloudAddAction.baidu: '百度网盘',
+          _CloudAddAction.xunlei: '迅雷网盘',
+          _CloudAddAction.localOpenList: '本机 OpenList',
+          _CloudAddAction.openList: '服务器 OpenList'
+        };
+        final choice = await showDialog<_CloudAddAction>(
+            context: context,
+            builder: (context) => AlertDialog(
+                  title: const Text('添加网盘'),
+                  scrollable: true,
+                  content: SizedBox(
+                      width: 404,
+                      child: LayoutBuilder(
+                          builder: (context, constraints) => Wrap(
+                                spacing: 12,
+                                runSpacing: 12,
+                                children: [
+                                  for (final option in choices.entries)
+                                    SizedBox(
+                                      width: constraints.maxWidth < 356
+                                          ? constraints.maxWidth
+                                          : (constraints.maxWidth - 12) / 2,
+                                      height: 72,
+                                      child: OutlinedButton.icon(
+                                        style: OutlinedButton.styleFrom(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 8),
+                                            shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(12))),
+                                        onPressed: () =>
+                                            Navigator.pop(context, option.key),
+                                        icon: Icon(switch (option.key) {
+                                          _CloudAddAction.localOpenList =>
+                                            Icons.computer,
+                                          _CloudAddAction.openList =>
+                                            Icons.dns_outlined,
+                                          _CloudAddAction.xunlei =>
+                                            Icons.bolt_outlined,
+                                          _ => Icons.cloud_outlined,
+                                        }),
+                                        label: Text(option.value),
+                                      ),
+                                    ),
+                                ],
+                              ))),
+                ));
+        if (mounted && choice != null) await _addCloudSource(choice);
       case CloudToolbarAction.addQuark:
         await _addCloudSource(_CloudAddAction.quark);
       case CloudToolbarAction.add115:
@@ -1480,6 +2052,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         await _addCloudSource(_CloudAddAction.xunlei);
       case CloudToolbarAction.addOpenList:
         await _addCloudSource(_CloudAddAction.openList);
+      case CloudToolbarAction.addLocalOpenList:
+        await _addCloudSource(_CloudAddAction.localOpenList);
       case CloudToolbarAction.manageSources:
         _manageSources();
       case CloudToolbarAction.manageHiddenVideos:
@@ -1493,12 +2067,23 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     }
   }
 
-  Future<void> _manageHiddenVideos() => showCloudHiddenVideoManagerDialog(
-        context: context,
-        records: _controller.hiddenVideos,
-        onRestore: _controller.restoreHiddenVideo,
-        onRestoreAll: _controller.restoreAllHiddenVideos,
-      );
+  Future<void> _manageHiddenVideos() async {
+    final owner = await _chooseOwner('选择要管理隐藏视频的网盘');
+    if (owner == null || !mounted) return;
+    final sourceId = owner.selectedSource?.id;
+    await showCloudHiddenVideoManagerDialog(
+      context: context,
+      records: owner.hiddenVideos,
+      onRestore: (record) async {
+        _requireSource(owner, sourceId);
+        await owner.restoreHiddenVideo(record);
+      },
+      onRestoreAll: () async {
+        _requireSource(owner, sourceId);
+        await owner.restoreAllHiddenVideos();
+      },
+    );
+  }
 
   Widget _emptyState() => Center(
         child: Column(
@@ -1541,15 +2126,21 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
                   icon: const Icon(Icons.bolt_outlined),
                   label: const Text('添加迅雷网盘'),
                 ),
-                Tooltip(
-                  message: 'OpenList（调试中）',
-                  child: OutlinedButton.icon(
+                if (_capabilities.isWindows)
+                  OutlinedButton.icon(
                     onPressed: () => unawaited(
-                      _addCloudSource(_CloudAddAction.openList),
-                    ),
-                    icon: const Icon(Icons.cloud_outlined),
-                    label: const Text('添加 OpenList'),
+                        _addCloudSource(_CloudAddAction.localOpenList)),
+                    icon: const Icon(Icons.computer),
+                    label: const Text('添加本机 OpenList'),
                   ),
+                OutlinedButton.icon(
+                  onPressed: () => unawaited(
+                    _addCloudSource(_CloudAddAction.openList),
+                  ),
+                  icon: const Icon(Icons.dns_outlined),
+                  label: Text(_capabilities.isWindows
+                      ? '添加服务器 OpenList'
+                      : '添加 OpenList'),
                 ),
               ],
             ),
@@ -1557,58 +2148,93 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         ),
       );
 
-  Widget _directoryContent() => Column(
-        children: [
-          if (_autoOrganizing && _autoOrganizeProgress != null)
-            _autoOrganizeIndicator(_autoOrganizeProgress!)
-          else if (_batchScraping)
-            Padding(
-              key: const ValueKey<String>('cloud-batch-scrape-progress'),
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: Row(
-                children: [
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                  const SizedBox(width: 8),
-                  Text('正在刮削 $_batchCurrent/$_batchTotal'),
-                ],
-              ),
-            )
-          else if (_controller.tmdbTotalCount > 0 &&
-              _controller.tmdbCompletedCount < _controller.tmdbTotalCount)
-            Padding(
-              key: const ValueKey<String>('cloud-tmdb-progress'),
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: LinearProgressIndicator(
-                value:
-                    _controller.tmdbCompletedCount / _controller.tmdbTotalCount,
-              ),
+  Widget _directoryContent(
+      CloudUnifiedCollection wall, List<CloudResourcesController> owners) {
+    final total =
+        owners.fold<int>(0, (count, owner) => count + owner.tmdbTotalCount);
+    final completed =
+        owners.fold<int>(0, (count, owner) => count + owner.tmdbCompletedCount);
+    CloudResourceGroupAction edit(
+            Future<void> Function(
+                    CloudResourcesController, CloudResourceMediaGroup)
+                action) =>
+        (group) async {
+          final card = wall.cards[group];
+          if (card == null) {
+            _showMessage('媒体库已更新，请重新选择资源');
+            return;
+          }
+          await _actOnCard(card, action);
+        };
+    return Column(
+      children: [
+        if (_autoOrganizing && _autoOrganizeProgress != null)
+          _autoOrganizeIndicator(_autoOrganizeProgress!)
+        else if (_batchScraping)
+          Padding(
+            key: const ValueKey<String>('cloud-batch-scrape-progress'),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Row(
+              children: [
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 8),
+                Text('正在刮削 $_batchCurrent/$_batchTotal'),
+              ],
             ),
-          if (_controller.scanning)
-            Padding(
-              key: const ValueKey<String>('cloud-scan-progress'),
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: Row(
-                children: [
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                  const SizedBox(width: 8),
-                  Text('正在后台扫描 ${_controller.scannedDirectories} 个目录'),
-                ],
-              ),
+          )
+        else if (total > 0 && completed < total)
+          Padding(
+            key: const ValueKey<String>('cloud-tmdb-progress'),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: LinearProgressIndicator(
+              value: completed / total,
             ),
-          Expanded(
-            key: const ValueKey<String>('cloud-resource-poster-surface'),
-            child: _controller.collection.groups.isEmpty &&
-                    (_controller.scanning || _controller.loading)
-                ? MediaCardSkeletonGrid(capabilities: widget.capabilities)
-                : CloudResourcePosterWall(
+          ),
+        if (owners.length == 1 && _controller.scanning)
+          Padding(
+            key: const ValueKey<String>('cloud-scan-progress'),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Row(
+              children: [
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                    child: Text('正在后台扫描 ${_controller.scannedDirectories} 个目录',
+                        maxLines: 1, overflow: TextOverflow.ellipsis)),
+                if (_capabilities.isWindows)
+                  TextButton(
+                      onPressed:
+                          _controller.stopping ? null : _controller.stopScan,
+                      child: Text(_controller.stopping ? '正在停止' : '停止')),
+              ],
+            ),
+          ),
+        Expanded(
+          key: const ValueKey<String>('cloud-resource-poster-surface'),
+          child: wall.collection.groups.isEmpty &&
+                  owners.any((owner) => owner.scanning || owner.loading)
+              ? MediaCardSkeletonGrid(capabilities: widget.capabilities)
+              : PageStorage(
+                  bucket: _scrollBucket,
+                  child: CloudResourcePosterWall(
+                    cards: _capabilities.isWindows ? wall.cards : const {},
+                    videoInfo: _videoInfo,
+                    onReadMediaInfo: _videoInfo == null
+                        ? null
+                        : (group) async {
+                            final card = wall.cards[group];
+                            if (card != null) await _readCardInfo(card);
+                          },
+                    scrollKey: PageStorageKey(
+                        'cloud:${_connection ?? 'all'}:${_provider ?? 'all'}:${_category ?? 'all'}:${_sort.name}:$_merge:${_display.name}'),
                     capabilities: widget.capabilities ?? detectAppPlatform(),
                     sourceId: _controller.selectedSource!.id,
                     sourceName: _controller.selectedSource!.name,
@@ -1616,38 +2242,50 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
                         MediaRecognitionSettings.describeThreshold(
                       _controller.minRecognizedVideoSizeBytes,
                     ),
-                    filteredBySizeCount:
-                        _controller.lastScanResult?.filteredBySizeCount ?? 0,
-                    scanFailed: _controller.errorMessage != null,
-                    hasActiveFilters: _controller.selectedGenres.isNotEmpty ||
+                    filteredBySizeCount: owners.fold<int>(
+                        0,
+                        (n, owner) =>
+                            n +
+                            (owner.lastScanResult?.filteredBySizeCount ?? 0)),
+                    scanFailed:
+                        owners.any((owner) => owner.errorMessage != null),
+                    hasActiveFilters: _connection != null ||
+                        _provider != null ||
+                        _category != null ||
+                        _controller.selectedGenres.isNotEmpty ||
                         _controller.currentDirectoryScope != null,
                     onRecognitionSettings: () =>
                         Modular.to.pushNamed('/settings/media-recognition'),
-                    collection: _controller.collection,
+                    collection: wall.collection,
                     userStates: _controller.classificationStates,
                     classificationMode: _controller.classificationMode,
-                    classificationSeriesForGroup:
-                        _controller.classificationSeriesForGroup,
-                    scrapingKeys: _controller.tmdbScrapingKeys,
+                    classificationSeriesForGroup: (group) =>
+                        wall.cards[group]?.first.series,
+                    scrapingKeys: {
+                      for (final owner in owners) ...owner.tmdbScrapingKeys
+                    },
                     searchQuery: _controller.query,
-                    hiddenVideoCount: _controller.hiddenVideos.length,
-                    subtitleVideoKeys: _subtitleVideoKeys(
-                      _controller.selectedSource!.id,
-                    ),
-                    onOpenGroup: _openGroup,
-                    onEditTitle: _editTitle,
-                    onEditTags: _editTags,
-                    onScrape: _scrapeEntry,
-                    onRematch: _rematchEntry,
-                    onRescrapeWork: _rescrapeWork,
-                    onManualMatch: _manualMatchEntry,
-                    onMatchEpisodes: _matchEpisodes,
-                    onDetails: _showMediaDetails,
-                    onHide: _hideVideos,
-                  ),
-          ),
-        ],
-      );
+                    hiddenVideoCount: owners.fold<int>(
+                        0, (count, owner) => count + owner.hiddenVideos.length),
+                    subtitleVideoKeys: wall.subtitleKeys,
+                    onOpenGroup: (group) async {
+                      final card = wall.cards[group];
+                      if (card != null) await _openCard(card);
+                    },
+                    onEditTitle: edit(_editTitle),
+                    onEditTags: edit(_editTags),
+                    onScrape: edit(_scrapeEntry),
+                    onRematch: edit(_rematchEntry),
+                    onRescrapeWork: edit(_rescrapeWork),
+                    onManualMatch: edit(_manualMatchEntry),
+                    onMatchEpisodes: edit(_matchEpisodes),
+                    onDetails: edit(_showMediaDetails),
+                    onHide: edit(_hideVideos),
+                  )),
+        ),
+      ],
+    );
+  }
 
   Widget _autoOrganizeIndicator(CloudResourceAutoOrganizeProgress progress) {
     return Padding(

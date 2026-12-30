@@ -380,7 +380,7 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
             ),
             DropdownMenuItem(
               value: TmdbMediaTypeMode.tv,
-              child: Text('电视剧'),
+              child: Text('电视剧 / 综艺'),
             ),
           ],
           onChanged: _searching || _saving
@@ -601,7 +601,7 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
                       Text(metadata.originalTitle!),
                     const SizedBox(height: 4),
                     Text(
-                      '$year · ${metadata.mediaType == TmdbMediaType.movie ? '电影' : '电视剧'}'
+                      '$year · ${metadata.mediaType == TmdbMediaType.movie ? '电影' : '剧集'}'
                       '${metadata.rating == null ? '' : ' · ${metadata.rating!.toStringAsFixed(1)} ★'}',
                     ),
                     const SizedBox(height: 6),

@@ -334,13 +334,18 @@ void main() {
           rootPaths: ['/剧']),
       collection: collection,
       indexedItems: const [],
-    ).single;
-    expect(series.versions, hasLength(3));
-    final singleSeason =
-        series.versions.singleWhere((version) => version.label == '第 2 季');
-    final selected = singleSeason.episodes.single;
+    );
+    expect(series, hasLength(2));
+    final first = series.singleWhere((s) => s.episodes.first.seasonNumber == 1);
+    expect(first.versions, hasLength(2));
+    expect(first.versions.map((v) => v.episodes.single.remoteId),
+        unorderedEquals(['a1', 'b1']));
+    final second =
+        series.singleWhere((s) => s.episodes.first.seasonNumber == 2);
+    expect(second.versions, isEmpty);
+    final selected = second.episodes.single;
     expect(selected.remoteId, 's2e1');
-    expect(series.playbackEpisodesFor(selected).single.remoteId, 's2e1');
+    expect(second.playbackEpisodesFor(selected).single.remoteId, 's2e1');
   });
 
   for (final width in [320.0, 390.0, 600.0, 1280.0]) {

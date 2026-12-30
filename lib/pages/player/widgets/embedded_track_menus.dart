@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:kanyingyin/pages/player/models/embedded_track_info.dart';
 import 'package:kanyingyin/pages/player/player_controller.dart';
+import 'package:kanyingyin/pages/player/widgets/cloud_subtitle_picker.dart';
+import 'package:path/path.dart' as p;
 
 class EmbeddedTrackMenus extends StatelessWidget {
   const EmbeddedTrackMenus({
@@ -73,6 +75,41 @@ class EmbeddedTrackMenus extends StatelessWidget {
                 title: '确认语言',
                 onPressed: () => onConfirmTrackLanguage(track),
               ),
+          ],
+          if (playerController.cloudSubtitleSession.value
+              case final session?) ...[
+            const Divider(height: 1),
+            for (final sub in playerController.cloudSubtitleCandidates)
+              _menuItem(context,
+                  title: p.posix.basename(sub.path),
+                  subtitle:
+                      '网盘外挂 · ${p.posix.extension(sub.path).substring(1).toUpperCase()}',
+                  selected:
+                      playerController.selectedCloudSubtitle.value == sub.path,
+                  onPressed: () => playerController.selectCloudSubtitle(sub)),
+            _menuItem(context, title: '选择网盘字幕或关联文件夹', onPressed: () async {
+              final choice = await showDialog<CloudSubtitlePick>(
+                  context: context,
+                  builder: (_) => CloudSubtitlePicker(session));
+              if (choice == null ||
+                  !identical(
+                      session, playerController.cloudSubtitleSession.value)) {
+                return;
+              }
+              if (choice.file case final file?) {
+                await playerController.selectCloudSubtitle(file);
+              } else {
+                await playerController.refreshCloudSubtitles(
+                    link: choice.folder, unlink: choice.folder == null);
+              }
+            }),
+            _menuItem(context,
+                title: playerController.cloudSubtitleBusy.value
+                    ? '正在读取网盘字幕…'
+                    : '重新匹配网盘字幕',
+                onPressed: playerController.cloudSubtitleBusy.value
+                    ? null
+                    : () => playerController.refreshCloudSubtitles()),
           ],
           const Divider(height: 1),
           _menuItem(

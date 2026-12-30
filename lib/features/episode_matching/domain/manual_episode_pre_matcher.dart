@@ -45,6 +45,8 @@ final class ManualEpisodePreMatcher {
     'video',
     'videos',
     '电视剧',
+    '综艺',
+    '綜藝',
     '剧集',
     '电视',
     '媒体库',

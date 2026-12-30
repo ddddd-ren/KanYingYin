@@ -5,6 +5,8 @@ import 'package:kanyingyin/services/cloud/baidu/baidu_drive_client.dart';
 import 'package:kanyingyin/services/cloud/baidu/baidu_range_remote_reader.dart';
 import 'package:kanyingyin/services/cloud/range/cloud_range_remote_reader.dart';
 import 'package:kanyingyin/services/cloud/openlist/openlist_client.dart';
+import 'package:kanyingyin/services/cloud/openlist_address.dart';
+import 'package:kanyingyin/services/cloud/cloud_source_badge.dart';
 import 'package:kanyingyin/services/cloud/p115/p115_api.dart';
 import 'package:kanyingyin/services/cloud/p115/p115_drive_client.dart';
 import 'package:kanyingyin/services/cloud/range/signed_url_range_reader.dart';
@@ -106,6 +108,8 @@ class CloudProviderRegistry {
   CloudSource normalizeSource(CloudSource source) => switch (source.type) {
         CloudSourceType.openList => source.copyWith(
             baseUrl: OpenListClient.normalizeBaseUrl(source.baseUrl),
+            openList115Roots: source.openList115Roots,
+            openListViaTunnel: source.openListViaTunnel,
           ),
         CloudSourceType.quark => source.copyWith(
             baseUrl: 'https://pan.quark.cn',
@@ -157,16 +161,17 @@ class CloudProviderRegistry {
             form: form,
             existing: existing,
           ),
-        CloudSourceType.p115 => form.isEmpty && endpointUnchanged && existing != null
-            ? existing
-            : CloudCredential(
-                clientId: form.clientId,
-                userId: form.userId,
-                accountLabel: form.accountLabel,
-                accessToken: form.accessToken,
-                refreshToken: form.refreshToken,
-                accessTokenExpiresAt: form.accessTokenExpiresAt,
-              ),
+        CloudSourceType.p115 =>
+          form.isEmpty && endpointUnchanged && existing != null
+              ? existing
+              : CloudCredential(
+                  clientId: form.clientId,
+                  userId: form.userId,
+                  accountLabel: form.accountLabel,
+                  accessToken: form.accessToken,
+                  refreshToken: form.refreshToken,
+                  accessTokenExpiresAt: form.accessTokenExpiresAt,
+                ),
       };
 
   String errorMessage(
@@ -188,8 +193,7 @@ class CloudProviderRegistry {
           error.message ?? '请检查 115 应用授权和账号权限',
         (CloudSourceType.p115, CloudDriveErrorType.expiredLink) =>
           '115 二维码已失效，请重新获取',
-        (CloudSourceType.p115, CloudDriveErrorType.notFound) =>
-          '115 目录或文件不存在',
+        (CloudSourceType.p115, CloudDriveErrorType.notFound) => '115 目录或文件不存在',
         (CloudSourceType.p115, CloudDriveErrorType.insufficientSpace) =>
           '115 网盘空间不足',
         (CloudSourceType.p115, CloudDriveErrorType.taskFailed) =>
@@ -404,13 +408,24 @@ class CloudProviderRegistry {
     required CloudPlaybackResource resource,
     required Future<CloudPlaybackResource> Function() refreshResource,
     required CloudCredentialStore credentialStore,
-  }) =>
-      SignedUrlRangeRemoteReader(
-        resource: _toCloudRangeResource(resource),
-        uriValidator: P115DriveClient.trustedDownload,
-        refreshResource: () async =>
-            _toCloudRangeResource(await refreshResource()),
-      );
+  }) {
+    final mount = source.type == CloudSourceType.openList;
+    final proxy =
+        mount && OpenListAddress.isProxyUrl(source.baseUrl, resource.uri);
+    return SignedUrlRangeRemoteReader(
+      resource: _toCloudRangeResource(resource),
+      requireRanges: source.connection == CloudConnection.server,
+      httpClientFactory: proxy && source.allowSelfSignedCertificate
+          ? () => OpenListAddress.createHttpClient(source.baseUrl,
+              allowSelfSigned: true)
+          : null,
+      uriValidator: proxy
+          ? (uri) => OpenListAddress.isProxyUrl(source.baseUrl, uri)
+          : P115DriveClient.trustedDownload,
+      refreshResource: () async =>
+          _toCloudRangeResource(await refreshResource()),
+    );
+  }
 
   static QuarkRemoteResource _toQuarkRemoteResource(
     CloudPlaybackResource resource,

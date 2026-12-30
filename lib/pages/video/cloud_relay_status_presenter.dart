@@ -21,6 +21,7 @@ class CloudRelayStatusPresenter {
     CloudRangeRelayStatus status, {
     int? totalBytes,
     Duration? mediaDuration,
+    Duration? continuousBuffer,
   }) {
     final requiredBytesPerSecond = _requiredBytesPerSecond(
       totalBytes,
@@ -28,6 +29,7 @@ class CloudRelayStatusPresenter {
     );
     final degraded = status.phase == CloudRangeRelayPhase.degraded ||
         (status.phase == CloudRangeRelayPhase.ready &&
+            (continuousBuffer == null || continuousBuffer.inSeconds < 5) &&
             requiredBytesPerSecond != null &&
             status.bytesPerSecond > 0 &&
             status.bytesPerSecond < requiredBytesPerSecond);
@@ -35,7 +37,7 @@ class CloudRelayStatusPresenter {
     final buffered = _bufferedText(
       status.cachedBytes,
       requiredBytesPerSecond,
-      status.bufferedDuration,
+      continuousBuffer ?? status.bufferedDuration,
     );
     final suffix = <String>[
       if (speed != null) speed,

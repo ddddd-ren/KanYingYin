@@ -162,7 +162,7 @@ class CloudResourceTmdbService {
     }
     final selected = await _selectWithOutcome(
       target,
-      best.metadata,
+      best.metadata.copyWith(matchConfidence: best.score),
       options: options,
       origin: TmdbMatchOrigin.automatic,
       existing: existing,
@@ -274,7 +274,8 @@ class CloudResourceTmdbService {
       fetched: hydrated,
       options: options,
       locks: subject.fieldLocks,
-      matchConfidence: candidate.matchConfidence,
+      matchConfidence:
+          origin == TmdbMatchOrigin.manual ? 1 : candidate.matchConfidence,
       existingSeasons: subject.seasonNumbers,
     );
     String? posterCachePath;

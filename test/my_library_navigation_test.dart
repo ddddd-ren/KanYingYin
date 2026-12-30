@@ -22,7 +22,7 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       final search = TextEditingController();
       addTearDown(search.dispose);
-      var selected = 3;
+      var selected = resolveNavigationIndex(defaultStartupPage);
       await tester.pumpWidget(MaterialApp(
           home: Align(
               alignment: Alignment.topLeft,
@@ -71,7 +71,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    var selected = 3;
+    var selected = resolveNavigationIndex(defaultStartupPage);
     await tester.pumpWidget(MaterialApp(
         home: StatefulBuilder(
             builder: (context, setState) => AdaptiveNavigationShell(

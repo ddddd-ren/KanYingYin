@@ -3,13 +3,19 @@ import 'package:kanyingyin/features/cloud/application/cloud_source_coordinator.d
 import 'package:kanyingyin/services/cloud/cloud_media_indexer.dart';
 
 void main() {
-  test('同一时间只允许一个网盘来源扫描', () {
+  test('同一来源禁止重复扫描，两个来源可分别停止', () {
     final coordinator = CloudSourceCoordinator();
     final handle = coordinator.beginScan('source-a');
 
     expect(coordinator.activeSourceId, 'source-a');
+    final peer = coordinator.beginScan('source-b');
+    expect(coordinator.isScanning('source-a'), isTrue);
+    coordinator.cancel('source-b');
+    expect(peer.token.isCancelled, isTrue);
+    expect(handle.token.isCancelled, isFalse);
+    peer.complete();
     expect(
-      () => coordinator.beginScan('source-b'),
+      () => coordinator.beginScan('source-a'),
       throwsA(isA<CloudScanInProgressException>()),
     );
 

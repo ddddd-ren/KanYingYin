@@ -33,7 +33,9 @@ void main() {
   }
 
   testWidgets('宽窗口显示带品牌名称和文字标签的桌面侧栏', (tester) async {
-    await pumpShell(tester, width: 1280);
+    var selected = -1;
+    await pumpShell(tester,
+        width: 1280, onSelected: (index) => selected = index);
 
     expect(
       find.byKey(const ValueKey<String>('desktop-sidebar-expanded')),
@@ -43,6 +45,14 @@ void main() {
     expect(find.text('电影'), findsOneWidget);
     expect(find.text('动漫'), findsOneWidget);
     expect(find.text('电视剧'), findsOneWidget);
+    expect(find.text('综艺'), findsOneWidget);
+    expect(find.byIcon(Icons.mic_outlined), findsOneWidget);
+    final varietyY = tester.getCenter(find.text('综艺')).dy;
+    expect(varietyY, greaterThan(tester.getCenter(find.text('电视剧')).dy));
+    expect(varietyY, lessThan(tester.getCenter(find.text('媒体库')).dy));
+    await tester.tap(find.text('综艺'));
+    await tester.pump();
+    expect(appNavigationDestinations[selected].path, '/variety');
     expect(find.text('媒体库'), findsOneWidget);
     expect(find.text('网盘媒体库'), findsOneWidget);
     expect(find.text('设置'), findsOneWidget);
@@ -100,7 +110,7 @@ void main() {
     await pumpShell(
       tester,
       width: 520,
-      selectedIndex: 3,
+      selectedIndex: resolveNavigationIndex(defaultStartupPage),
       onSelected: (index) => selected = index,
     );
 
@@ -114,7 +124,17 @@ void main() {
     expect(find.text('电视剧'), findsNothing);
     await tester.tap(find.text('网盘媒体库'));
     await tester.pump();
-    expect(selected, 4);
+    expect(appNavigationDestinations[selected].path, '/cloud');
+
+    tester.view.physicalSize = const Size(520, 440);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('分类'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.widgetWithText(ListTile, '综艺'));
+    await tester.tap(find.widgetWithText(ListTile, '综艺'));
+    await tester.pumpAndSettle();
+    expect(appNavigationDestinations[selected].path, '/variety');
   });
 
   testWidgets('桌面内容区使用中性表面而不是主色容器', (tester) async {

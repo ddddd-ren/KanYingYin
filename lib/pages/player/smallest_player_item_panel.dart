@@ -472,7 +472,10 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
   Widget get bottomControlWidget {
     return Observer(builder: (context) {
       final networkSpeedText = PlayerNetworkSpeedPresenter.present(
-          videoPageController.relayStatus?.bytesPerSecond);
+          videoPageController.relayStatus?.bytesPerSecond,
+          route: playerController.cloudSubtitleSession.value?.route,
+          buffered: playerController.buffer - playerController.currentPosition,
+          speed: playerController.playerSpeed);
       return Row(
         children: [
           IconButton(
@@ -519,6 +522,7 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(
                       networkSpeedText,
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: Colors.white70,
                         fontSize: 12,

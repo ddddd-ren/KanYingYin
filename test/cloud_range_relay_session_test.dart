@@ -318,6 +318,39 @@ void main() {
     }
   });
 
+  test('115 的读取并发逐级增减，后台恢复不打断正在观看的画面', () async {
+    const tuning = CloudRangeRelayTuning.windows115;
+    expect(tuning.chunkSize * tuning.maxChunks, 2 << 30);
+    expect(tuning.minRemoteReadSize, 2 << 20);
+    expect(tuning.chunkSize, 16 << 20);
+    final root = await Directory.systemTemp.createTemp('kyy-115-adaptive-');
+    final remote = _AdaptiveRangeReader(
+        totalLength: 512, delay: const Duration(milliseconds: 50));
+    final relay = await CloudRangeRelaySession.start(
+        reader: remote,
+        directory: root,
+        providerName: '115',
+        tuning: tuning,
+        chunkSize: 4,
+        log: (_) {});
+    addTearDown(relay.close);
+    final phases = <CloudRangeRelayPhase>[];
+    final sub = relay.statuses.listen((s) => phases.add(s.phase));
+    addTearDown(sub.cancel);
+    for (final value in [3, 4, 5, 5]) {
+      remote.emit(CloudRangeReaderEvent.healthy);
+      expect(relay.currentMaxConcurrentReads, value);
+      expect(relay.currentMaxConcurrentPrefetch, value - 1);
+    }
+    for (final value in [4, 3, 2, 1, 1]) {
+      remote.emit(CloudRangeReaderEvent.reconnecting);
+      expect(relay.currentMaxConcurrentReads, value);
+    }
+    await _waitUntil(
+        () => relay.currentStatus.phase == CloudRangeRelayPhase.ready);
+    expect(phases, isNot(contains(CloudRangeRelayPhase.reconnecting)));
+  });
+
   test('Windows 夸克按健康吞吐恢复五路并在慢速事件后退回两路', () async {
     final adaptiveDirectory =
         await Directory.systemTemp.createTemp('cloud-relay-windows-adaptive-');

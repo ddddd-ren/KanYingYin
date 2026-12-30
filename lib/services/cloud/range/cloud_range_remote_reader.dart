@@ -66,9 +66,11 @@ class CloudRangeRemoteMetadata {
 }
 
 class CloudRangeRemoteProtocolException implements Exception {
-  const CloudRangeRemoteProtocolException(this.message);
+  const CloudRangeRemoteProtocolException(this.message,
+      {this.untrustedAddress = false});
 
   final String message;
+  final bool untrustedAddress;
 
   @override
   String toString() => 'CloudRangeRemoteProtocolException($message)';
@@ -84,9 +86,11 @@ class CloudRangeRemoteAuthenticationException implements Exception {
 }
 
 class CloudRangeRemoteTransportException implements Exception {
-  const CloudRangeRemoteTransportException(this.message);
+  const CloudRangeRemoteTransportException(this.message,
+      {this.timedOut = false});
 
   final String message;
+  final bool timedOut;
 
   @override
   String toString() => 'CloudRangeRemoteTransportException($message)';

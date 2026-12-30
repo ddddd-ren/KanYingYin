@@ -29,8 +29,10 @@ class SubtitleTrackSelectionState {
 
   int beginAutomaticSelection() => _revision;
 
+  bool isCurrent(int revision) => revision == _revision;
+
   bool canApplyAutomaticSelection(int revision) =>
-      !_manualSelectionMade && revision == _revision;
+      !_manualSelectionMade && isCurrent(revision);
 
   void markManualSelection() {
     _manualSelectionMade = true;

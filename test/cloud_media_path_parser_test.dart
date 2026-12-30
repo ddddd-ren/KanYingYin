@@ -49,12 +49,13 @@ void main() {
   });
 
   test('普通分类目录不会被当成纯季度目录的剧名', () {
-    final result = parser.parse('/电视剧/第2季/01.mkv');
-
-    expect(result.seriesName, isNull);
-    expect(result.seasonNumber, 2);
-    expect(result.episodeNumber, 1);
-    expect(result.isEpisode, isFalse);
+    for (final category in ['电视剧', '综艺']) {
+      final result = parser.parse('/$category/第2季/01.mkv');
+      expect(result.seriesName, isNull);
+      expect(result.seasonNumber, 2);
+      expect(result.episodeNumber, 1);
+      expect(result.isEpisode, isFalse);
+    }
   });
 
   test('原有完整文件名识别保持不变', () {

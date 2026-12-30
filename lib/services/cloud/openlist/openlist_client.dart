@@ -28,14 +28,10 @@ class OpenListClient implements CloudDriveClient {
     _dio.options.receiveTimeout = const Duration(seconds: 30);
     final local = OpenListAddress.isLocal(_dio.options.baseUrl);
     if (dio == null && (allowSelfSignedCertificate || local)) {
-      _dio.httpClientAdapter = IOHttpClientAdapter(createHttpClient: () {
-        final client = HttpClient();
-        if (local) client.findProxy = (_) => 'DIRECT';
-        if (allowSelfSignedCertificate) {
-          client.badCertificateCallback = (_, __, ___) => true;
-        }
-        return client;
-      });
+      _dio.httpClientAdapter = IOHttpClientAdapter(
+          createHttpClient: () => OpenListAddress.createHttpClient(
+              _dio.options.baseUrl,
+              allowSelfSigned: allowSelfSignedCertificate));
     }
   }
 
@@ -107,8 +103,9 @@ class OpenListClient implements CloudDriveClient {
   Future<List<CloudFileEntry>> listDirectory(
     Object directory, {
     String password = '',
+    bool refresh = false,
   }) =>
-      _listing(_pathOf(directory), password: password);
+      _listing(_pathOf(directory), password: password, refresh: refresh);
 
   Future<List<CloudFileEntry>> _listing(String remotePath,
       {String password = '',
@@ -144,12 +141,44 @@ class OpenListClient implements CloudDriveClient {
       if (parsed.files.isEmpty) {
         throw const CloudDriveException(CloudDriveErrorType.incompatible);
       }
-      if (OpenListAddress.isLocal(_source.baseUrl)) {
+      if (OpenListAddress.supports115(_source.baseUrl)) {
         await Future<void>.delayed(const Duration(milliseconds: 250));
       }
       page++;
     }
     return result;
+  }
+
+  Future<List<String>> verify115Roots(
+      {required bool Function() cancelled,
+      void Function()? onRateLimit}) async {
+    final roots = _source.remoteRoots;
+    final known = _source.openList115Roots.toSet();
+    for (final root in roots) {
+      if (cancelled()) break;
+      if (root != roots.first) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (cancelled()) break;
+      }
+      try {
+        if (await directory115Provider(root) == null) {
+          known.remove(root.path);
+        } else {
+          known.add(root.path);
+        }
+      } on Object catch (error) {
+        // 临时离线时保留上一次核对的归属，限流时停止请求。
+        if (error is CloudDriveException &&
+            error.type == CloudDriveErrorType.rateLimited) {
+          onRateLimit?.call();
+          break;
+        }
+      }
+    }
+    return [
+      for (final root in roots)
+        if (known.contains(root.path)) root.path
+    ];
   }
 
   Future<OpenListFile> _fetchFile(String remotePath) async {
@@ -183,20 +212,23 @@ class OpenListClient implements CloudDriveClient {
         !const {'http', 'https'}.contains(raw.scheme)) {
       throw const CloudDriveException(CloudDriveErrorType.incompatible);
     }
-    if (_providers115.contains(file.provider) &&
-        OpenListAddress.isLocal(_source.baseUrl)) {
-      final endpoint = Uri.parse(_dio.options.baseUrl);
-      // 开启了 OpenList 本机代理时，沿用同源的签名代理链接。
-      if (raw.origin == endpoint.origin &&
-          raw.path.startsWith('${endpoint.path}/p/')) {
+    if (_providers115.contains(file.provider)) {
+      if (!OpenListAddress.supports115(_source.baseUrl)) {
+        throw const CloudDriveException(CloudDriveErrorType.invalidAddress);
+      }
+      // 只使用当前服务实际给出的同源代理链接，不拼接路径或转发登录信息。
+      if (OpenListAddress.isProxyUrl(_source.baseUrl, raw)) {
         return CloudPlaybackResource(
-            uri: raw, networkRoute: PlaybackNetworkRoute.direct);
+            uri: raw,
+            networkRoute: PlaybackNetworkRoute.direct,
+            transport: CloudPlaybackTransport.rangeRelay);
       }
       final uri = raw.scheme == 'http' && raw.port == 80
           ? raw.replace(scheme: 'https', port: 443)
           : raw;
       if (!isTrusted115Download(uri)) {
-        throw const CloudDriveException(CloudDriveErrorType.incompatible);
+        throw CloudDriveException(CloudDriveErrorType.incompatible,
+            downloadHost: uri.host);
       }
       // 115 的下载地址绑定取链请求的 UA，不能把 OpenList 登录头发给下载站。
       return CloudPlaybackResource(
@@ -284,6 +316,11 @@ class OpenListClient implements CloudDriveClient {
     bool authenticationRequest = false,
   }) {
     final cause = error.error;
+    if (error.type == DioExceptionType.connectionTimeout ||
+        error.type == DioExceptionType.sendTimeout ||
+        error.type == DioExceptionType.receiveTimeout) {
+      return const CloudDriveException(CloudDriveErrorType.timeout);
+    }
     if (error.type == DioExceptionType.badCertificate ||
         cause is HandshakeException ||
         cause.toString().toLowerCase().contains('certificate')) {
@@ -313,7 +350,9 @@ class OpenListClient implements CloudDriveClient {
         401 => CloudDriveErrorType.authentication,
         403 => CloudDriveErrorType.permission,
         404 => CloudDriveErrorType.notFound,
+        408 || 504 => CloudDriveErrorType.timeout,
         429 => CloudDriveErrorType.rateLimited,
+        502 || 503 => CloudDriveErrorType.network,
         _ => CloudDriveErrorType.incompatible,
       };
 

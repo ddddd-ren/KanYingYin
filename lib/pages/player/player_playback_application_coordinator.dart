@@ -73,6 +73,13 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
       _resetEmbeddedTrackState();
     }
     _lastInitParams = params;
+    _cloudSubtitleRevision++;
+    runInAction(() {
+      cloudSubtitleSession.value = params.cloudSubtitles;
+      cloudSubtitleCandidates.clear();
+      selectedCloudSubtitle.value = null;
+      cloudSubtitleBusy.value = false;
+    });
     timelineSegments.clear();
     _timelineMediaRevision =
         params.mediaRevision ?? 'remote:${params.totalBytes ?? ''}';
@@ -183,10 +190,17 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
     }
   }
 
-  Future<void> setupPlayerDebugInfoSubscription() async {
+  Future<void> setupPlayerDebugInfoSubscription(
+      {VoidCallback? onVideoInfo, void Function(VideoParams)? onColor}) async {
+    _videoInfoTimer?.cancel();
     await playerLogSubscription?.cancel();
     playerLogSubscription = mediaPlayer!.stream.log.listen((event) {
       _decoderRecoveryPolicy.recordLog(event);
+      if (event.text.contains('Will reconnect')) {
+        if (_lastInitParams?.lease case final PlaybackDemandSink lease) {
+          lease.recordPlayerReconnect();
+        }
+      }
       final safeLog = sanitizePlayerDiagnostic(event.toString());
       writePlayerLog('MPV: $safeLog');
       if (playerDebugMode) {
@@ -208,6 +222,8 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
         mediaPlayer!.stream.videoParams.listen((event) {
       playerVideoParams = event.toString();
       _logPlayerColorDiagnostic(event);
+      onColor?.call(event);
+      onVideoInfo?.call();
     });
     await playerAudioParamsSubscription?.cancel();
     playerAudioParamsSubscription =
@@ -220,6 +236,7 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
     });
     await playerTracksSubscription?.cancel();
     playerTracksSubscription = mediaPlayer!.stream.track.listen((event) {
+      onVideoInfo?.call();
       selectedAudioTrackId = event.audio.id;
       if (!event.subtitle.uri && !event.subtitle.data) {
         selectedEmbeddedSubtitleTrackId =
@@ -233,6 +250,7 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
         mediaPlayer!.stream.tracks.listen((event) {
       playerAudioTracks = event.audio.toString();
       playerVideoTracks = event.video.toString();
+      onVideoInfo?.call();
       _updateEmbeddedTracks(event);
       unawaited(_selectDefaultEmbeddedTracks());
     });
@@ -244,6 +262,7 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
   }
 
   Future<void> cancelPlayerDebugInfoSubscription() async {
+    _videoInfoTimer?.cancel();
     await playerLogSubscription?.cancel();
     await playerWidthSubscription?.cancel();
     await playerHeightSubscription?.cancel();
@@ -283,8 +302,16 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
     colorProfileFallbackReason = null;
     _lastColorDiagnostic = null;
 
+    final bytes = initParams.totalBytes ?? initParams.cloudTarget?.size ?? 0;
+    final tune115 = _capabilities.isWindows &&
+        !lowMemoryMode &&
+        initParams.cloudSubtitles?.route != null &&
+        initParams.transport == CloudPlaybackTransport.rangeRelay;
+    final large115 =
+        tune115 && CloudPlaybackCachePolicy.needsLarge115Cache(bytes);
     final cachePolicy = CloudPlaybackCachePolicy.forTransport(
       initParams.transport,
+      large115: large115,
       capabilities: _capabilities,
       lowMemoryMode: lowMemoryMode,
     );
@@ -305,13 +332,103 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
     }
 
     playerLog.clear();
-    await setupPlayerDebugInfoSubscription();
+    final player = mediaPlayer!;
+    final target = initParams.cloudTarget;
+    // 只消费当前播放器已有的原始轨道信息，换集后忽略旧播放器的迟到事件。
+    bool isCurrent() =>
+        identical(mediaPlayer, player) &&
+        _isMediaOperationActive(mediaToken, lifecycleToken);
+    final pp = player.platform as NativePlayer;
+    PlayerDolbyVisionMapper? mapper;
+    await setupPlayerDebugInfoSubscription(
+      onColor: !_capabilities.isWindows
+          ? null
+          : (params) async {
+              if (!isCurrent()) return;
+              if (params.colormatrix == null) return;
+              final dolby = mapper ??= PlayerDolbyVisionMapper(
+                read: pp.getProperty,
+                command: pp.command,
+                isCurrent: isCurrent,
+                hdr: effectiveColorProfile == PlayerColorProfile.hdrPassthrough,
+              );
+              try {
+                final mapped = await dolby.update(
+                    matrix: params.colormatrix,
+                    levels: params.colorlevels,
+                    gamma: params.gamma);
+                if (mapped == null || !isCurrent()) return;
+                if (mapped) {
+                  AppLogger().i(
+                      'PlayerColor: Dolby Vision P5 mapped=${dolby.hdr ? "PQ" : "BT.709"}');
+                } else {
+                  AppLogger()
+                      .w('PlayerColor: Dolby Vision P5 mapping unavailable');
+                  AppDialog.showToast(message: '当前显卡未能完成杜比视界转换，画面可能偏色');
+                }
+              } on Object {
+                if (isCurrent()) {
+                  AppLogger().w('PlayerColor: Dolby Vision mapping failed');
+                }
+              }
+            },
+      onVideoInfo: !_capabilities.isWindows ||
+              target == null ||
+              initParams.isLocalPlayback
+          ? null
+          : () {
+              if (!isCurrent()) return;
+              _videoInfoTimer?.cancel();
+              _videoInfoTimer =
+                  Timer(const Duration(milliseconds: 350), () async {
+                if (!isCurrent()) return;
+                try {
+                  final info = await CloudVideoInfo.capture(player);
+                  if (!isCurrent()) return;
+                  await CloudVideoInfoRepository(_runtimePreferences.settings)
+                      .save(target, info);
+                } on Object {
+                  // 缓存失败不改变播放状态，也不重试网盘请求。
+                }
+              });
+            },
+    );
     if (!_isMediaOperationActive(mediaToken, lifecycleToken)) {
       await _disposePlayerResources();
       throw const _PlayerInitializationCancelled();
     }
 
-    var pp = mediaPlayer!.platform as NativePlayer;
+    _streamDemandTimer?.cancel();
+    final lease = initParams.lease;
+    if (lease is PlaybackDemandSink && lease?.currentStatus.diagnostics != null) {
+      final sink = lease as PlaybackDemandSink;
+      var polling = false;
+      _streamDemandTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
+        if (!isCurrent() || polling) return;
+        polling = true;
+        double? bits;
+        try {
+          final video = double.tryParse(await pp.getProperty('video-bitrate'));
+          if (video != null && video.isFinite && video > 0) {
+            bits = video + (player.state.audioBitrate ?? 0);
+          }
+        } on Object {
+          // 无实时码率时由会话按文件大小及总时长估算。
+        } finally {
+          polling = false;
+        }
+        if (!isCurrent()) return;
+        final state = player.state;
+        sink.updateDemand(PlaybackDemand(
+          bufferSeconds: (state.buffer - state.position).inMilliseconds / 1000,
+          durationSeconds: state.duration.inMilliseconds / 1000,
+          playing: state.playing,
+          buffering: state.buffering,
+          speed: state.rate,
+          bitsPerSecond: bits,
+        ));
+      });
+    }
     await _prepareSubtitleTrackState(pp);
     final colorDecision = await PlayerColorProfileApplier(
       pp.setProperty,
@@ -345,6 +462,23 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
     await _prepareAndroidAudioOutput(pp, trueHd: true);
     for (final property in cachePolicy.mpvProperties.entries) {
       await pp.setProperty(property.key, property.value);
+    }
+    if (tune115 && !large115 && bytes > 0) {
+      _cacheDurationSubscription = player.stream.duration
+          .where((value) => value > Duration.zero)
+          .take(1)
+          .listen((value) async {
+        if (!CloudPlaybackCachePolicy.needsLarge115Cache(bytes, value)) return;
+        try {
+          for (final property
+              in CloudPlaybackCachePolicy.highBitrateProperties.entries) {
+            if (!isCurrent()) return;
+            await pp.setProperty(property.key, property.value);
+          }
+        } on Object {
+          // 保留默认缓存，不因切换缓存失败中断播放。
+        }
+      });
     }
     // 设置 HTTP 代理
     final bool proxyEnable = runtimeSettings.proxyEnabled;
@@ -477,6 +611,10 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
     await applySubtitleStyle(save: false);
     await _syncSubtitleDelayToPlayer();
     _scheduleAnime4kEvaluation();
+    if (initParams.cloudSubtitles != null &&
+        _isMediaOperationActive(mediaToken, lifecycleToken)) {
+      unawaited(_discoverCloudSubtitles(automatic: true));
+    }
 
     return mediaPlayer!;
   }
@@ -608,6 +746,157 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
           .e('PlayerController: failed to switch TrueHD audio track', error: e);
       return false;
     }
+  }
+
+  @override
+  Future<void> refreshCloudSubtitles(
+          {CloudRemoteRef? link, bool unlink = false}) =>
+      _discoverCloudSubtitles(automatic: false, link: link, unlink: unlink);
+
+  Future<void> _discoverCloudSubtitles({
+    required bool automatic,
+    CloudRemoteRef? link,
+    bool unlink = false,
+  }) async {
+    final session = cloudSubtitleSession.value;
+    if (session == null || _disposeRequested) return;
+    final request = ++_cloudSubtitleRevision;
+    if (link != null) {
+      _subtitleTrackSelection.markManualSelection();
+      _subtitleTrackRequestRevision++;
+    }
+    final selection = _subtitleTrackSelection.beginAutomaticSelection();
+    final settings = _runtimePreferences.settings;
+    bool current() =>
+        !_disposeRequested &&
+        request == _cloudSubtitleRevision &&
+        identical(session, cloudSubtitleSession.value);
+    runInAction(() => cloudSubtitleBusy.value = true);
+    try {
+      final linked = unlink
+          ? null
+          : link ?? session.restore(settings.readRaw(session.folderKey));
+      final preferred = link == null && !unlink
+          ? session.restore(settings.readRaw(session.fileKey))
+          : null;
+      final found = await session.discover(
+        preferred: preferred,
+        linked: linked,
+        refresh: !automatic,
+      );
+      if (!current()) return;
+      runInAction(() => cloudSubtitleCandidates
+        ..clear()
+        ..addAll(found));
+      if (link != null) {
+        await settings.write(session.folderKey, link.toJson());
+      } else if (unlink) {
+        await settings.delete(session.folderKey);
+        if (current()) await settings.delete(session.fileKey);
+      }
+      if (!current()) return;
+      if (!automatic && found.isEmpty) {
+        AppDialog.showToast(message: '没有匹配到本集字幕，可直接选择网盘字幕文件');
+      }
+      if (found.isEmpty || unlink) return;
+      final series = _trackPreferences.load(
+          _trackPreferenceKey, EmbeddedTrackType.subtitle,
+          legacyWorkKeys:
+              _lastInitParams?.legacyTrackPreferenceKeys ?? const []);
+      final global = settings.read<String>(
+          SettingBoxKey.preferredSubtitleLanguage,
+          defaultValue: 'zh-Hans');
+      if (link == null &&
+          ((series != null && series.code != 'cloud-external') ||
+              (series == null && global == 'off') ||
+              !_subtitleTrackSelection.canApplyAutomaticSelection(selection))) {
+        return;
+      }
+      for (final ref in found.take(2)) {
+        if (!current() || !_subtitleTrackSelection.isCurrent(selection)) return;
+        if (await _loadCloudSubtitle(session, ref, request,
+            manual: link != null, selection: selection)) {
+          break;
+        }
+      }
+    } on Object {
+      if (current() && !automatic) {
+        AppDialog.showToast(message: '网盘字幕刷新失败，请稍后重试');
+      }
+    } finally {
+      if (current()) runInAction(() => cloudSubtitleBusy.value = false);
+    }
+  }
+
+  @override
+  Future<bool> selectCloudSubtitle(CloudRemoteRef ref) async {
+    final session = cloudSubtitleSession.value;
+    if (session == null || _disposeRequested) return false;
+    final request = ++_cloudSubtitleRevision;
+    _subtitleTrackSelection.markManualSelection();
+    _subtitleTrackRequestRevision++;
+    runInAction(() => cloudSubtitleBusy.value = true);
+    try {
+      return await _loadCloudSubtitle(session, ref, request,
+          manual: true,
+          selection: _subtitleTrackSelection.beginAutomaticSelection());
+    } finally {
+      if (request == _cloudSubtitleRevision) {
+        runInAction(() => cloudSubtitleBusy.value = false);
+      }
+    }
+  }
+
+  Future<bool> _loadCloudSubtitle(
+      CloudSubtitleSession session, CloudRemoteRef ref, int request,
+      {required bool manual, required int selection}) async {
+    final workKey = _trackPreferenceKey;
+    final player = mediaPlayer;
+    final params = _lastInitParams;
+    final before = _subtitleTrackRequestRevision;
+    bool current() =>
+        !_disposeRequested &&
+        request == _cloudSubtitleRevision &&
+        identical(player, mediaPlayer) &&
+        identical(params, _lastInitParams);
+    String? file;
+    try {
+      file = await session.download(ref);
+    } on Object {
+      // 外挂字幕下载失败不影响已选的内封轨道。
+    }
+    if (!current() ||
+        (manual
+            ? before != _subtitleTrackRequestRevision
+            : !_subtitleTrackSelection.canApplyAutomaticSelection(selection))) {
+      return false;
+    }
+    if (file == null ||
+        !await loadExternalSubtitle(file,
+            displayName: p.posix.basename(ref.path))) {
+      if (current() && manual) {
+        AppDialog.showToast(message: '无法加载字幕，请检查文件和网盘连接');
+      }
+      return false;
+    }
+    if (!current() || currentSubtitlePath != file) return false;
+    runInAction(() {
+      selectedCloudSubtitle.value = ref.path;
+      if (!cloudSubtitleCandidates.contains(ref)) {
+        cloudSubtitleCandidates.insert(0, ref);
+      }
+    });
+    if (manual) {
+      try {
+        await _runtimePreferences.settings.write(session.fileKey, ref.toJson());
+        if (current() && currentSubtitlePath == file) {
+          await _trackPreferences.saveCloudSubtitle(workKey);
+        }
+      } on Object {
+        if (current()) AppDialog.showToast(message: '已加载字幕，但未能记住选择');
+      }
+    }
+    return true;
   }
 
   Future<bool> loadExternalSubtitle(
@@ -1230,6 +1519,7 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
   }
 
   void _setCurrentSubtitlePath(String value) {
+    runInAction(() => selectedCloudSubtitle.value = null);
     currentSubtitlePath = value;
     if (value.isNotEmpty) {
       lastSubtitlePath = value;
@@ -1457,7 +1747,15 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
     _scheduleAnime4kEvaluation();
   }
 
+  void setWindowTransition(bool active) {
+    if (_windowTransition == active) return;
+    _windowTransition = active;
+    _anime4kLayoutDebounce?.cancel();
+    if (!active && !_disposeRequested) _scheduleAnime4kEvaluation();
+  }
+
   void _scheduleAnime4kEvaluation() {
+    if (_windowTransition || _disposeRequested) return;
     _anime4kLayoutDebounce?.cancel();
     _anime4kLayoutDebounce = Timer(
       const Duration(milliseconds: 250),
@@ -1653,6 +1951,8 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
   }
 
   Future<void> _disposePlayerResources() async {
+    _streamDemandTimer?.cancel();
+    _streamDemandTimer = null;
     _anime4kLayoutDebounce?.cancel();
     _anime4kLayoutDebounce = null;
     _anime4kOutputPixels = Size.zero;
@@ -1670,6 +1970,8 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
         (name: 'height-subscription', dispose: subscription.cancel),
       if (playerVideoParamsSubscription case final subscription?)
         (name: 'video-params-subscription', dispose: subscription.cancel),
+      if (_cacheDurationSubscription case final subscription?)
+        (name: 'cache-duration-subscription', dispose: subscription.cancel),
       if (playerAudioParamsSubscription case final subscription?)
         (name: 'audio-params-subscription', dispose: subscription.cancel),
       if (playerPlaylistSubscription case final subscription?)
@@ -1689,6 +1991,7 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
     playerWidthSubscription = null;
     playerHeightSubscription = null;
     playerVideoParamsSubscription = null;
+    _cacheDurationSubscription = null;
     playerAudioParamsSubscription = null;
     playerPlaylistSubscription = null;
     playerTracksSubscription = null;

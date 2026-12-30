@@ -8,6 +8,82 @@ import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
 void main() {
   const resolver = MediaClassificationResolver();
 
+  test('已有中英文综艺题材只进入综艺，原始题材和季集类型不变', () {
+    for (final genre in [
+      '真人秀',
+      ' Reality ',
+      '脱口秀',
+      '访谈',
+      'Talk',
+      '综艺',
+      '綜藝',
+      '實境秀',
+      'Talk Show'
+    ]) {
+      final metadata = _metadata(genres: [genre, '喜剧']);
+      final series = _series(metadata: metadata);
+      final result = resolver.resolve(series);
+      expect(result.categories, ['综艺'], reason: genre);
+      expect(result.categorySuggestions.single.label, '综艺');
+      expect(result.genres, [genre.trim(), '喜剧']);
+      expect(result.needsConfirmation, isFalse);
+      expect(series.mediaType, TmdbMediaType.tv);
+      expect(series.tmdbMetadata, same(metadata));
+    }
+  });
+
+  test('同一节目的中英文题材可相互印证，不同题材仍待确认', () {
+    final first = _metadata(genres: ['真人秀', 'Reality']);
+    final second = _metadata(genres: ['Reality']);
+    final series = _series(metadata: first, episodes: [_episode(second)]);
+    expect(resolver.resolve(series).categories, ['综艺']);
+    expect(resolver.resolve(series).genres, ['真人秀', 'Reality']);
+    final conflict = _series(metadata: first, episodes: [
+      _episode(_metadata(genres: ['Talk'])),
+    ]);
+    expect(resolver.resolve(conflict).needsConfirmation, isTrue);
+  });
+
+  test('动画优先，电影、普通剧集和部分匹配的题材不会误入综艺', () {
+    for (final (type, genres, category) in [
+      (TmdbMediaType.tv, ['动画', '真人秀'], '动漫'),
+      (TmdbMediaType.movie, ['脱口秀'], '电影'),
+      (TmdbMediaType.tv, ['音乐', '喜剧', 'Reality Fiction'], '电视剧'),
+    ]) {
+      final series = _series(metadata: _metadata(type: type, genres: genres));
+      expect(resolver.resolve(series).categories, [category]);
+    }
+  });
+
+  test('综艺遵循确认模式、冲突检查和人工覆盖，已过时的 AI 结果不覆盖明确题材', () {
+    final metadata = _metadata(genres: ['真人秀']);
+    final series = _series(metadata: metadata);
+    final manual =
+        resolver.resolve(series, mode: MediaClassificationMode.manual);
+    expect(manual.categories, isEmpty);
+    expect(manual.categorySuggestions.single.label, '综艺');
+    expect(manual.needsConfirmation, isTrue);
+    final legacy = _series(type: TmdbMediaType.tv, genres: ['Talk']);
+    expect(resolver.resolve(legacy).needsConfirmation, isTrue);
+    expect(
+        resolver
+            .resolve(legacy, mode: MediaClassificationMode.standard)
+            .categories,
+        ['综艺']);
+    expect(
+        resolver
+            .resolve(_series(metadata: metadata, episodes: [
+              _episode(_metadata(genres: ['剧情'])),
+            ]))
+            .needsConfirmation,
+        isTrue);
+    const edited = MediaLibraryUserState(categoryOverride: ['电视剧']);
+    expect(resolver.resolve(series, state: edited).categories, ['电视剧']);
+    final oldAi =
+        edited.copyWith(aiClassified: true, aiClassificationIdentity: 'tv:1');
+    expect(resolver.resolve(series, state: oldAi).categories, ['综艺']);
+  });
+
   test('旧 AI 分类不覆盖新 TMDB 身份和全手动模式', () {
     final series = _series(metadata: _metadata(genres: ['剧情']));
     const old = MediaLibraryUserState(
@@ -319,9 +395,12 @@ void main() {
     expect(result.needsConfirmation, isFalse);
   });
 
-  test('人工动漫与电视剧互斥且只允许已支持的分类', () {
+  test('人工分类拒绝互斥组合和未知分类', () {
     for (final categories in [
       ['动漫', '电视剧'],
+      ['电视剧', '综艺'],
+      ['动漫', '综艺'],
+      ['电影', '综艺'],
       ['未知分类'],
     ]) {
       expect(

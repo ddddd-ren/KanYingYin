@@ -232,6 +232,8 @@ class _LocalPageState extends State<LocalPage>
         await showMediaLibraryDetailsDialog(
           context: context,
           series: series,
+          userStates: _userStates,
+          classificationMode: _classificationMode,
           onPlay: !series.isAvailable || episodes.isEmpty
               ? null
               : () => playback ??= _playLibraryEpisode(

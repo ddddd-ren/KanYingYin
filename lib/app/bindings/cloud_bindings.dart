@@ -121,6 +121,11 @@ void registerCloudBindings(Injector i) {
             refreshSource: (id) =>
                 Modular.get<CloudSourceRootRefreshCoordinator>()
                     .refreshSource(id),
+            refreshDirectory: (id, directory) =>
+                Modular.get<CloudSourceRootRefreshCoordinator>().refreshSource(
+                    id,
+                    scan: (sourceId) => Modular.get<CloudLibraryController>()
+                        .scanSource(sourceId, directory: directory)),
           ),
       config: BindConfig(onDispose: (service) => service.dispose()));
   i.addSingleton<ConfigurationArchiveCodec>(ConfigurationArchiveCodec.new);

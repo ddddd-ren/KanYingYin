@@ -190,6 +190,39 @@ void main() {
     expect(await restarted.get('work'), isNull);
   });
 
+  test('综艺保存后可恢复收藏来源和分类，人工选择不会被 AI 改写', () async {
+    final storage = MemoryMediaLibraryUserStateStorage();
+    final repository = MediaLibraryUserStateRepository(storage: storage);
+    await repository.updateMarks('show',
+        favorite: true,
+        watchLater: true,
+        mediaIds: ['one'],
+        origin: MediaLibraryUserStateOrigin(
+            title: '周末舞台',
+            sourceId: 'local',
+            sourceName: '本地',
+            category: '综艺',
+            savedAt: DateTime.utc(2026)));
+    await repository.saveClassification('show',
+        categories: ['综艺'], genres: null, mediaIds: ['one']);
+    expect(
+        await repository
+            .saveAutomaticCategory('show', category: '电视剧', mediaIds: ['one']),
+        isFalse);
+    expect(
+        await repository.saveAutomaticCategory('other',
+            category: '综艺', identity: 'tv:42', mediaIds: ['two']),
+        isTrue);
+    final saved =
+        await MediaLibraryUserStateRepository(storage: storage).getAll();
+    expect(saved['show']?.categoryOverride, ['综艺']);
+    expect(saved['show']?.origin?.category, '综艺');
+    expect(saved['show']?.favorite, isTrue);
+    expect(saved['show']?.watchLater, isTrue);
+    expect(saved['other']?.categoryOverride, ['综艺']);
+    expect(saved['other']?.aiClassified, isTrue);
+  });
+
   test('未知分类、互斥分类及非列表覆盖在边界拒绝', () {
     for (final raw in <Map<Object?, Object?>>[
       {'categoryOverride': '电影'},
@@ -198,6 +231,9 @@ void main() {
       },
       {
         'categoryOverride': ['动漫', '电视剧']
+      },
+      {
+        'categoryOverride': ['综艺', '电视剧']
       },
       {
         'categoryOverride': [1]

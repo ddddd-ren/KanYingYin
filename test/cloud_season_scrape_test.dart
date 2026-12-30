@@ -296,7 +296,7 @@ void main() {
       final titleY = tester.getCenter(find.text('网盘媒体库')).dy;
       final sourceY = tester
           .getCenter(find.byKey(
-            const ValueKey<String>('cloud-source-selector'),
+            const ValueKey<String>('cloud-sort-selector'),
           ))
           .dy;
       expect(
@@ -323,7 +323,7 @@ void main() {
   }
 
   for (final width in <double>[320, 1280]) {
-    testWidgets('网盘工具栏长来源名不会挤出操作或撑破选择菜单 $width', (tester) async {
+    testWidgets('网盘工具栏使用短标签并保留排序菜单空间 $width', (tester) async {
       const sourceName = '家庭影音收藏与蓝光原盘备份专用网盘来源';
       final fixture = (await tester.runAsync(() => _Fixture.create(
             renderPosters: true,
@@ -338,14 +338,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       final selector =
-          find.byKey(const ValueKey<String>('cloud-source-selector'));
+          find.byKey(const ValueKey<String>('cloud-sort-selector'));
       expect(tester.getRect(selector).right, lessThan(width));
       expect(tester.getRect(find.byTooltip('更多网盘操作')).right,
           lessThanOrEqualTo(width));
       await tester.tap(selector);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.text(sourceName), findsWidgets);
+      expect(find.text(sourceName), findsNothing);
+      expect(find.text('排序 · 最近更新'), findsWidgets);
+      expect(find.text('排序 · 文件大小'), findsWidgets);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       await tester.pumpWidget(const SizedBox.shrink());

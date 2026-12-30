@@ -33,6 +33,7 @@ class UnifiedMediaCardInfoBuilder {
   static UnifiedMediaCardInfo forSeries(
     MediaLibrarySeries series, {
     String? categoryLabel,
+    ImmersiveMediaCardBadge? scrapeBadge,
     MediaLibraryUserState? userState,
     MediaClassificationMode classificationMode =
         MediaClassificationMode.conservative,
@@ -73,7 +74,8 @@ class UnifiedMediaCardInfoBuilder {
           videoHeight: episode.localItem?.videoHeight,
         ),
     ]);
-    final sourceLabel = series.isAvailable ? series.sourceName : '来源不可用';
+    final sourceLabel = series.sourceBadge ??
+        (series.isAvailable ? series.sourceName : '来源不可用');
     if (sourceLabel.trim().isNotEmpty) {
       badges.add(
         ImmersiveMediaCardBadge(
@@ -81,8 +83,13 @@ class UnifiedMediaCardInfoBuilder {
               ? Icons.storage_outlined
               : Icons.cloud_outlined,
           label: sourceLabel,
+          tooltip: series.sourceDescription,
         ),
       );
+    }
+    if (!series.isAvailable && series.sourceBadge != null) {
+      badges.add(const ImmersiveMediaCardBadge(
+          icon: Icons.cloud_off_outlined, label: '来源不可用'));
     }
     final normalizedCategory = categoryLabel?.trim() ?? '';
     final normalizedType = mediaTypeLabel.trim();
@@ -110,10 +117,11 @@ class UnifiedMediaCardInfoBuilder {
       );
     }
     badges.add(
-      ImmersiveMediaCardBadge(
-        icon: Icons.image_search_outlined,
-        label: _isScraped(series) ? '已刮削' : '未刮削',
-      ),
+      scrapeBadge ??
+          ImmersiveMediaCardBadge(
+            icon: Icons.image_search_outlined,
+            label: _isScraped(series) ? '已刮削' : '未刮削',
+          ),
     );
     return UnifiedMediaCardInfo(
       title: series.title,
@@ -277,6 +285,7 @@ class UnifiedMediaCardInfoBuilder {
   static IconData _categoryIcon(String label) {
     if (label == '动漫') return Icons.animation_outlined;
     if (label == '电视剧') return Icons.tv_outlined;
+    if (label == '综艺') return Icons.mic_outlined;
     if (label == '电影') return Icons.movie_outlined;
     return Icons.category_outlined;
   }

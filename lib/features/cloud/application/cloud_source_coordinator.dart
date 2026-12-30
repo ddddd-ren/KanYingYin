@@ -4,39 +4,38 @@ import 'package:kanyingyin/services/cloud/cloud_media_indexer.dart';
 
 /// 管理网盘来源扫描的互斥、取消与完成等待。
 class CloudSourceCoordinator {
-  CloudSourceScanHandle? _active;
+  final _active = <String, CloudSourceScanHandle>{};
 
-  String? get activeSourceId => _active?.sourceId;
+  String? get activeSourceId => _active.keys.lastOrNull;
+
+  bool isScanning(String sourceId) => _active.containsKey(sourceId);
 
   CloudSourceScanHandle beginScan(String sourceId) {
-    final current = _active;
-    if (current != null) {
-      throw CloudScanInProgressException(current.sourceId);
+    if (isScanning(sourceId)) {
+      throw CloudScanInProgressException(sourceId);
     }
     final handle = CloudSourceScanHandle._(this, sourceId);
-    _active = handle;
+    _active[sourceId] = handle;
     return handle;
   }
 
   void cancel(String sourceId) {
-    final current = _active;
-    if (current?.sourceId == sourceId) current!.token.cancel();
+    _active[sourceId]?.token.cancel();
   }
 
   void cancelActive() {
-    _active?.token.cancel();
+    for (final handle in _active.values) {
+      handle.token.cancel();
+    }
   }
 
   Future<void> waitFor(String sourceId) {
-    final current = _active;
-    return current?.sourceId == sourceId
-        ? current!.completed
-        : Future<void>.value();
+    return _active[sourceId]?.completed ?? Future<void>.value();
   }
 
   void _complete(CloudSourceScanHandle handle) {
-    if (!identical(_active, handle)) return;
-    _active = null;
+    if (!identical(_active[handle.sourceId], handle)) return;
+    _active.remove(handle.sourceId);
     handle._complete();
   }
 }

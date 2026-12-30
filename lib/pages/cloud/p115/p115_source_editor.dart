@@ -8,6 +8,7 @@ import 'package:kanyingyin/pages/cloud/p115/p115_directory_picker.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
 import 'package:kanyingyin/providers/cloud_library_controller.dart';
 import 'package:kanyingyin/services/cloud/cloud_provider_registry.dart';
+import 'package:kanyingyin/services/cloud/cloud_source_badge.dart';
 import 'package:kanyingyin/services/cloud/core/cloud_core.dart';
 import 'package:kanyingyin/services/cloud/p115/p115_api.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -163,10 +164,25 @@ class _P115SourceEditorPageState extends State<P115SourceEditorPage> {
     });
   }
 
-  Future<void> _openList() async {
+  Future<void> _openList(CloudConnection connection) async {
+    setState(() => _busy = true);
+    final loaded = await widget.controller.load();
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (!loaded) {
+      setState(() => _error = '无法读取已有网盘连接，请重试');
+      return;
+    }
     final id = await Navigator.of(context).push<String>(MaterialPageRoute(
       builder: (_) => OpenListSourceEditorPage(
-        local115: true,
+        connection: connection,
+        require115: true,
+        connections: widget.controller.sources
+            .where((s) =>
+                s.enabled &&
+                s.connection == connection &&
+                OpenListAddress.supports115(s.baseUrl))
+            .toList(),
         controller: widget.controller,
         onRootSelectionChanged: widget.onRootSelectionChanged,
       ),
@@ -223,11 +239,20 @@ class _P115SourceEditorPageState extends State<P115SourceEditorPage> {
         padding: const EdgeInsets.all(24),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           if (detectAppPlatform().isWindows && widget.source == null) ...[
-            OutlinedButton.icon(
-                onPressed: locked ? null : _openList,
-                icon: const Icon(Icons.computer),
-                label: const Text('通过本机 OpenList 添加')),
-            const Text('已挂载 115 可直接选择目录，无需申请 AppID。'),
+            Wrap(spacing: 12, runSpacing: 8, children: [
+              for (final connection in [
+                CloudConnection.local,
+                CloudConnection.server
+              ])
+                OutlinedButton.icon(
+                  onPressed: locked ? null : () => _openList(connection),
+                  icon: Icon(connection == CloudConnection.local
+                      ? Icons.computer
+                      : Icons.dns_outlined),
+                  label: Text('通过${connection.label} 添加'),
+                ),
+            ]),
+            const Text('已挂载 115 可复用已有连接，无需填写 AppID。两端请分别授权。'),
             const Divider(height: 32),
             Text('115 官方扫码直连', style: Theme.of(context).textTheme.titleMedium),
           ],

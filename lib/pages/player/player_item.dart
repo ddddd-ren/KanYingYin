@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:kanyingyin/utils/window_utils.dart';
+import 'package:kanyingyin/pages/player/widgets/stream_diagnostics_tile.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:audio_video_progress_bar/audio_video_progress_bar.dart';
 import 'package:kanyingyin/pages/player/player_item_panel.dart';
@@ -124,7 +126,9 @@ class PlayerItemState extends State<PlayerItem>
   late mobx.ReactionDisposer _fullscreenListener;
   late mobx.ReactionDisposer _anime4kStateReaction;
   bool _anime4kFailureShown = false;
-  bool _fullscreenTransitionActive = false;
+  bool? _fullscreenRequested;
+  int _fullscreenRequest = 0;
+  Widget? _transitionPanel;
 
   bool get _isAndroidTv => _capabilities.isAndroidTv;
 
@@ -368,7 +372,8 @@ class PlayerItemState extends State<PlayerItem>
   //退出全屏快捷键动作
   void handleShortcutExitFullscreen() {
     if (!_acceptingInput) return;
-    if (videoPageController.isFullscreen && !Utils.isTablet()) {
+    if (_fullscreenRequested == false) return;
+    if ((_fullscreenRequested ?? videoPageController.isFullscreen) && !Utils.isTablet()) {
       handleFullscreen();
     } else {
       playerController.pause();
@@ -683,13 +688,14 @@ class PlayerItemState extends State<PlayerItem>
   }
 
   void handleFullscreen() {
-    if (!_acceptingInput || _fullscreenTransitionActive) return;
-    unawaited(_toggleFullscreen());
+    if (!_acceptingInput) return;
+    final entering = !(_fullscreenRequested ?? videoPageController.isFullscreen);
+    _fullscreenRequested = entering;
+    unawaited(_toggleFullscreen(entering, ++_fullscreenRequest));
   }
 
-  Future<void> _toggleFullscreen() async {
-    _fullscreenTransitionActive = true;
-    final entering = !videoPageController.isFullscreen;
+  Future<void> _toggleFullscreen(bool entering, int request) async {
+    playerController.setWindowTransition(true);
     try {
       if (entering) {
         widget.closeMenu();
@@ -697,7 +703,7 @@ class PlayerItemState extends State<PlayerItem>
       } else {
         await videoPageController.exitFullScreen();
       }
-      if (!_acceptingInput || !mounted) return;
+      if (!_acceptingInput || !mounted || request != _fullscreenRequest) return;
       if (!videoPageController.isFullscreen && !Utils.isDesktop()) {
         widget.locateEpisode();
         videoPageController.showTabBody = true;
@@ -709,7 +715,12 @@ class PlayerItemState extends State<PlayerItem>
         stackTrace: stackTrace,
       );
     } finally {
-      _fullscreenTransitionActive = false;
+      if (request == _fullscreenRequest) {
+        _fullscreenRequested = null;
+        playerController.setWindowTransition(false);
+        _transitionPanel = null;
+        if (mounted && _acceptingInput) setState(() {});
+      }
     }
   }
 
@@ -861,6 +872,7 @@ class PlayerItemState extends State<PlayerItem>
 
   Widget get videoInfoBody {
     return Observer(builder: (context) {
+      final relay = videoPageController.relayStatus;
       final safeSource = playerController.playerDebugSource;
       final safePlaylist = playerController.playerDebugPlaylist;
       return ListView(
@@ -872,7 +884,7 @@ class PlayerItemState extends State<PlayerItem>
               playerController.currentSubtitlePath.isEmpty
                   ? (playerController.isLocalPlayback
                       ? '未加载字幕'
-                      : '支持 ass / ssa / srt / vtt')
+                      : '支持 ass / ssa / srt / vtt / sup')
                   : p.basename(playerController.currentSubtitlePath),
             ),
             onTap: playerController.isLocalPlayback
@@ -885,6 +897,31 @@ class PlayerItemState extends State<PlayerItem>
                     openSubtitleSettingsOverlay();
                   },
           ),
+          if (relay != null && relay.diagnostics != null)
+            StreamDiagnosticsTile(status: relay),
+          if (_capabilities.isWindows)
+            ValueListenableBuilder<bool>(
+              valueListenable: WindowUtils.liveFullscreen,
+              builder: (context, enabled, _) => SwitchListTile(
+                title: const Text('实时全屏过渡'),
+                subtitle: const Text('下次切换生效。若画面异常，关闭后使用原有动画。'),
+                value: enabled,
+                onChanged: (value) async {
+                  await setting.put(SettingBoxKey.liveFullscreen, value);
+                  WindowUtils.liveFullscreen.value = value;
+                },
+              ),
+            ),
+          if (_capabilities.isWindows)
+            ValueListenableBuilder<String?>(
+              valueListenable: WindowUtils.lastFullscreenReport,
+              builder: (context, report, _) => report == null
+                  ? const SizedBox.shrink()
+                  : ListTile(
+                      title: const Text('上次全屏切换'),
+                      subtitle: Text(report.substring('Fullscreen '.length)),
+                    ),
+            ),
           ListTile(
             title: const Text("Source"),
             subtitle: Text(safeSource),
@@ -996,7 +1033,7 @@ class PlayerItemState extends State<PlayerItem>
     final result = await FilePicker.pickFiles(
       dialogTitle: title,
       type: FileType.custom,
-      allowedExtensions: const ['ass', 'ssa', 'srt', 'vtt'],
+      allowedExtensions: const ['ass', 'ssa', 'srt', 'vtt', 'sup'],
       allowMultiple: false,
     );
     if (!_acceptingInput || !mounted) return null;
@@ -1323,6 +1360,74 @@ class PlayerItemState extends State<PlayerItem>
     );
   }
 
+  Widget _controlPanel(BuildContext context) {
+    // 过渡期间复用原控制栏，最终尺寸确定后重新选择布局。
+    if (_fullscreenRequested != null && _transitionPanel != null) return _transitionPanel!;
+    final panel = _wrapTvControlFocus(
+                      (needFullPanel(context))
+                          ? PlayerItemPanel(
+                              onBackPressed: widget.onBackPressed,
+                              setPlaybackSpeed: setPlaybackSpeed,
+                              changeEpisode: widget.changeEpisode,
+                              openMenu: widget.openMenu,
+                              handleFullscreen: handleFullscreen,
+                              handleProgressBarDragStart:
+                                  handleProgressBarDragStart,
+                              handleProgressBarDragEnd:
+                                  handleProgressBarDragEnd,
+                              handleSuperResolutionChange:
+                                  handleSuperResolutionChange,
+                              handlePreNextEpisode: handlePreNextEpisode,
+                              animationController: animationController!,
+                              keyboardFocus: widget.keyboardFocus,
+                              startHideTimer: startHideTimer,
+                              cancelHideTimer: cancelHideTimer,
+                              showVideoInfo: showVideoInfo,
+                              showSubtitleSettings: showSubtitleSettings,
+                              showBookmarks: showPlayerBookmarks,
+                              onConfirmTrackLanguage:
+                                  _showTrackLanguageConfirmationForTrack,
+                              pauseForTimedShutdown:
+                                  widget.pauseForTimedShutdown,
+                              disableAnimations: widget.disableAnimations,
+                              handleScreenShot: handleScreenshot,
+                              skipOP: skipOP,
+                              tvMode: _isAndroidTv,
+                              onTvBack: _handleTvBack,
+                            )
+                          : SmallestPlayerItemPanel(
+                              onBackPressed: widget.onBackPressed,
+                              setPlaybackSpeed: setPlaybackSpeed,
+                              handleFullscreen: handleFullscreen,
+                              handleProgressBarDragStart:
+                                  handleProgressBarDragStart,
+                              handleProgressBarDragEnd:
+                                  handleProgressBarDragEnd,
+                              handleSuperResolutionChange:
+                                  handleSuperResolutionChange,
+                              animationController: animationController!,
+                              keyboardFocus: widget.keyboardFocus,
+                              handleHove: _handleHove,
+                              startHideTimer: startHideTimer,
+                              cancelHideTimer: cancelHideTimer,
+                              showVideoInfo: showVideoInfo,
+                              showSubtitleSettings: showSubtitleSettings,
+                              showBookmarks: showPlayerBookmarks,
+                              onConfirmTrackLanguage:
+                                  _showTrackLanguageConfirmationForTrack,
+                              pauseForTimedShutdown:
+                                  widget.pauseForTimedShutdown,
+                              disableAnimations: widget.disableAnimations,
+                              skipOP: skipOP,
+                              openMenu: widget.openMenu,
+                              tvMode: _isAndroidTv,
+                              onTvBack: _handleTvBack,
+                            ),
+                    );
+    if (_fullscreenRequested != null) _transitionPanel = panel;
+    return panel;
+  }
+
   /// Used to decide which panel is used.
   /// It's too complicated to write these in conditional sentence.
   /// * true: use [PlayerItemPanel]
@@ -1367,6 +1472,11 @@ class PlayerItemState extends State<PlayerItem>
     PlayerTimelineSegmentRepository.changes
         .addListener(_refreshTimelineSegments);
     _capabilities = widget.capabilities ?? detectAppPlatform();
+    if (_capabilities.isWindows) {
+      WindowUtils.liveFullscreen.value = setting.getTyped<bool>(
+        SettingBoxKey.liveFullscreen, defaultValue: true,
+      );
+    }
     _exitCoordinator = widget.exitCoordinator;
     _exitCoordinator.addListener(_stopInteractiveWorkForExit);
     _initKeyboardActions();
@@ -1434,6 +1544,7 @@ class PlayerItemState extends State<PlayerItem>
     _exitCoordinator.removeListener(_stopInteractiveWorkForExit);
     _stopInteractiveWorkForExit();
     _fullscreenListener();
+    if (_fullscreenRequested != null) playerController.setWindowTransition(false);
     _playerSizeListener();
     _anime4kStateReaction();
     WidgetsBinding.instance.removeObserver(this);
@@ -1575,67 +1686,7 @@ class PlayerItemState extends State<PlayerItem>
                       ),
                     ),
                     // 播放器控制面板
-                    _wrapTvControlFocus(
-                      (needFullPanel(context))
-                          ? PlayerItemPanel(
-                              onBackPressed: widget.onBackPressed,
-                              setPlaybackSpeed: setPlaybackSpeed,
-                              changeEpisode: widget.changeEpisode,
-                              openMenu: widget.openMenu,
-                              handleFullscreen: handleFullscreen,
-                              handleProgressBarDragStart:
-                                  handleProgressBarDragStart,
-                              handleProgressBarDragEnd:
-                                  handleProgressBarDragEnd,
-                              handleSuperResolutionChange:
-                                  handleSuperResolutionChange,
-                              handlePreNextEpisode: handlePreNextEpisode,
-                              animationController: animationController!,
-                              keyboardFocus: widget.keyboardFocus,
-                              startHideTimer: startHideTimer,
-                              cancelHideTimer: cancelHideTimer,
-                              showVideoInfo: showVideoInfo,
-                              showSubtitleSettings: showSubtitleSettings,
-                              showBookmarks: showPlayerBookmarks,
-                              onConfirmTrackLanguage:
-                                  _showTrackLanguageConfirmationForTrack,
-                              pauseForTimedShutdown:
-                                  widget.pauseForTimedShutdown,
-                              disableAnimations: widget.disableAnimations,
-                              handleScreenShot: handleScreenshot,
-                              skipOP: skipOP,
-                              tvMode: _isAndroidTv,
-                              onTvBack: _handleTvBack,
-                            )
-                          : SmallestPlayerItemPanel(
-                              onBackPressed: widget.onBackPressed,
-                              setPlaybackSpeed: setPlaybackSpeed,
-                              handleFullscreen: handleFullscreen,
-                              handleProgressBarDragStart:
-                                  handleProgressBarDragStart,
-                              handleProgressBarDragEnd:
-                                  handleProgressBarDragEnd,
-                              handleSuperResolutionChange:
-                                  handleSuperResolutionChange,
-                              animationController: animationController!,
-                              keyboardFocus: widget.keyboardFocus,
-                              handleHove: _handleHove,
-                              startHideTimer: startHideTimer,
-                              cancelHideTimer: cancelHideTimer,
-                              showVideoInfo: showVideoInfo,
-                              showSubtitleSettings: showSubtitleSettings,
-                              showBookmarks: showPlayerBookmarks,
-                              onConfirmTrackLanguage:
-                                  _showTrackLanguageConfirmationForTrack,
-                              pauseForTimedShutdown:
-                                  widget.pauseForTimedShutdown,
-                              disableAnimations: widget.disableAnimations,
-                              skipOP: skipOP,
-                              openMenu: widget.openMenu,
-                              tvMode: _isAndroidTv,
-                              onTvBack: _handleTvBack,
-                            ),
-                    ),
+                    _controlPanel(context),
                     // 播放器手势控制
                     PlayerGestures(
                       playerController: playerController,

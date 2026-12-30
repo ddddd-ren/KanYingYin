@@ -108,6 +108,10 @@ void main() {
     expect(outcome.selected?.title, '中文片名');
     expect(outcome.selected?.tmdbMatchOrigin, TmdbMatchOrigin.automatic);
     expect(outcome.selected?.tmdbRuleVersion, currentTmdbRuleVersion);
+    final saved = await resourceRepository.get(target.stableKey);
+    expect(saved?.verifiedConfidence, inInclusiveRange(.8, 1));
+    expect(
+        saved?.withCustomTitle('更名').matchConfidence, saved?.matchConfidence);
     expect(await File(outcome.selected!.posterCachePath!).exists(), isTrue);
     final indexed = await indexRepository.getBySource('source-a');
     expect(indexed[0].tmdbId, 42);

@@ -15,15 +15,14 @@ void main() {
       expect(source, isNot(contains('HttpClient()')));
     }
 
-    final playbackResolver = File(
-      'lib/services/cloud/cloud_playback_resolver.dart',
+    final subtitleCache = File(
+      'lib/services/cloud/cloud_subtitle_cache.dart',
     ).readAsStringSync();
-    final responseRead = playbackResolver.indexOf(
-      'await response.fold<List<int>>',
-    );
-    final clientClose =
-        playbackResolver.indexOf('httpClient.close(force: true)');
+    final responseRead = subtitleCache.indexOf('await sink.addStream(response');
+    final sinkClose = subtitleCache.indexOf('await sink.close()', responseRead);
+    final clientClose = subtitleCache.indexOf('http.close(force: true)');
     expect(responseRead, isNonNegative);
-    expect(clientClose, greaterThan(responseRead));
+    expect(sinkClose, greaterThan(responseRead));
+    expect(clientClose, greaterThan(sinkClose));
   });
 }

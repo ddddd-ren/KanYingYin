@@ -13,6 +13,7 @@ import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 import 'package:kanyingyin/repositories/cloud_resource_tmdb_repository.dart';
 import 'package:kanyingyin/repositories/cloud_work_tmdb_repository.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_search.dart';
+import 'package:kanyingyin/services/cloud/cloud_background_work.dart';
 import 'package:kanyingyin/services/cloud/cloud_work_tmdb_service.dart';
 import 'package:kanyingyin/services/local_episode_parser.dart';
 import 'package:kanyingyin/services/media_name_analyzer.dart';
@@ -73,7 +74,24 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
   Map<String, CloudWorkTmdbRecord> get recordsByWorkKey =>
       UnmodifiableMapView<String, CloudWorkTmdbRecord>(_records);
 
+  /// 每个网盘有独立的任务代次、刮削队列和记录缓存。
+  CloudWorkTmdbCoordinator forAnotherSource() => CloudWorkTmdbCoordinator(
+        repository: _repository,
+        legacyRepository: _legacyRepository,
+        indexRepository: _indexRepository,
+        serviceFactory: _serviceFactory,
+        apiKeyProvider: _apiKeyProvider,
+        optionsProvider: _optionsProvider,
+        now: _now,
+      );
+
+  void cancelPending() {
+    _generation++;
+  }
+
   int get recordsRevision => _recordsRevision;
+  bool _restoringCache = false;
+  bool get restoringCache => _restoringCache;
 
   Set<String> get scrapingWorkKeys =>
       UnmodifiableSetView<String>(_scrapingWorkKeys);
@@ -106,6 +124,7 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
     );
     if (reclassifiedMigrations.isNotEmpty) {
       await _repository.upsertAll(reclassifiedMigrations);
+      if (generation != _generation) return;
       for (final record in reclassifiedMigrations) {
         _records[record.workKey] = record;
       }
@@ -117,63 +136,71 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
     if (generation != _generation) return;
     if (migrations.isNotEmpty) {
       await _repository.upsertAll(migrations);
+      if (generation != _generation) return;
       for (final record in migrations) {
         _records[record.workKey] = record;
       }
     }
     _markRecordsChanged();
-    notifyListeners();
-
-    var syncedIndexItems = 0;
-    for (final work in uniqueWorks.values) {
-      if (generation != _generation) return;
-      final record = _records[work.workKey];
-      if (record == null) continue;
-      try {
-        syncedIndexItems += await CloudWorkTmdbService.syncMatchedRecordToIndex(
-          indexRepository: _indexRepository,
-          work: work,
-          record: record,
-        );
-      } on Object catch (error, stackTrace) {
-        AppLogger().w(
-          'CloudWorkTmdbCoordinator: failed to sync matched record to index',
-          error: error,
-          stackTrace: stackTrace,
-        );
-      }
+    _restoringCache = migrations.isEmpty && reclassifiedMigrations.isEmpty;
+    try {
+      notifyListeners();
+    } finally {
+      _restoringCache = false;
     }
-    if (syncedIndexItems > 0) {
-      AppLogger().i(
-        'CloudWorkTmdbCoordinator: source=${tree.sourceId} '
-        'syncedIndexItems=$syncedIndexItems',
+
+    if (generation != _generation) return;
+    try {
+      await CloudWorkTmdbService.syncMatchedRecordsToIndex(
+        indexRepository: _indexRepository,
+        sourceId: tree.sourceId,
+        records: {
+          for (final key in uniqueWorks.keys)
+            if (_records[key] case final record?) key: record,
+        },
+        isCurrent: (record) =>
+            generation == _generation &&
+            identical(_records[record.workKey], record) &&
+            !_manualScrapingKeys.contains(record.workKey),
+      );
+    } on Object catch (error, stackTrace) {
+      AppLogger().w(
+        'CloudWorkTmdbCoordinator: failed to sync matched records to index',
+        error: error,
+        stackTrace: stackTrace,
       );
     }
+    if (generation != _generation) return;
 
     final apiKey = _apiKeyProvider().trim();
     if (apiKey.isEmpty) return;
     final now = _now();
-    final works = uniqueWorks.values.where((work) {
-      if (_manualScrapingKeys.any((key) =>
-          key == work.workKey || key.startsWith('${work.workKey}|season:'))) {
-        return false;
-      }
-      final cached = _records[work.workKey];
-      if (cached == null || cached.status == CloudWorkTmdbStatus.unchecked) {
-        return true;
-      }
-      if (cached.status == CloudWorkTmdbStatus.conflict) {
-        return false;
-      }
-      if (cached.status == CloudWorkTmdbStatus.matched) {
-        return cached.tmdbRuleVersion < currentTmdbRuleVersion &&
-            cached.tmdbMatchOrigin != TmdbMatchOrigin.manual &&
-            cached.scrapeTitleOverride == null;
-      }
-      return cached.status != CloudWorkTmdbStatus.unmatched ||
-          cached.tmdbRuleVersion < currentTmdbRuleVersion ||
-          !cached.checkedAt.add(unmatchedRetryInterval).isAfter(now);
-    }).toList(growable: false);
+    final works = uniqueWorks.values
+        .where((work) {
+          if (_manualScrapingKeys.any((key) =>
+              key == work.workKey ||
+              key.startsWith('${work.workKey}|season:'))) {
+            return false;
+          }
+          final cached = _records[work.workKey];
+          if (cached == null ||
+              cached.status == CloudWorkTmdbStatus.unchecked) {
+            return true;
+          }
+          if (cached.status == CloudWorkTmdbStatus.conflict) {
+            return false;
+          }
+          if (cached.status == CloudWorkTmdbStatus.matched) {
+            return cached.tmdbRuleVersion < currentTmdbRuleVersion &&
+                cached.tmdbMatchOrigin != TmdbMatchOrigin.manual &&
+                cached.scrapeTitleOverride == null;
+          }
+          return cached.status != CloudWorkTmdbStatus.unmatched ||
+              cached.tmdbRuleVersion < currentTmdbRuleVersion ||
+              !cached.checkedAt.add(unmatchedRetryInterval).isAfter(now);
+        })
+        .map((work) => (work, _records[work.workKey]))
+        .toList(growable: false);
     _totalCount = works.length;
     notifyListeners();
     if (works.isEmpty) return;
@@ -181,8 +208,20 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
     var nextIndex = 0;
     Future<void> worker() async {
       while (generation == _generation && nextIndex < works.length) {
-        final work = works[nextIndex++];
-        await _autoScrape(work, apiKey, generation);
+        // 入队时保留原记录，等待其他作品完成期间的手动修正也必须生效。
+        final (work, previous) = works[nextIndex++];
+        await CloudBackgroundWork.shared.automatic(() async {
+          if (generation != _generation) return;
+          if (!identical(_records[work.workKey], previous) ||
+              _manualScrapingKeys.any((key) =>
+                  key == work.workKey ||
+                  key.startsWith('${work.workKey}|season:'))) {
+            _completedCount++;
+            notifyListeners();
+            return;
+          }
+          await _autoScrape(work, apiKey, generation);
+        });
       }
     }
 
@@ -211,6 +250,13 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
       final prefix = workRoot == '/' ? '/' : '$workRoot/';
       final expectedMediaType =
           work.seasons.isEmpty ? TmdbMediaType.movie : TmdbMediaType.tv;
+      final numberedPaths = work.usesAbsoluteNumbers
+          ? {
+              for (final season in work.seasons)
+                for (final episode in season.episodes)
+                  _normalizePath(episode.entry.remotePath)
+            }
+          : const <String>{};
       final candidates = stored.where((record) {
         final metadata = record.metadata;
         if (record.workKey == work.workKey ||
@@ -219,6 +265,19 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
           return false;
         }
         final recordRoot = _normalizePath(record.workRootPath);
+        // 连号合集可以在同一目录含多部作品，不能仅根据父目录继承旧刮削结果。
+        if (work.usesAbsoluteNumbers ||
+            CloudWorkIdentity.hasAbsoluteNumbers(record.workKey)) {
+          if (recordRoot != workRoot && !numberedPaths.contains(recordRoot)) {
+            return false;
+          }
+          final titles = work.titleCandidates.map(_normalizeTitle).toSet();
+          return titles.contains(_normalizeTitle(metadata?.title)) ||
+              titles.contains(_normalizeTitle(metadata?.originalTitle)) ||
+              (metadata?.aliases.any(
+                      (title) => titles.contains(_normalizeTitle(title))) ??
+                  false);
+        }
         if (record.workRootId == work.root.id || recordRoot == workRoot) {
           return true;
         }
@@ -706,6 +765,7 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
     String sourceId,
     Iterable<CloudWorkIdentity> works,
   ) async {
+    if (works.every((work) => _records.containsKey(work.workKey))) return [];
     final legacy = await _legacyRepository.getBySource(sourceId);
     final migrations = <CloudWorkTmdbRecord>[];
     for (final work in works) {
@@ -714,6 +774,15 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
       final prefix = rootPath == '/' ? '/' : '$rootPath/';
       final scoped = legacy.where((record) {
         final path = _normalizePath(record.remotePath);
+        if (work.usesAbsoluteNumbers) {
+          return record.mediaType == TmdbMediaType.tv &&
+              work.titleCandidates
+                  .map(_normalizeTitle)
+                  .contains(_normalizeTitle(record.title)) &&
+              work.seasons
+                  .expand((s) => s.episodes)
+                  .any((e) => _normalizePath(e.entry.remotePath) == path);
+        }
         return path == rootPath || path.startsWith(prefix);
       }).toList(growable: false);
       if (scoped.isEmpty) continue;

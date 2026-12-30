@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:kanyingyin/features/library/application/media_library_category.dart';
 import 'package:kanyingyin/features/resource_search/seed_artwork.dart';
 import 'package:kanyingyin/features/resource_search/seed_image_loader.dart';
 import 'package:kanyingyin/features/resource_search/seedhub.dart';
@@ -157,6 +158,28 @@ void main() {
           'https://image.tmdb.org/t/p/w500/poster.jpg',
           'https://image.tmdb.org/t/p/w780/wide.jpg',
         ]));
+  });
+
+  test('标为综艺的作品按电视节目补图，电影中的脱口秀题材不改变媒体类型', () async {
+    final tmdb = _Tmdb([]);
+    final service =
+        SeedArtwork(client: () => tmdb, readImage: (_) async => null);
+    final movies = SeedMovie.read([
+      {
+        'title': '周末舞台',
+        'info': '2024 / 综艺 / 中国',
+        'url': 'https://sidhub.cc/movies/1/',
+      },
+      {
+        'title': '舞台特辑',
+        'info': '2024 / 电影 / 喜剧 / 脱口秀',
+        'url': 'https://sidhub.cc/movies/2/',
+      },
+    ]);
+    expect(movies.first.category, MediaLibraryCategory.variety);
+    expect(movies.last.category, MediaLibraryCategory.movie);
+    await service.poster(movies.first);
+    expect(tmdb.calls.map((call) => call.$2), [TmdbMediaType.tv]);
   });
 
   test('剧场版按电影匹配，尊重用户选择的图片类型和语言', () async {

@@ -35,10 +35,176 @@ Future<void> _openVersionChangelogDialog(
 }
 
 void main() {
-  testWidgets('Windows 更新弹窗首先说明扫描中可换地址，并展示添加和停止操作', (tester) async {
-    expect(AppVersion.current, '2.1.251');
+  testWidgets('Windows 2.1.259 更新弹窗说明网盘自适应和实时过渡', (tester) async {
+    expect(AppVersion.current, '2.1.259');
+    final entries = versionHistoryForCurrent(AppVersion.current,
+        platform: AppPlatformKind.windows);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.259  测试版  2026-12-30'), findsOneWidget);
+    for (final text in [
+      '合集、分季和分集',
+      '合并相同作品',
+      'OpenList',
+      '上下行网速',
+      '实时全屏过渡',
+      '原始视频和字幕'
+    ]) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 2.1.258 更新弹窗说明综艺入口和分类规则', (tester) async {
+    final entries = versionHistoryForCurrent('2.1.258',
+        platform: AppPlatformKind.windows);
+    expect(entries.single.isPrerelease, isTrue);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.258  测试版  2026-12-30'), findsOneWidget);
+    for (final text in [
+      '「电视剧」下方新增「综艺」',
+      '本地和网盘',
+      '真人秀',
+      '不再重复显示',
+      '已手动确认',
+      '原始视频和字幕',
+    ]) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    expect(find.byType(VersionChangelogDialog), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 2.1.257 弹窗展示杜比视界、全屏、115 和两类字幕更新', (tester) async {
+    final entries =
+        versionHistoryForCurrent('2.1.257', platform: AppPlatformKind.windows);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.257  测试版  2026-12-30'), findsOneWidget);
+    for (final text in ['高刷新率', '杜比视界', '偏绿', '4K 原盘', 'SUP', 'ASS', '特别篇', '关联字幕文件夹', '连续缓存时长', '播放线路']) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 2.1.256 弹窗展示启动优化和 115 播放修复', (tester) async {
+    final entries = versionHistoryForCurrent('2.1.256',
+        platform: AppPlatformKind.windows);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.256  测试版  2026-12-30'), findsOneWidget);
+    for (final text in [
+      '已缓存的海报',
+      '115 原画直链',
+      '一键匹配整剧',
+      '自动分季',
+      '自动刮削',
+      '本机隧道',
+      '分段读取异常',
+      '手动匹配'
+    ]) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 2.1.255 更新弹窗展示多网盘合并和按版本读取', (tester) async {
+    final entries =
+        versionHistoryForCurrent('2.1.255', platform: AppPlatformKind.windows);
+    expect(entries.single.isPrerelease, isTrue);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.255  测试版  2026-12-30'), findsOneWidget);
+    for (final text in [
+      '海报底部',
+      '集号完全一致',
+      '画质标签',
+      '读取媒体信息',
+      'AAC 音频标签',
+      '刷新当前目录',
+      '实测集号',
+      '原始视频和字幕'
+    ]) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 2.1.254 弹窗包含两个入口、线路和按目录更新', (tester) async {
+    final entries =
+        versionHistoryForCurrent('2.1.254', platform: AppPlatformKind.windows);
+    expect(entries.single.isPrerelease, isTrue);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.254  测试版  2026-12-30'), findsOneWidget);
+    for (final text in [
+      '本机 OpenList',
+      '服务器 OpenList',
+      '底部的 115 标签',
+      '直链或中转',
+      '115cdn.net',
+      '只刷新目标目录',
+      '手动匹配',
+      '原始视频和字幕'
+    ]) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    expect(find.byType(VersionChangelogDialog), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 2.1.253 更新弹窗展示手动匹配和海报修复', (tester) async {
     final entries = versionHistoryForCurrent(
-      AppVersion.current,
+      '2.1.253',
+      platform: AppPlatformKind.windows,
+    );
+    expect(entries.single.isPrerelease, isTrue);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.253  测试版  2026-12-30'), findsOneWidget);
+    for (final text in ['手动匹配', '无需重复刮削', '只显示一个刮削状态', '原始视频和字幕']) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    expect(find.byType(VersionChangelogDialog), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 2.1.252 更新弹窗展示多网盘与底部标签', (tester) async {
+    final entries = versionHistoryForCurrent(
+      '2.1.252',
+      platform: AppPlatformKind.windows,
+    );
+    expect(entries.single.isPrerelease, isTrue);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.252  测试版  2026-12-30'), findsOneWidget);
+    for (final text in [
+      '所有已启用网盘',
+      '底部标签',
+      '合并相同作品',
+      '电视剧按季区分',
+      '画质和大小',
+      '继续浏览和播放',
+      '停止或重试',
+      '无需重新添加网盘',
+      '原始视频和字幕',
+    ]) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    expect(find.byType(VersionChangelogDialog), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('2.1.251 保留扫描中可换地址，并展示添加和停止操作', (tester) async {
+    final entries = versionHistoryForCurrent(
+      '2.1.251',
       platform: AppPlatformKind.windows,
     );
     expect(entries.single.isPrerelease, isTrue);
@@ -77,7 +243,16 @@ void main() {
       home: Scaffold(body: VersionChangelogContent(versions: entries)),
     ));
     expect(find.text('v2.1.250  测试版  2026-12-29'), findsOneWidget);
-    for (final text in ['115 网盘', 'AppID', '原画', '夸克', '整包', '剩余配额', '自动入库', '原始视频']) {
+    for (final text in [
+      '115 网盘',
+      'AppID',
+      '原画',
+      '夸克',
+      '整包',
+      '剩余配额',
+      '自动入库',
+      '原始视频'
+    ]) {
       expect(find.textContaining(text), findsWidgets);
     }
   });
@@ -121,7 +296,7 @@ void main() {
       platform: AppPlatformKind.android,
     );
     expect(entries, hasLength(1));
-    expect(entries.single.version, '2.1.251');
+    expect(entries.single.version, '2.1.259');
     expect(entries.single.date, '2026-12-30');
     expect(entries.single.isPrerelease, isTrue);
     final changes = entries.single.changes.join('\n');
@@ -136,11 +311,9 @@ void main() {
 
   test('正式版按平台展示，未知版本保留原版本号', () {
     expect(
-        displayVersionForPlatform('1.0.19', AppPlatformKind.windows),
-        '1.0.19');
+        displayVersionForPlatform('1.0.19', AppPlatformKind.windows), '1.0.19');
     expect(
-        displayVersionForPlatform('1.0.19', AppPlatformKind.android),
-        '1.0.15');
+        displayVersionForPlatform('1.0.19', AppPlatformKind.android), '1.0.15');
     expect(
         displayVersionForPlatform('9.8.7', AppPlatformKind.android), '9.8.7');
   });

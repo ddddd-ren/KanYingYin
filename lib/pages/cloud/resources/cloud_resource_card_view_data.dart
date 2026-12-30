@@ -35,6 +35,8 @@ class CloudResourceCardViewData {
     required bool scraping,
     required bool hasSubtitle,
     String sourceName = '',
+    String? fallbackTitle,
+    CloudResourceMediaGroup? group,
     MediaLibrarySeries? librarySeries,
     MediaLibraryUserState? userState,
     MediaClassificationMode classificationMode =
@@ -45,11 +47,25 @@ class CloudResourceCardViewData {
     final kind = !entry.isDirectory || hasMetadata
         ? CloudResourceCardKind.media
         : CloudResourceCardKind.directory;
-    final effectiveTitle = record?.effectiveTitle.trim();
-    final title = effectiveTitle != null && effectiveTitle.isNotEmpty
-        ? effectiveTitle
-        : entry.name;
+    final cached =
+        record == null && librarySeries?.tmdbTitle?.trim().isNotEmpty == true
+            ? librarySeries
+            : null;
+    final effectiveTitle =
+        (record?.customTitle ?? record?.title ?? cached?.tmdbTitle)?.trim();
+    final title = group?.isSeries == true && (group?.seasonNumber ?? 0) > 1
+        ? group!.displayName
+        : effectiveTitle != null && effectiveTitle.isNotEmpty
+            ? effectiveTitle
+            : fallbackTitle ?? record?.effectiveTitle ?? entry.name;
     final badges = <ImmersiveMediaCardBadge>[];
+    final status = _episodeStatus(
+        group,
+        _scrapeBadge(
+          record?.status ??
+              (cached == null ? null : CloudResourceTmdbStatus.matched),
+          scraping: scraping,
+        ));
     if (kind == CloudResourceCardKind.media) {
       if (!entry.isDirectory && hasSubtitle) {
         badges.add(
@@ -59,7 +75,7 @@ class CloudResourceCardViewData {
           ),
         );
       }
-      badges.add(_scrapeBadge(record?.status, scraping: scraping));
+      badges.add(status);
     }
 
     final series = kind == CloudResourceCardKind.directory
@@ -107,6 +123,7 @@ class CloudResourceCardViewData {
     final unified = series != null
         ? UnifiedMediaCardInfoBuilder.forSeries(
             series,
+            scrapeBadge: status,
             userState: userState,
             classificationMode: classificationMode,
           )
@@ -137,20 +154,18 @@ class CloudResourceCardViewData {
       isScraping: scraping,
       unifiedSubtitle: unified?.subtitle ?? '',
       unifiedDetails: unified?.details ?? '',
-      unifiedBadges: _overrideScrapeBadge(
-        unified?.badges ?? const <ImmersiveMediaCardBadge>[],
-        scraping: scraping,
-      ),
+      unifiedBadges: unified?.badges ?? const <ImmersiveMediaCardBadge>[],
       technicalBadges:
           unified?.technicalBadges ?? const <MediaTechnicalBadge>[],
       posterCachePath: hasMetadata &&
               record?.imageOverride.posterForSeason(entry.seasonNumber) == null
-          ? record?.posterCachePath
-          : null,
+          ? group?.seasonMetadata?.posterCachePath ?? record?.posterCachePath
+          : cached?.posterCachePath,
       posterUrl: hasMetadata
           ? record?.imageOverride.posterForSeason(entry.seasonNumber) ??
+              group?.seasonMetadata?.posterUrl ??
               record?.posterUrl
-          : null,
+          : cached?.tmdbPosterUrl,
     );
   }
 
@@ -206,8 +221,11 @@ class CloudResourceCardViewData {
           genres: metadata?.genres ?? group.record?.genres ?? const [],
           tmdbMetadata: metadata,
         );
+    final status = _episodeStatus(
+        group, _workScrapeBadge(record?.status, scraping: scraping));
     final unified = UnifiedMediaCardInfoBuilder.forSeries(
       series,
+      scrapeBadge: status,
       userState: userState,
       classificationMode: classificationMode,
     );
@@ -228,16 +246,11 @@ class CloudResourceCardViewData {
       title: group.displayName,
       subtitle: '',
       details: details.join('  ·  '),
-      badges: <ImmersiveMediaCardBadge>[
-        _workScrapeBadge(record?.status, scraping: scraping),
-      ],
+      badges: <ImmersiveMediaCardBadge>[status],
       isScraping: scraping,
       unifiedSubtitle: unified.subtitle,
       unifiedDetails: unified.details,
-      unifiedBadges: _overrideScrapeBadge(
-        unified.badges,
-        scraping: scraping,
-      ),
+      unifiedBadges: unified.badges,
       technicalBadges: unified.technicalBadges,
       posterCachePath: matched && posterOverride == null
           ? group.seasonMetadata?.posterCachePath ?? record?.posterCachePath
@@ -263,6 +276,20 @@ class CloudResourceCardViewData {
   final String? posterCachePath;
   final String? posterUrl;
 
+  static ImmersiveMediaCardBadge _episodeStatus(
+          CloudResourceMediaGroup? group, ImmersiveMediaCardBadge badge) =>
+      badge.label == '已刮削' && group?.missingEpisodeTitles == true
+          ? const ImmersiveMediaCardBadge(
+              icon: Icons.image_search_outlined, label: '集名待补全')
+          : badge;
+
+  static String scrapeLabel(CloudResourceMediaGroup group) => _episodeStatus(
+          group,
+          group.isWorkScoped
+              ? _workScrapeBadge(group.workRecord?.status, scraping: false)
+              : _scrapeBadge(group.record?.status, scraping: false))
+      .label;
+
   static ImmersiveMediaCardBadge _scrapeBadge(
     CloudResourceTmdbStatus? status, {
     required bool scraping,
@@ -285,24 +312,6 @@ class CloudResourceCardViewData {
       icon: Icons.image_search_outlined,
       label: label,
     );
-  }
-
-  static List<ImmersiveMediaCardBadge> _overrideScrapeBadge(
-    List<ImmersiveMediaCardBadge> badges, {
-    required bool scraping,
-  }) {
-    if (!scraping) return badges;
-    return badges
-        .map(
-          (badge) => badge.label == '已刮削' || badge.label == '未刮削'
-              ? ImmersiveMediaCardBadge(
-                  icon: badge.icon,
-                  label: '刮削中',
-                  loading: true,
-                )
-              : badge,
-        )
-        .toList(growable: false);
   }
 
   static ImmersiveMediaCardBadge _workScrapeBadge(

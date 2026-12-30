@@ -27,10 +27,11 @@ enum CloudDriveErrorType {
 }
 
 class CloudDriveException implements Exception {
-  const CloudDriveException(this.type, {this.message});
+  const CloudDriveException(this.type, {this.message, this.downloadHost});
 
   final CloudDriveErrorType type;
   final String? message;
+  final String? downloadHost;
 
   @override
   String toString() => 'CloudDriveException(${type.name})';

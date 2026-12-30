@@ -8,6 +8,8 @@ import 'package:kanyingyin/features/resource_search/seedhub.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/modules/cloud/quark/quark_magnet.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
+import 'package:kanyingyin/services/cloud/cloud_source_badge.dart';
+import 'package:kanyingyin/services/cloud/openlist/openlist_client.dart';
 
 Future<void> copyMagnet(BuildContext context, MagnetLink link) async {
   var message = '已复制磁力链接';
@@ -85,12 +87,12 @@ class _PackageReviewState extends State<_PackageReview> {
   bool _submitting = false;
   bool _checked = false;
   String? _error;
-  bool get _local => widget.source.type == CloudSourceType.openList;
+  bool get _openList => widget.source.type == CloudSourceType.openList;
   late Future<int?> _quota = _check();
 
   Future<int?> _check() async {
-    if (!_local) return widget.transfers.quota115(widget.source.id);
-    await widget.transfers.checkLocal115(widget.source, widget.directory);
+    if (!_openList) return widget.transfers.quota115(widget.source.id);
+    await widget.transfers.checkOpenList115(widget.source, widget.directory);
     return null;
   }
 
@@ -143,12 +145,13 @@ class _PackageReviewState extends State<_PackageReview> {
                     if (widget.bytes > 0)
                       Text('标注大小 ${mediaSize(widget.bytes)}'),
                     const SizedBox(height: 12),
-                    Text('${widget.source.name}  ›  ${widget.directory.path}'),
+                    Text(
+                        '${widget.source.connectionName}  ›  ${widget.directory.path}'),
                     Row(children: [
                       Expanded(
-                          child: Text(_local
+                          child: Text(_openList
                               ? loading
-                                  ? '正在检查 115 目录、权限和下载工具…'
+                                  ? '正在检查 115 目录、下载工具和任务权限…'
                                   : quota.hasError
                                       ? magnetError(
                                           quota.error!, widget.source.type)
@@ -159,7 +162,7 @@ class _PackageReviewState extends State<_PackageReview> {
                                       ? '云下载剩余配额 ${quota.data} 次'
                                       : '配额查询失败，${magnetError(quota.error!, widget.source.type)}')),
                       IconButton(
-                          tooltip: _local ? '重新检查' : '刷新配额',
+                          tooltip: _openList ? '重新检查' : '刷新配额',
                           icon: const Icon(Icons.refresh),
                           onPressed: loading || _submitting
                               ? null
@@ -173,7 +176,9 @@ class _PackageReviewState extends State<_PackageReview> {
                       const SizedBox(height: 10),
                       Text(widget.directory.path == '/'
                           ? '已开启自动入库，核对成功后将扫描整个网盘。'
-                          : '完成后将核对文件，并将目标目录纳入媒体库扫描范围。'),
+                          : _openList
+                              ? '核对文件后，只刷新这个目录及其子目录。'
+                              : '完成后将核对文件，并将目标目录纳入媒体库扫描范围。'),
                     ],
                     if (check)
                       CheckboxListTile(
@@ -191,7 +196,7 @@ class _PackageReviewState extends State<_PackageReview> {
                   ],
                 )),
             actions: [
-              if (_local)
+              if (_openList)
                 TextButton(
                     onPressed: _submitting
                         ? null
@@ -203,7 +208,7 @@ class _PackageReviewState extends State<_PackageReview> {
               FilledButton(
                   onPressed: _submitting ||
                           loading ||
-                          _local && quota.hasError ||
+                          _openList && quota.hasError ||
                           quota.data == 0 ||
                           check && !_checked
                       ? null
@@ -336,8 +341,10 @@ class _MagnetReviewState extends State<_MagnetReview> {
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('选择转存文件', style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 8),
-              Text('${widget.source.name}  ›  ${widget.directory.path}',
-                  maxLines: 2, overflow: TextOverflow.ellipsis),
+              Text(
+                  '${widget.source.connectionName}  ›  ${widget.directory.path}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis),
               if (preview != null) ...[
                 const SizedBox(height: 8),
                 Row(children: [
@@ -523,7 +530,11 @@ class _JobTile extends StatelessWidget {
     try {
       final source = await transfers.sources.getById(job.sourceId);
       if (!context.mounted) return;
-      if (source == null || !source.enabled || source.type != job.provider) {
+      if (source == null ||
+          !source.enabled ||
+          source.type != job.provider ||
+          source.type == CloudSourceType.openList &&
+              OpenListReceipt.endpoint(source) != job.endpoint) {
         throw StateError('来源不可用');
       }
       await reviewMagnet(context,
@@ -571,7 +582,7 @@ class _JobTile extends StatelessWidget {
               style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 4),
           Text(
-              '${job.sourceName}  ›  ${job.directory.path}  ·  ${job.wholePackage ? '整包' : '${job.files.length} 项'}',
+              '${job.destinationLabel}  ›  ${job.directory.path}  ·  ${job.wholePackage ? '整包' : '${job.files.length} 项'}',
               maxLines: 2,
               overflow: TextOverflow.ellipsis),
           Text(

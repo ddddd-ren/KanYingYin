@@ -1,3 +1,4 @@
+import 'package:kanyingyin/services/cloud/cloud_source_badge.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/modules/cloud/cloud_work_tmdb_record.dart';
@@ -163,6 +164,8 @@ class MediaLibrarySeries {
     required this.sourceKind,
     required this.sourceId,
     required this.sourceName,
+    this.sourceBadge,
+    this.sourceDescription,
     required this.isAvailable,
     required this.episodes,
     this.versions = const <MediaLibraryVersionGroup>[],
@@ -184,6 +187,8 @@ class MediaLibrarySeries {
   final MediaSourceKind sourceKind;
   final String sourceId;
   final String sourceName;
+  final String? sourceBadge;
+  final String? sourceDescription;
   final bool isAvailable;
   final List<MediaLibraryEpisode> episodes;
   final List<MediaLibraryVersionGroup> versions;
@@ -330,7 +335,8 @@ class CloudMediaLibraryAggregator {
       if (matchedKey == null) continue;
       for (final title in _cloudTitleAliases(item, record)) {
         matchedKeysByTitle
-            .putIfAbsent('${item.sourceId}|$title', () => <String>{})
+            .putIfAbsent('${item.sourceId}|${_groupVariant(item)}|$title',
+                () => <String>{})
             .add(matchedKey);
       }
     }
@@ -391,6 +397,9 @@ class CloudMediaLibraryAggregator {
         sourceKind: MediaSourceKind.cloud,
         sourceId: items.first.sourceId,
         sourceName: source?.name ?? items.first.sourceId,
+        sourceBadge: source?.badgeForPath(items.first.remotePath),
+        sourceDescription: source
+            ?.badgeDescription(source.badgeForPath(items.first.remotePath)),
         isAvailable: source?.enabled == true,
         mediaType: mediaType,
         genres: _uniqueGenres(genres),
@@ -489,7 +498,9 @@ class CloudMediaLibraryAggregator {
       final inheritedKeys = <String>{};
       for (final title in _cloudTitleAliases(item, record)) {
         inheritedKeys.addAll(
-          matchedKeysByTitle['${item.sourceId}|$title'] ?? const <String>{},
+          matchedKeysByTitle[
+                  '${item.sourceId}|${_groupVariant(item)}|$title'] ??
+              const <String>{},
         );
       }
       if (inheritedKeys.length == 1) groupKey = inheritedKeys.single;

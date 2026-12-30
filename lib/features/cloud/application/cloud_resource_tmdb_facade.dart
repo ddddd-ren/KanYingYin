@@ -27,8 +27,10 @@ class CloudResourceTmdbFacade {
           : CloudResourceKind.standaloneVideo,
       customTitle: record?.customTitle,
       matchingTitle: indexedEpisode ? indexed?.seriesName : null,
-      matchingSeasonNumber: indexedEpisode ? indexed?.seasonNumber : null,
-      matchingEpisodeNumber: indexedEpisode ? indexed?.episodeNumber : null,
+      matchingSeasonNumber:
+          (indexedEpisode ? indexed?.seasonNumber : null) ?? entry.seasonNumber,
+      matchingEpisodeNumber: (indexedEpisode ? indexed?.episodeNumber : null) ??
+          entry.episodeNumber,
       size: entry.isDirectory ? null : entry.size,
     );
   }

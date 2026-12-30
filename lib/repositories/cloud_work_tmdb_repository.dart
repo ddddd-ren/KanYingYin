@@ -70,11 +70,8 @@ class CloudWorkTmdbRepository {
 
   Future<List<CloudWorkTmdbRecord>> getAll() => _getAll();
 
-  Future<List<CloudWorkTmdbRecord>> getBySource(String sourceId) async {
-    return (await _getAll())
-        .where((record) => record.sourceId == sourceId)
-        .toList(growable: false);
-  }
+  Future<List<CloudWorkTmdbRecord>> getBySource(String sourceId) =>
+      _getAll(sourceId: sourceId);
 
   Future<CloudWorkTmdbRecord?> get(String workKey) async {
     for (final record in await _getAll()) {
@@ -215,9 +212,10 @@ class CloudWorkTmdbRepository {
     });
   }
 
-  Future<List<CloudWorkTmdbRecord>> _getAll() async {
+  Future<List<CloudWorkTmdbRecord>> _getAll({String? sourceId}) async {
     final records = <CloudWorkTmdbRecord>[];
     for (final item in await _storage.read()) {
+      if (sourceId != null && item['sourceId'] != sourceId) continue;
       try {
         final record = CloudWorkTmdbRecord.fromJson(item);
         if (record.sourceId.isNotEmpty && record.workKey.isNotEmpty) {

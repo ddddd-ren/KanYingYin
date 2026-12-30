@@ -61,6 +61,23 @@ void main() {
     expect(saved?.tmdbMatchOrigin, TmdbMatchOrigin.manual);
   });
 
+  test('排队的文件夹已人工更名，跳过之前的自动请求并完成进度', () async {
+    final fixture = _Fixture(apiKey: 'key');
+    final entries = [
+      _directory('first', '/影视/第一部', '第一部'),
+      _directory('second', '/影视/第二部', '第二部'),
+      _directory('folder-a', '/影视/A', 'A'),
+    ];
+    Future<CloudResourceTmdbRecord>? edit;
+    fixture.client.beforeSearch = () async {
+      await (edit ??= fixture.coordinator.saveCustomTitle(_target(), '手动名称'));
+    };
+    await fixture.coordinator.loadAndSchedule(_context(entries));
+    final saved = await fixture.repository.get(_target().stableKey);
+    expect(saved?.toJson(), (await edit!).toJson());
+    expect(fixture.coordinator.completedCount, 3);
+  });
+
   test('TMDB Key 缺失时只读缓存不发请求', () async {
     final fixture = _Fixture(apiKey: '');
     final matched = CloudResourceTmdbRecord.unmatched(

@@ -24,6 +24,7 @@ import 'package:kanyingyin/pages/video/local_video_controller.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resources_controller.dart';
 import 'package:kanyingyin/pages/video/cloud_relay_status_presenter.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_transport.dart';
+import 'package:kanyingyin/services/cloud/cloud_playback_resolver.dart';
 import 'package:kanyingyin/features/player/presentation/player_exit_coordinator.dart';
 import 'package:kanyingyin/features/player/application/player_back_policy.dart';
 import 'package:kanyingyin/features/tv/presentation/tv_episode_tile_surface.dart';
@@ -146,11 +147,16 @@ class _VideoPageState extends State<VideoPage>
       } on Object catch (error, stackTrace) {
         AppLogger().e(
           'VideoPage: failed to initialize playback',
-          error: error,
+          error: localVideoController.isCloudPlayback
+              ? cloudPlaybackErrorDetails(error)
+              : error,
           stackTrace: stackTrace,
         );
         if (mounted) {
-          localVideoController.errorMessage = '播放器加载失败：$error';
+          localVideoController.errorMessage =
+              localVideoController.isCloudPlayback
+                  ? cloudPlaybackErrorMessage(error)
+                  : '播放器加载失败：$error';
         }
       }
     });
@@ -217,11 +223,13 @@ class _VideoPageState extends State<VideoPage>
   // Handle fullscreen change invoked by system controls
   @override
   void onWindowEnterFullScreen() {
+    if (localVideoController.fullscreenTransition != null) return;
     localVideoController.isFullscreen = true;
   }
 
   @override
   void onWindowLeaveFullScreen() {
+    if (localVideoController.fullscreenTransition != null) return;
     localVideoController.isFullscreen = false;
   }
 
@@ -320,6 +328,8 @@ class _VideoPageState extends State<VideoPage>
     return CloudRelayStatusPresenter.present(
       displayedStatus,
       totalBytes: localVideoController.relayTotalBytes,
+      continuousBuffer: playerController.cloudSubtitleSession.value?.route == null
+          ? null : playerController.buffer - playerController.currentPosition,
       mediaDuration: playerController.duration > Duration.zero
           ? playerController.duration
           : null,

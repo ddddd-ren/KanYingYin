@@ -93,11 +93,11 @@ class LibraryVersionIndex {
   String scopeFor(MediaLibrarySeries series) => _scopes.putIfAbsent(
         series,
         () =>
-            _trustedIdentity(series) ??
+            trustedIdentity(series) ??
             jsonEncode([series.sourceKind.name, series.sourceId, series.key]),
       );
 
-  static String? _trustedIdentity(MediaLibrarySeries series) {
+  static String? trustedIdentity(MediaLibrarySeries series) {
     final metadata = series.tmdbMetadata;
     if (metadata == null ||
         metadata.id <= 0 ||
@@ -140,7 +140,7 @@ class LibraryVersionIndex {
     if (episodes.length > 1 &&
         (series.mediaType ?? series.tmdbMetadata?.mediaType) ==
             TmdbMediaType.movie &&
-        _trustedIdentity(series) != null) {
+        trustedIdentity(series) != null) {
       return [
         for (final episode in episodes)
           LibraryVersion(

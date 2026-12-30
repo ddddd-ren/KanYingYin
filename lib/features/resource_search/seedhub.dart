@@ -201,14 +201,21 @@ final class SeedMovie {
         genres: _text(row['genres'], 70),
         rating: (double.tryParse(rating ?? '') ?? 0) > 0 ? rating! : '',
         posters: List.unmodifiable(posters),
-        category: info.contains('动漫')
-            ? MediaLibraryCategory.anime
-            : RegExp('剧集|电视剧').hasMatch(info)
-                ? MediaLibraryCategory.tvSeries
-                : MediaLibraryCategory.movie,
+        category: _categoryForInfo(info),
       );
     }
     return result.values.toList();
+  }
+
+  static MediaLibraryCategory _categoryForInfo(String info) {
+    if (info.contains('动漫')) return MediaLibraryCategory.anime;
+    if (!info.contains('电影') &&
+        info.split('/').any(MediaLibraryCategory.isVarietyGenre)) {
+      return MediaLibraryCategory.variety;
+    }
+    return RegExp('剧集|电视剧').hasMatch(info)
+        ? MediaLibraryCategory.tvSeries
+        : MediaLibraryCategory.movie;
   }
 }
 

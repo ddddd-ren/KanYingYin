@@ -153,6 +153,7 @@ void main() {
     expect(find.byKey(const ValueKey<String>('tmdb-match-dialog')),
         findsOneWidget);
     expect(find.text('第 2 季'), findsOneWidget);
+    expect(find.text('电视剧 / 综艺'), findsOneWidget);
     expect(find.text('仅更新看影音资料，不会修改媒体文件'), findsOneWidget);
 
     await tester.tap(find.widgetWithText(FilledButton, '搜索 TMDB'));
@@ -160,6 +161,7 @@ void main() {
     expect(request?.queryTitle, '神探夏洛克');
     expect(request?.queryYear, 2012);
     expect(request?.mediaTypeMode, TmdbMediaTypeMode.tv);
+    expect(find.text('2012 · 剧集'), findsOneWidget);
     final candidatePoster = find.byKey(
       const ValueKey<String>('tmdb-candidate-poster-42'),
     );

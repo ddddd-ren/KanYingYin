@@ -44,6 +44,7 @@ import 'package:kanyingyin/pages/local/local_controller.dart';
 import 'package:kanyingyin/providers/cloud_library_controller.dart';
 import 'package:kanyingyin/services/cloud/cloud_source_root_refresh_coordinator.dart';
 import 'package:kanyingyin/services/cloud/cloud_credential_store.dart';
+import 'package:kanyingyin/services/cloud/cloud_source_badge.dart';
 import 'package:kanyingyin/services/media_recognition_settings.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_api_key_provider.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_credential_manager.dart';
@@ -248,6 +249,11 @@ class SettingsModule extends Module {
       "/cloud-sources/openlist/edit",
       child: (_) => OpenListSourceEditorPage(
         controller: Modular.get<CloudLibraryController>(),
+        onSourceChanged:
+            Modular.get<CloudSourceRootRefreshCoordinator>().reloadSources,
+        connection: r.args.data is CloudConnection
+            ? r.args.data as CloudConnection
+            : null,
         onRootSelectionChanged:
             Modular.get<CloudSourceRootRefreshCoordinator>().refreshSource,
         source: r.args.data is CloudSource ? r.args.data as CloudSource : null,
@@ -311,6 +317,8 @@ class SettingsModule extends Module {
       "/cloud-sources/edit",
       child: (_) => OpenListSourceEditorPage(
         controller: Modular.get<CloudLibraryController>(),
+        onSourceChanged:
+            Modular.get<CloudSourceRootRefreshCoordinator>().reloadSources,
         onRootSelectionChanged:
             Modular.get<CloudSourceRootRefreshCoordinator>().refreshSource,
         source: r.args.data is CloudSource ? r.args.data as CloudSource : null,

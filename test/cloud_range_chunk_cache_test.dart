@@ -37,6 +37,31 @@ void main() {
     if (await directory.exists()) await directory.delete(recursive: true);
   });
 
+  test('115 首尾小分段与中间分段无缝衔接，整除、余数和小文件均可跳转', () {
+    for (var length = 1; length < 100; length++) {
+      final layout = CloudRangeChunkCache(
+          directory: directory,
+          totalLength: length,
+          chunkSize: 16,
+          edgeSize: 2);
+      var offset = 0;
+      var index = 0;
+      while (offset < length) {
+        final range = layout.rangeAt(index);
+        expect(range.start, offset);
+        expect(layout.indexOf(range.start), index);
+        expect(layout.indexOf(range.endInclusive), index);
+        expect(range.length, inInclusiveRange(1, 16));
+        if (length > 32 && (offset == 0 || range.endInclusive == length - 1)) {
+          expect(range.length, 2);
+        }
+        index++;
+        offset = range.endInclusive + 1;
+      }
+      expect(offset, length);
+    }
+  });
+
   test('按分段边界加载且最后一段使用真实长度', () async {
     final first = await cache.acquire(1, loader);
     final last = await cache.acquire(9, loader);

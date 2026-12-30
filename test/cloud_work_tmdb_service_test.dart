@@ -9,6 +9,8 @@ import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/modules/media/media_name_analysis.dart';
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 import 'package:kanyingyin/repositories/cloud_work_tmdb_repository.dart';
+import 'package:kanyingyin/services/cloud/cloud_media_tree_resolver.dart';
+import 'package:kanyingyin/services/cloud/cloud_numbered_episodes.dart';
 import 'package:kanyingyin/services/cloud/cloud_poster_cache.dart';
 import 'package:kanyingyin/services/cloud/cloud_work_tmdb_service.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
@@ -18,6 +20,88 @@ import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_client.dart';
 
 void main() {
+  test('连号剧一次自动匹配整剧，按完整季度集数分季，缺集不改变编号', () async {
+    final work = _numberedWork([1, 2, 8, 9, 25, 32]);
+    final index =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final records =
+        CloudWorkTmdbRepository(storage: MemoryCloudWorkTmdbStorage());
+    final client = _FakeTmdbClient(
+      detail: _details(),
+      searches: {
+        '规范剧名': [_candidate('规范剧名')]
+      },
+    );
+    final service = CloudWorkTmdbService(
+        repository: records, indexRepository: index, client: client);
+    final episodes = work.seasons.single.episodes;
+    final items = [
+      for (final episode in episodes)
+        CloudMediaIndexItem(
+          sourceId: work.sourceId,
+          remoteId: episode.entry.id,
+          remotePath: episode.entry.remotePath,
+          name: episode.entry.name,
+          seriesName: work.displayTitle,
+          size: episode.entry.size,
+          modifiedAt: null,
+          workKey: 'quark-a|movie|${episode.entry.id}',
+          mediaType: CloudMediaType.movie,
+        )
+    ];
+    final repaired = CloudNumberedEpisodes.repairs(items, [work]);
+    await index.replaceSource(
+        work.sourceId, repaired.values.toList(), {}, {}, ['/剧集']);
+    final result = await service.match(work);
+    expect(client.queries, ['规范剧名']);
+    expect(client.searchedTypes, [TmdbMediaType.tv]);
+    expect(client.detailCalls, 1);
+    expect(result.selected?.tmdbMatchOrigin, TmdbMatchOrigin.automatic);
+    final mapped = await index.getBySource(work.sourceId);
+    expect(mapped.map((i) => (i.seasonNumber, i.episodeNumber)), [
+      (1, 1),
+      (1, 2),
+      (1, 8),
+      (2, 1),
+      (4, 1),
+      (4, 8),
+    ]);
+    expect(mapped.map((i) => i.absoluteEpisodeNumber), [1, 2, 8, 9, 25, 32]);
+    expect(mapped.every((i) => i.tmdbId == 42), isTrue);
+    expect(mapped.last.displayName, 'TMDB 中文标题 S04E08.mkv');
+    await index.updateMatching(
+        work.sourceId,
+        (i) => i.absoluteEpisodeNumber == 9,
+        (i) => i.withEpisodeMapping(
+            seasonNumber: 3, episodeNumber: 4, keepOriginal: false));
+    await service.syncRecordToIndex(work, result.selected!);
+    final manual = (await index.getBySource(work.sourceId))
+        .singleWhere((i) => i.absoluteEpisodeNumber == null);
+    expect((manual.seasonNumber, manual.episodeNumber), (3, 4));
+  });
+
+  test('同名电视剧的季度总集数不足时不自动绑定', () async {
+    final work = _numberedWork([1, 2, 500]);
+    final records =
+        CloudWorkTmdbRepository(storage: MemoryCloudWorkTmdbStorage());
+    final client = _FakeTmdbClient(
+      detail: _details(),
+      searches: {
+        '规范剧名': [_candidate('规范剧名')]
+      },
+    );
+    final service = CloudWorkTmdbService(
+        repository: records,
+        indexRepository:
+            CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage()),
+        client: client);
+    final result = await service.match(work);
+    expect(client.detailCalls, 1);
+    expect(result.candidates, hasLength(1));
+    expect(result.selected, isNull);
+    expect(await records.get(work.workKey), isNull);
+  });
+
   test('网盘匹配自动识别片名后保存 TMDB 详情', () async {
     final repository =
         CloudWorkTmdbRepository(storage: MemoryCloudWorkTmdbStorage());
@@ -538,7 +622,9 @@ void main() {
       client: _FakeTmdbClient(
         detail: _details(),
         searches: <String, List<TmdbMetadata>>{
-          '规范剧名': <TmdbMetadata>[_candidate('规范剧名')],
+          '规范剧名': <TmdbMetadata>[
+            _candidate('规范剧名').copyWith(matchConfidence: 0)
+          ],
         },
       ),
     );
@@ -547,6 +633,10 @@ void main() {
 
     expect(outcome.selected?.tmdbMatchOrigin, TmdbMatchOrigin.automatic);
     expect(outcome.selected?.tmdbRuleVersion, currentTmdbRuleVersion);
+    expect(
+        outcome.selected?.metadata?.matchConfidence, inInclusiveRange(.8, 1));
+    expect((await repository.get(work.workKey))?.metadata?.matchConfidence,
+        outcome.selected?.metadata?.matchConfidence);
   });
 
   test('已有作品记录可在不请求 TMDB 时回写当前索引项', () async {
@@ -789,6 +879,29 @@ CloudMediaIndexItem _item(
     mediaType: CloudMediaType.episode,
   );
 }
+
+CloudWorkIdentity _numberedWork(List<int> numbers) =>
+    const CloudMediaTreeResolver()
+        .resolve(
+          sourceId: 'quark-a',
+          configuredRoots: ['/剧集'],
+          directoryEntries: {
+            '/剧集': [
+              for (final number in numbers)
+                CloudFileEntry(
+                  id: 'episode-$number',
+                  remotePath: '/剧集/规范剧名第$number集.mkv',
+                  name: '规范剧名第$number集.mkv',
+                  size: 200,
+                  modifiedAt: null,
+                  isDirectory: false,
+                )
+            ]
+          },
+          minSizeBytes: 0,
+        )
+        .works
+        .single;
 
 TmdbMetadata _candidate(String title) => TmdbMetadata(
       id: 42,

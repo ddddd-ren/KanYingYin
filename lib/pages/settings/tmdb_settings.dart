@@ -298,7 +298,7 @@ class _TmdbSettingsPageState extends State<TmdbSettingsPage> {
                 DropdownMenuItem(
                     value: TmdbMediaTypeMode.movie, child: Text('电影')),
                 DropdownMenuItem(
-                    value: TmdbMediaTypeMode.tv, child: Text('电视剧')),
+                    value: TmdbMediaTypeMode.tv, child: Text('电视剧 / 综艺')),
               ],
               onChanged: (value) {
                 if (value != null) {

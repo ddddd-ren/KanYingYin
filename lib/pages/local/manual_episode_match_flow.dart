@@ -27,7 +27,7 @@ Future<void> openLocalManualEpisodeMatch({
     final selected = await showDialog<TmdbMetadata>(
       context: context,
       builder: (_) => TmdbMatchDialog<TmdbMetadata>(
-        title: '选择 TMDB 电视剧',
+        title: '选择 TMDB 电视剧或综艺',
         safetyText: '仅更新看影音中的资料，不会修改本地文件',
         draft: TmdbMatchDraft(
           originalName: draft.originalName,
@@ -54,7 +54,7 @@ Future<void> openLocalManualEpisodeMatch({
         ),
         onApply: (candidate, _) async {
           if (candidate.metadata.mediaType != TmdbMediaType.tv) {
-            throw StateError('请选择电视剧作品');
+            throw StateError('请选择电视剧或综艺节目');
           }
           return candidate.metadata;
         },

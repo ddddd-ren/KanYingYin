@@ -39,7 +39,8 @@ abstract final class CloudSourcePathScope {
       );
 
   /// 将已核对的转存目录纳入扫描范围，不改变任何网盘的默认保存位置。
-  static CloudSource includeDirectory(CloudSource source, CloudRemoteRef target) {
+  static CloudSource includeDirectory(
+      CloudSource source, CloudRemoteRef target) {
     final path = normalizePath(target.path);
     final roots = source.remoteRoots.toList();
     final index = roots.indexWhere((root) => normalizePath(root.path) == path);
@@ -52,6 +53,21 @@ abstract final class CloudSourcePathScope {
       rootRefs: List<CloudRemoteRef>.unmodifiable(roots),
       rootPaths: List<String>.unmodifiable(roots.map((root) => root.path)),
     );
+  }
+
+  // 混合盘的父目录已在扫描范围时，仍保留核验过的子目录用于判断网盘归属。
+  static CloudSource includeVerified115(
+      CloudSource source, Iterable<CloudRemoteRef> targets) {
+    final roots = {for (final root in source.remoteRoots) root.path: root};
+    final verified = source.openList115Roots.toSet();
+    for (final target in targets) {
+      roots.putIfAbsent(target.path, () => target);
+      verified.add(target.path);
+    }
+    return source.copyWith(
+        rootRefs: roots.values.toList(),
+        rootPaths: roots.keys.toList(),
+        openList115Roots: verified.toList());
   }
 
   static bool hasRootSelectionChanged(

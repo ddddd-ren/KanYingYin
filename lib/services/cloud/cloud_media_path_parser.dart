@@ -50,6 +50,8 @@ class CloudMediaPathParser {
     'shows',
     'series',
     '动漫',
+    '综艺',
+    '綜藝',
     'anime',
     '媒体',
     'media',

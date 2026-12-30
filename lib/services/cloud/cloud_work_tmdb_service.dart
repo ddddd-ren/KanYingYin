@@ -6,6 +6,7 @@ import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 import 'package:kanyingyin/repositories/cloud_work_tmdb_repository.dart';
 import 'package:kanyingyin/services/cloud/cloud_poster_cache.dart';
+import 'package:kanyingyin/services/cloud/cloud_numbered_episodes.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_search.dart';
 import 'package:kanyingyin/services/cloud/cloud_tmdb_subject_builder.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
@@ -182,6 +183,10 @@ class CloudWorkTmdbService {
       return CloudWorkTmdbOutcome(candidates: candidates);
     }
     final best = ranked.best!;
+    if (work.usesAbsoluteNumbers &&
+        best.metadata.mediaType != TmdbMediaType.tv) {
+      return CloudWorkTmdbOutcome(candidates: candidates);
+    }
     if (existing?.metadata != null &&
         (existing!.metadata!.id != best.metadata.id ||
             existing.metadata!.mediaType != best.metadata.mediaType)) {
@@ -191,9 +196,25 @@ class CloudWorkTmdbService {
       });
       return CloudWorkTmdbOutcome(candidates: candidates);
     }
+    // 同名短剧可能得到很高的标题分。集数明确不足时保留候选，交给用户整剧确认。
+    TmdbMetadata? details;
+    if (work.usesAbsoluteNumbers) {
+      details = await _engine.details(best.metadata.id, best.metadata.mediaType,
+          language: options.language);
+      final plan = CloudNumberedEpisodes(details);
+      if (details.id != best.metadata.id ||
+          details.mediaType != TmdbMediaType.tv ||
+          (plan.hasSeasonCounts &&
+              subject.episodeNumbers
+                  .any((number) => plan.position(number) == null))) {
+        return CloudWorkTmdbOutcome(candidates: candidates);
+      }
+      checkCurrent(await _repository.get(work.workKey));
+    }
     final selected = await _select(
       work,
-      best.metadata,
+      best.metadata.copyWith(matchConfidence: best.score),
+      details: details,
       existingSeasons:
           work.seasons.map((season) => season.seasonNumber).toSet(),
       options: options,
@@ -279,7 +300,7 @@ class CloudWorkTmdbService {
           existing: previous?.metadata,
           fetched: seasonal,
           options: options,
-          matchConfidence: candidate.matchConfidence,
+          matchConfidence: 1,
           existingSeasons: <int>{seasonNumber},
         )
         .seasons
@@ -310,7 +331,7 @@ class CloudWorkTmdbService {
         season,
       ]..sort(
           (first, second) => first.seasonNumber.compareTo(second.seasonNumber));
-      final metadata = base.copyWith(seasons: seasons);
+      final metadata = base.copyWith(seasons: seasons, matchConfidence: 1);
       return CloudWorkTmdbRecord.matched(
         sourceId: work.sourceId,
         workKey: work.workKey,
@@ -356,6 +377,7 @@ class CloudWorkTmdbService {
     required TmdbScrapeOptions options,
     required TmdbMatchOrigin origin,
     CloudWorkTmdbRecord? existing,
+    TmdbMetadata? details,
     void Function(CloudWorkTmdbRecord?)? checkCurrent,
   }) async {
     final previous = existing ?? await _repository.get(work.workKey);
@@ -363,17 +385,27 @@ class CloudWorkTmdbService {
       work,
       record: previous,
     );
-    final fetched = await _engine.details(
-      candidate.id,
-      candidate.mediaType,
-      language: options.language,
-    );
+    final fetched = details ??
+        await _engine.details(
+          candidate.id,
+          candidate.mediaType,
+          language: options.language,
+        );
     final seasonNumberMapping = _singleSeasonNumberMapping(work, fetched);
+    final numbering =
+        work.usesAbsoluteNumbers ? CloudNumberedEpisodes(fetched) : null;
+    final numberedSeasons = numbering == null
+        ? null
+        : {
+            for (final number in subject.episodeNumbers)
+              if (numbering.position(number) case final position?) position.$1,
+          };
     final hydrated = await _engine.hydrateSeasons(
       fetched,
-      seasonNumbers: seasonNumberMapping == null
-          ? subject.seasonNumbers
-          : <int>[seasonNumberMapping.tmdbSeasonNumber],
+      seasonNumbers: numberedSeasons ??
+          (seasonNumberMapping == null
+              ? subject.seasonNumbers
+              : <int>[seasonNumberMapping.tmdbSeasonNumber]),
       language: options.language,
     );
     final normalizedHydrated = seasonNumberMapping == null
@@ -388,7 +420,8 @@ class CloudWorkTmdbService {
       fetched: normalizedHydrated,
       options: options,
       locks: subject.fieldLocks,
-      matchConfidence: candidate.matchConfidence,
+      matchConfidence:
+          origin == TmdbMatchOrigin.manual ? 1 : candidate.matchConfidence,
       // 作品记录需要保留完整季度资料，海报墙才能在跨目录归并后显示
       // 任意季度的 TMDB 海报；当前作品实际包含哪些季度由索引项决定。
       existingSeasons: normalizedHydrated.mediaType == TmdbMediaType.tv
@@ -503,18 +536,50 @@ class CloudWorkTmdbService {
     required CloudWorkIdentity work,
     required CloudWorkTmdbRecord record,
   }) {
-    final metadata = record.metadata;
-    if (record.status != CloudWorkTmdbStatus.matched || metadata == null) {
-      return Future<int>.value(0);
-    }
+    return syncMatchedRecordsToIndex(
+      indexRepository: indexRepository,
+      sourceId: work.sourceId,
+      records: {work.workKey: record},
+    );
+  }
+
+  /// 每个来源在同一次索引读改写中恢复所有作品，保留逐集的海报和虚拟文件名。
+  static Future<int> syncMatchedRecordsToIndex({
+    required CloudMediaIndexRepository indexRepository,
+    required String sourceId,
+    required Map<String, CloudWorkTmdbRecord> records,
+    bool Function(CloudWorkTmdbRecord)? isCurrent,
+  }) {
+    final matched = <String, CloudWorkTmdbRecord>{
+      for (final entry in records.entries)
+        if (entry.value.sourceId == sourceId &&
+            entry.value.workKey == entry.key &&
+            entry.value.status == CloudWorkTmdbStatus.matched &&
+            entry.value.metadata != null)
+          entry.key: entry.value,
+    };
+    if (matched.isEmpty) return Future<int>.value(0);
+    final numbering = {
+      for (final record in matched.values)
+        if (CloudWorkIdentity.hasAbsoluteNumbers(record.workKey))
+          record.workKey: CloudNumberedEpisodes(record.metadata!),
+    };
     return indexRepository.updateMatching(
-      work.sourceId,
-      (item) => item.workKey == work.workKey,
-      (item) => _replaceMetadata(
-        item.withEffectiveWorkTitle(metadata.title),
-        metadata,
-        record.posterCachePath,
-      ),
+      sourceId,
+      (item) {
+        final record = matched[item.workKey];
+        return record != null && (isCurrent == null || isCurrent(record));
+      },
+      (item) {
+        final record = matched[item.workKey]!;
+        final metadata = record.metadata!;
+        return _replaceMetadata(
+          (numbering[item.workKey]?.map(item) ?? item)
+              .withEffectiveWorkTitle(metadata.title),
+          metadata,
+          record.posterCachePath,
+        );
+      },
     );
   }
 
@@ -523,11 +588,13 @@ class CloudWorkTmdbService {
     TmdbMetadata metadata,
     String? posterCachePath,
   ) {
+    final numbering =
+        work.usesAbsoluteNumbers ? CloudNumberedEpisodes(metadata) : null;
     return _indexRepository.updateMatching(
       work.sourceId,
       (item) => item.workKey == work.workKey,
       (item) => _replaceMetadata(
-        item.withEffectiveWorkTitle(metadata.title),
+        (numbering?.map(item) ?? item).withEffectiveWorkTitle(metadata.title),
         metadata,
         posterCachePath,
       ),
@@ -570,7 +637,9 @@ _SeasonNumberMapping? _singleSeasonNumberMapping(
   CloudWorkIdentity work,
   TmdbMetadata metadata,
 ) {
-  if (metadata.mediaType != TmdbMediaType.tv || work.seasons.length != 1) {
+  if (work.usesAbsoluteNumbers ||
+      metadata.mediaType != TmdbMediaType.tv ||
+      work.seasons.length != 1) {
     return null;
   }
   final tmdbSeasons = metadata.seasons

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
+import 'package:kanyingyin/services/cloud/cloud_background_work.dart';
 import 'package:kanyingyin/modules/cloud/cloud_file_entry.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/cloud/cloud_resource_tmdb_record.dart';
@@ -81,7 +82,24 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
   Map<String, CloudResourceTmdbRecord> get records =>
       UnmodifiableMapView<String, CloudResourceTmdbRecord>(_records);
 
+  /// 每个网盘有独立的任务代次、刮削队列和记录缓存。
+  CloudResourceTmdbCoordinator forAnotherSource() =>
+      CloudResourceTmdbCoordinator(
+        repository: _repository,
+        seriesMatchService: _seriesMatchService,
+        serviceFactory: _serviceFactory,
+        apiKeyProvider: _apiKeyProvider,
+        optionsProvider: _optionsProvider,
+        now: _now,
+      );
+
+  void cancelPending() {
+    _generation++;
+  }
+
   int get recordsRevision => _recordsRevision;
+  bool _restoringCache = false;
+  bool get restoringCache => _restoringCache;
 
   Set<String> get scrapingKeys => UnmodifiableSetView<String>(_scrapingKeys);
 
@@ -90,6 +108,42 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
   bool get isScraping => _scrapingKeys.isNotEmpty;
   bool get hasApiKey => _apiKeyProvider().trim().isNotEmpty;
   TmdbScrapeOptions get options => _optionsProvider();
+
+  Future<Map<String, CloudResourceTmdbRecord>> readStoredFiles() async => {
+        for (final record in await _repository.getAll())
+          if (record.resourceKind == CloudResourceKind.standaloneVideo)
+            record.stableKey: record,
+      };
+
+  /// 作品队列已负责自动刮削。零散视频只恢复文件记录，不重复请求 TMDB。
+  Future<void> restoreFiles(Set<String> keys) async {
+    final generation = ++_generation;
+    if (keys.isEmpty) return;
+    final before = {for (final key in keys) key: _records[key]};
+    final stored = await readStoredFiles();
+    if (generation != _generation) return;
+    var changed = false;
+    for (final key in keys) {
+      // 读取期间新保存的手动匹配优先。
+      if (!identical(before[key], _records[key])) continue;
+      final record = stored[key];
+      if (record == before[key]) continue;
+      changed = true;
+      if (record == null) {
+        _records.remove(key);
+      } else {
+        _records[key] = record;
+      }
+    }
+    if (!changed) return;
+    _markRecordsChanged();
+    _restoringCache = true;
+    try {
+      notifyListeners();
+    } finally {
+      _restoringCache = false;
+    }
+  }
 
   Future<void> loadAndSchedule(CloudResourceDirectoryContext context) async {
     final generation = ++_generation;
@@ -113,7 +167,10 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
     if (_seriesMatchService == null) {
       await _retryPendingIndexSync(context, service);
     }
-    final targets = _targetsToSchedule(context, _now());
+    if (generation != _generation) return;
+    final targets = _targetsToSchedule(context, _now())
+        .map((target) => (target, _records[target.stableKey]))
+        .toList(growable: false);
     _totalCount = targets.length;
     if (targets.isEmpty) {
       notifyListeners();
@@ -124,8 +181,17 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
     var nextIndex = 0;
     Future<void> worker() async {
       while (generation == _generation && nextIndex < targets.length) {
-        final target = targets[nextIndex++];
-        await _autoScrape(target, apiKey, generation);
+        final (target, previous) = targets[nextIndex++];
+        await CloudBackgroundWork.shared.automatic(() async {
+          if (generation != _generation) return;
+          if (_scrapingKeys.contains(target.stableKey) ||
+              !identical(_records[target.stableKey], previous)) {
+            _completedCount++;
+            notifyListeners();
+            return;
+          }
+          await _autoScrape(target, apiKey, generation);
+        });
       }
     }
 
@@ -708,8 +774,10 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
           : CloudResourceKind.standaloneVideo,
       customTitle: cached?.customTitle,
       matchingTitle: indexedEpisode ? indexed?.seriesName : null,
-      matchingSeasonNumber: indexedEpisode ? indexed?.seasonNumber : null,
-      matchingEpisodeNumber: indexedEpisode ? indexed?.episodeNumber : null,
+      matchingSeasonNumber:
+          (indexedEpisode ? indexed?.seasonNumber : null) ?? entry.seasonNumber,
+      matchingEpisodeNumber: (indexedEpisode ? indexed?.episodeNumber : null) ??
+          entry.episodeNumber,
       size: entry.isDirectory ? null : entry.size,
     );
   }

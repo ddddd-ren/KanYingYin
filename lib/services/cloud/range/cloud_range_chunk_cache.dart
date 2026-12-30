@@ -27,6 +27,7 @@ class CloudRangeChunkCache {
     required this.directory,
     required this.totalLength,
     this.chunkSize = 4 * 1024 * 1024,
+    this.edgeSize,
     this.maxChunks = 64,
   })  : assert(totalLength > 0),
         assert(chunkSize > 0),
@@ -35,7 +36,38 @@ class CloudRangeChunkCache {
   final Directory directory;
   final int totalLength;
   final int chunkSize;
+  final int? edgeSize;
   final int maxChunks;
+
+  // 首尾探测不必等待整个大分段。中间分段保持固定边界，跳转与预取可共享。
+  int get _edge => edgeSize != null && totalLength > chunkSize * 2
+      ? edgeSize!.clamp(0, chunkSize)
+      : 0;
+
+  int indexOf(int offset) {
+    final edge = _edge;
+    if (edge == 0) return offset ~/ chunkSize;
+    if (offset < edge) return 0;
+    if (offset >= totalLength - edge) return _tailIndex;
+    return 1 + (offset - edge) ~/ chunkSize;
+  }
+
+  int get _tailIndex =>
+      1 + (totalLength - _edge * 2 + chunkSize - 1) ~/ chunkSize;
+
+  ByteRange rangeAt(int index) {
+    final edge = _edge;
+    if (edge > 0) {
+      if (index == 0) return ByteRange(0, edge - 1);
+      if (index == _tailIndex) {
+        return ByteRange(totalLength - edge, totalLength - 1);
+      }
+    }
+    final start =
+        edge == 0 ? index * chunkSize : edge + (index - 1) * chunkSize;
+    return ByteRange(
+        start, (start + chunkSize - 1).clamp(start, totalLength - edge - 1));
+  }
 
   final Map<int, _ChunkEntry> _entries = <int, _ChunkEntry>{};
   final Map<int, Future<_ChunkEntry>> _inFlight = <int, Future<_ChunkEntry>>{};
@@ -47,6 +79,21 @@ class CloudRangeChunkCache {
         0,
         (total, entry) => total + entry.range.length,
       );
+
+  bool hasOrLoading(int index) =>
+      _entries.containsKey(index) || _inFlight.containsKey(index);
+
+  // 从已交付给播放器的末尾往后计算，跳过已在播放器内的字节，遇到缺口即停。
+  int contiguousBytesFrom(int offset) {
+    if (offset < 0 || offset >= totalLength) return 0;
+    var end = offset;
+    while (end < totalLength) {
+      final entry = _entries[indexOf(end)];
+      if (entry == null) break;
+      end = entry.range.endInclusive + 1;
+    }
+    return end - offset;
+  }
 
   List<int> get cachedChunkIndices {
     final indices = _entries.keys.toList()..sort();
@@ -63,7 +110,7 @@ class CloudRangeChunkCache {
       throw RangeError.range(byteOffset, 0, totalLength - 1, 'byteOffset');
     }
 
-    final chunkIndex = byteOffset ~/ chunkSize;
+    final chunkIndex = indexOf(byteOffset);
     final cached = _entries[chunkIndex];
     if (cached != null) {
       onAccess?.call(CloudRangeChunkAccess.cached);
@@ -107,11 +154,7 @@ class CloudRangeChunkCache {
     CloudRangeChunkLoader loader,
   ) async {
     await directory.create(recursive: true);
-    final start = chunkIndex * chunkSize;
-    final endInclusive = start + chunkSize - 1 < totalLength
-        ? start + chunkSize - 1
-        : totalLength - 1;
-    final range = ByteRange(start, endInclusive);
+    final range = rangeAt(chunkIndex);
     final part = File(
       '${directory.path}${Platform.pathSeparator}'
       'chunk-${chunkIndex.toString().padLeft(8, '0')}.part',

@@ -168,7 +168,7 @@ class MediaLibraryDetailsDialog extends StatelessWidget {
                   children: [
                     _detail(context, '作品标题', series.title),
                     _detail(context, '来源', series.sourceName),
-                    _detail(context, '媒体类型', _mediaTypeLabel(series.mediaType)),
+                    _detail(context, '媒体类型', _mediaTypeLabel(series)),
                     _detail(context, '资源数量', '${resources.length} 个视频'),
                     if (seasons.isNotEmpty)
                       _detail(
@@ -346,11 +346,17 @@ class MediaLibraryDetailsDialog extends StatelessWidget {
     );
   }
 
-  String _mediaTypeLabel(TmdbMediaType? mediaType) => switch (mediaType) {
-        TmdbMediaType.movie => '电影',
-        TmdbMediaType.tv => '电视剧',
-        null => '未知',
-      };
+  String _mediaTypeLabel(MediaLibrarySeries series) {
+    final result = const MediaClassificationResolver()
+        .resolve(series, state: userState, mode: classificationMode);
+    if (result.categories.isNotEmpty) return result.categories.join(' · ');
+    if (!result.needsConfirmation) return '未分类';
+    return switch (series.mediaType) {
+      TmdbMediaType.movie => '电影',
+      TmdbMediaType.tv => '剧集',
+      null => '未知',
+    };
+  }
 
   String _seasonEpisode(MediaLibraryEpisode episode) {
     final season = episode.seasonNumber;

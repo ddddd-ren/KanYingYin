@@ -280,6 +280,7 @@ class CloudMediaIndexRepository {
         final rawItems = data['items'];
         if (rawItems is! List) return 0;
         var count = 0;
+        var changed = false;
         final items = <Object?>[];
         for (final raw in rawItems) {
           if (raw is! Map) {
@@ -293,7 +294,14 @@ class CloudMediaIndexRepository {
           try {
             final item = _itemFromJson(Map<String, Object?>.from(raw));
             if (item.sourceId == sourceId && matches(item)) {
-              items.add(_itemToJson(update(item)));
+              final next = update(item);
+              final encoded = identical(next, item) ? null : _itemToJson(next);
+              if (encoded == null || _sameIndexValue(raw, encoded)) {
+                items.add(raw);
+              } else {
+                items.add(encoded);
+                changed = true;
+              }
               count++;
             } else {
               items.add(raw);
@@ -302,11 +310,28 @@ class CloudMediaIndexRepository {
             items.add(raw);
           }
         }
-        if (count > 0) {
+        // 调用方用命中数确认匹配成功。即使没有写入，也保留原返回语义。
+        if (changed) {
           await _storage.write(<String, Object?>{...data, 'items': items});
         }
         return count;
       });
+
+  // Hive 读出的嵌套列表和映射不保证与新对象同一实例。
+  static bool _sameIndexValue(Object? left, Object? right) {
+    if (left == right) return true;
+    if (left is List && right is List && left.length == right.length) {
+      for (var i = 0; i < left.length; i++) {
+        if (!_sameIndexValue(left[i], right[i])) return false;
+      }
+      return true;
+    }
+    if (left is Map && right is Map && left.length == right.length) {
+      return right.keys.every((key) =>
+          left.containsKey(key) && _sameIndexValue(left[key], right[key]));
+    }
+    return false;
+  }
 
   static CloudMediaIndexItem _itemFromJson(Map<String, Object?> json) {
     String requiredString(String key) {
@@ -335,6 +360,7 @@ class CloudMediaIndexRepository {
           json['seasonNumber'] is int ? json['seasonNumber'] as int : null,
       episodeNumber:
           json['episodeNumber'] is int ? json['episodeNumber'] as int : null,
+      absoluteEpisodeNumber: json['absoluteEpisodeNumber'] as int?,
       mediaType: CloudMediaType.values.firstWhere(
         (value) => value.name == json['mediaType'],
         orElse: () => CloudMediaType.unknown,
@@ -392,6 +418,8 @@ class CloudMediaIndexRepository {
         'seriesName': item.seriesName,
         'seasonNumber': item.seasonNumber,
         'episodeNumber': item.episodeNumber,
+        if (item.absoluteEpisodeNumber != null)
+          'absoluteEpisodeNumber': item.absoluteEpisodeNumber,
         'mediaType': item.mediaType.name,
         'subtitlePaths': item.subtitlePaths,
         'subtitleRefs':

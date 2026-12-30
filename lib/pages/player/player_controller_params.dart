@@ -64,6 +64,7 @@ class PlaybackInitParams {
   final String? coverUrl;
   final String? mediaTitle;
   final String? subtitlePath;
+  final CloudSubtitleSession? cloudSubtitles;
   final String? subtitleDisplayName;
   final String? subtitleStorageKey;
   final String? stableMediaKey;
@@ -72,6 +73,7 @@ class PlaybackInitParams {
   final List<String> legacyTrackPreferenceKeys;
   final PlaybackNetworkRoute networkRoute;
   final String? cloudProviderName;
+  final CloudPlaybackTarget? cloudTarget;
   final CloudPlaybackTransport transport;
   final CloudPlaybackLease? lease;
   final int? totalBytes;
@@ -91,6 +93,7 @@ class PlaybackInitParams {
     this.coverUrl,
     this.mediaTitle,
     this.subtitlePath,
+    this.cloudSubtitles,
     this.subtitleDisplayName,
     this.subtitleStorageKey,
     this.stableMediaKey,
@@ -99,6 +102,7 @@ class PlaybackInitParams {
     this.legacyTrackPreferenceKeys = const <String>[],
     this.networkRoute = PlaybackNetworkRoute.inheritProxy,
     this.cloudProviderName,
+    this.cloudTarget,
     this.transport = CloudPlaybackTransport.direct,
     this.lease,
     this.totalBytes,
@@ -119,6 +123,7 @@ class PlaybackInitParams {
         coverUrl: coverUrl,
         mediaTitle: mediaTitle,
         subtitlePath: subtitlePath,
+        cloudSubtitles: cloudSubtitles,
         subtitleDisplayName: subtitleDisplayName,
         subtitleStorageKey: subtitleStorageKey,
         stableMediaKey: stableMediaKey,
@@ -127,6 +132,7 @@ class PlaybackInitParams {
         legacyTrackPreferenceKeys: legacyTrackPreferenceKeys,
         networkRoute: networkRoute,
         cloudProviderName: cloudProviderName,
+        cloudTarget: cloudTarget,
         transport: transport,
         lease: lease,
         totalBytes: totalBytes,
@@ -152,6 +158,7 @@ class PlaybackInitParams {
         coverUrl: coverUrl,
         mediaTitle: mediaTitle,
         subtitlePath: subtitlePath,
+        cloudSubtitles: cloudSubtitles,
         subtitleDisplayName: subtitleDisplayName,
         subtitleStorageKey: subtitleStorageKey,
         stableMediaKey: stableMediaKey,
@@ -161,6 +168,7 @@ class PlaybackInitParams {
             legacyTrackPreferenceKeys ?? this.legacyTrackPreferenceKeys,
         networkRoute: networkRoute,
         cloudProviderName: cloudProviderName,
+        cloudTarget: cloudTarget,
         transport: transport,
         lease: lease,
         totalBytes: totalBytes,
@@ -186,6 +194,7 @@ PlaybackInitParams mergeRefreshedCloudPlayback({
       currentRoad: refreshed.currentRoad,
       coverUrl: refreshed.coverUrl,
       mediaTitle: refreshed.mediaTitle,
+      cloudSubtitles: refreshed.cloudSubtitles ?? previous.cloudSubtitles,
       subtitlePath: refreshed.subtitlePath ?? previous.subtitlePath,
       subtitleDisplayName:
           refreshed.subtitleDisplayName ?? previous.subtitleDisplayName,
@@ -201,6 +210,7 @@ PlaybackInitParams mergeRefreshedCloudPlayback({
       networkRoute: refreshed.networkRoute,
       cloudProviderName:
           refreshed.cloudProviderName ?? previous.cloudProviderName,
+      cloudTarget: refreshed.cloudTarget ?? previous.cloudTarget,
       transport: refreshed.transport,
       lease: refreshed.lease,
       totalBytes: refreshed.totalBytes,

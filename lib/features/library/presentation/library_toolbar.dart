@@ -9,6 +9,7 @@ class LibraryToolbar extends StatelessWidget {
     required this.title,
     required this.icon,
     this.count,
+    this.countUnit = '部',
     this.status,
     this.searchController,
     this.searchField,
@@ -27,6 +28,7 @@ class LibraryToolbar extends StatelessWidget {
   final String title;
   final IconData icon;
   final int? count;
+  final String countUnit;
   final String? status;
   final TextEditingController? searchController;
   final Widget? searchField;
@@ -63,7 +65,7 @@ class LibraryToolbar extends StatelessWidget {
         if (count != null) ...[
           const SizedBox(width: 10),
           Text(
-            '$count 部',
+            '$count $countUnit',
             style: Theme.of(context)
                 .textTheme
                 .bodySmall

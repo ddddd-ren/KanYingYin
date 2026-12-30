@@ -2,9 +2,12 @@ import 'package:kanyingyin/features/episode_matching/domain/manual_episode_match
 import 'package:kanyingyin/features/episode_matching/domain/manual_episode_pre_matcher.dart';
 import 'package:kanyingyin/modules/cloud/cloud_episode_match_rule.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
+import 'package:kanyingyin/modules/cloud/cloud_media_tree.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/repositories/cloud_episode_match_rule_repository.dart';
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
+import 'package:kanyingyin/services/cloud/cloud_numbered_episodes.dart';
+import 'package:kanyingyin/services/numbered_episode_name.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_episode_title_resolver.dart';
 import 'package:path/path.dart' as p;
 
@@ -33,6 +36,21 @@ final class CloudEpisodeMatchService {
   final CloudMediaIndexRepository _indexRepository;
   final ManualEpisodePreMatcher _preMatcher;
   final DateTime Function() _now;
+
+  /// 旧版未记录是否手动指定过同一个集号，迁移前需再按文件身份核对一次。
+  Future<void> applySavedAssignments(
+      String sourceId, Map<String, CloudMediaIndexItem> byPath) async {
+    for (final rule in await _ruleRepository.getBySource(sourceId)) {
+      final item = byPath[rule.remotePath];
+      if (item == null || _ruleKey(item) != rule.stableKey) continue;
+      byPath[rule.remotePath] = item.withEpisodeMapping(
+        seasonNumber: rule.seasonNumber,
+        episodeNumber: rule.episodeNumber,
+        keepOriginal: rule.mode == CloudEpisodeMatchMode.keepOriginal,
+        tmdbId: rule.tmdbId,
+      );
+    }
+  }
 
   Future<List<ManualEpisodeMatchItem>> loadMatchItems({
     required String sourceId,
@@ -68,8 +86,12 @@ final class CloudEpisodeMatchService {
           parentName: p.posix.basename(parentPath),
           existingSeasonNumber: item.seasonNumber,
           existingEpisodeNumber: item.episodeNumber,
-          automaticSeasonNumber: automatic?.seasonNumber,
-          automaticEpisodeNumber: automatic?.episodeNumber,
+          automaticSeasonNumber: item.absoluteEpisodeNumber != null
+              ? item.seasonNumber
+              : automatic?.seasonNumber,
+          automaticEpisodeNumber: item.absoluteEpisodeNumber != null
+              ? item.episodeNumber
+              : automatic?.episodeNumber,
           manualOverride: rulesByKey.containsKey(_ruleKey(item)),
         ),
       );
@@ -228,6 +250,22 @@ final class CloudEpisodeMatchService {
           tmdbId: metadata.id,
         );
       case ManualEpisodeAssignmentMode.restoreAutomatic:
+        if (CloudWorkIdentity.hasAbsoluteNumbers(enriched.workKey)) {
+          final number =
+              NumberedEpisodeName.parse(enriched.remoteName)?.seriesEpisode;
+          if (number != null) {
+            final position = CloudNumberedEpisodes(metadata).position(number);
+            return _withEpisodeTitle(
+              enriched.withEpisodeMapping(
+                seasonNumber: position?.$1 ?? 1,
+                episodeNumber: position?.$2 ?? number,
+                absoluteEpisodeNumber: number,
+                keepOriginal: false,
+              ),
+              metadata,
+            );
+          }
+        }
         final parentPath = p.posix.dirname(enriched.remotePath);
         final automatic = _preMatcher.match(
           originalName: enriched.remoteName,

@@ -31,8 +31,11 @@ import 'package:kanyingyin/services/cloud/cloud_credential_store.dart';
 import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_indexer.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
+import 'package:kanyingyin/services/cloud/cloud_numbered_episodes.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_tree_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_provider_registry.dart';
+import 'package:kanyingyin/services/cloud/openlist/openlist_client.dart';
+import 'package:kanyingyin/services/cloud/openlist_address.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_auto_organizer.dart';
 import 'package:kanyingyin/services/cloud/cloud_series_identity_resolver.dart';
@@ -51,12 +54,14 @@ import 'package:kanyingyin/services/tmdb/tmdb_image_selection_logger.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_prepared_search.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 import 'package:kanyingyin/utils/logger.dart';
+import 'package:kanyingyin/utils/windows_startup_trace.dart';
 import 'package:kanyingyin/services/media_recognition_settings.dart';
 
 part 'cloud_resources_controller/directory_scope.dart';
 part 'cloud_resources_controller/filter_tags.dart';
 part 'cloud_resources_controller/hidden_videos.dart';
 part 'cloud_resources_controller/sources.dart';
+part 'cloud_resources_controller/multiple_sources.dart';
 part 'cloud_resources_controller/scan.dart';
 part 'cloud_resources_controller/tmdb_entry.dart';
 part 'cloud_resources_controller/tmdb_work.dart';
@@ -218,6 +223,24 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
   }
 
   final CloudSourceRepository _repository;
+  bool _unified = false;
+  CloudResourcesController? _parent;
+  final _peers = <String, CloudResourcesController>{};
+  void _syncPeers(String? primaryId, {required bool startScan});
+  void _applySharedFilters() {
+    for (final peer in _peers.values) {
+      if (peer.query == query &&
+          setEquals(peer._selectedGenres, _selectedGenres)) {
+        continue;
+      }
+      peer.query = query;
+      peer._selectedGenres
+        ..clear()
+        ..addAll(_selectedGenres);
+      peer._invalidateCollection();
+    }
+  }
+
   final CloudCredentialStore _credentialStore;
   final CloudMediaIndexRepository _mediaIndexRepository;
   final CloudWorkTmdbRepository? _workTmdbRepository;
@@ -247,6 +270,7 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
   MediaClassificationMode classificationMode =
       MediaClassificationMode.conservative;
   List<MediaLibrarySeries>? _classificationSeriesCache;
+  Map<String, MediaLibrarySeries>? _classificationSeriesByKey;
   Map<String, List<String>>? _classificationGenresCache;
 
   Map<String, MediaLibraryUserState> get classificationStates =>
@@ -256,6 +280,11 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
     Map<String, MediaLibraryUserState> states,
     MediaClassificationMode mode,
   ) {
+    for (final peer in _peers.values) {
+      peer._classificationStates = states;
+      peer.classificationMode = mode;
+      peer._invalidateCollection();
+    }
     _classificationStates = Map.unmodifiable(states);
     classificationMode = mode;
     _invalidateCollection();
@@ -267,6 +296,33 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
   int _hiddenVideosRevision = 0;
   List<CloudWorkIdentity> _works = <CloudWorkIdentity>[];
   CloudMediaTree? _mediaTree;
+  final _treesBySource = <String, _SourceTrees>{};
+  final _peerPaintLock = Lock();
+
+  CloudMediaTree _treeFor(
+      CloudSource source, CloudMediaIndexSnapshot snapshot, int threshold) {
+    final cache = (_parent ?? this)._treesBySource;
+    final roots = source.remoteRoots.map((root) => root.path).toList();
+    final directories = snapshot.directoryEntries;
+    var trees = cache[source.id];
+    if (trees == null || !trees.matches(roots, directories)) {
+      trees = cache[source.id] = _SourceTrees(roots, directories);
+    }
+    // 只保留不限大小和当前阈值两种视图，切换设置不会累积旧树。
+    if (threshold != 0) {
+      trees.byThreshold
+          .removeWhere((size, _) => size != 0 && size != threshold);
+    }
+    return trees.byThreshold.putIfAbsent(
+        threshold,
+        () => _mediaTreeResolver.resolve(
+              sourceId: source.id,
+              configuredRoots: roots,
+              directoryEntries: directories,
+              minSizeBytes: threshold,
+            ));
+  }
+
   final Map<String, List<MediaLibrarySeries>> _mediaLibrarySeriesBySource =
       <String, List<MediaLibrarySeries>>{};
   final Map<String, List<MediaLibrarySeries>>
@@ -283,6 +339,7 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
   CloudSource? selectedSource;
   bool loading = false;
   bool scanning = false;
+  bool _scanUnavailable = false;
   int scannedDirectories = 0;
   String? currentScanPath;
   bool autoOrganizing = false;
@@ -347,6 +404,9 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
   int mediaLibrarySnapshotVersion = 0;
   Future<void>? _mediaLibraryReloadFuture;
   int _mediaLibraryReloadGeneration = 0;
+  final _dirtySources = <String>{};
+  bool _fullReload = false;
+  int? _snapshotThreshold;
 
   Future<void> get scanCompletion => _scanFuture ?? Future<void>.value();
 
@@ -398,10 +458,10 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
 
   Set<String> get selectedGenres => Set<String>.unmodifiable(_selectedGenres);
 
-  Set<String> get tmdbScrapingKeys =>
-      _workTmdbCoordinator?.scrapingWorkKeys ??
-      _tmdbCoordinator?.scrapingKeys ??
-      const <String>{};
+  Set<String> get tmdbScrapingKeys => {
+        ...?_workTmdbCoordinator?.scrapingWorkKeys,
+        ...?_tmdbCoordinator?.scrapingKeys,
+      };
 
   int get tmdbCompletedCount =>
       _workTmdbCoordinator?.completedCount ??
@@ -429,9 +489,11 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
   CloudMediaIndexItem? _indexedItemFor(CloudFileEntry entry);
   void _reconcileDirectoryScope();
   void _reconcileSelectedGenres();
-  Future<void> reloadMediaLibrarySnapshot({bool force = false});
+  Future<void> reloadMediaLibrarySnapshot(
+      {bool force = false, String? sourceId});
   Future<void> refresh();
-  Future<void> _loadSnapshot(CloudSource source, int generation);
+  Future<void> _loadSnapshot(CloudSource source, int generation,
+      {bool publish = true});
   void _startScan(CloudSource source, int generation);
   CloudResourceTmdbTarget tmdbTargetFor(CloudFileEntry entry);
   void _scheduleTmdb(
@@ -446,6 +508,7 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
     _collectionCache = null;
     _collectionMinSizeBytes = null;
     _classificationSeriesCache = null;
+    _classificationSeriesByKey = null;
     _classificationGenresCache = null;
   }
 
@@ -618,6 +681,14 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    for (final peer in _peers.values) {
+      peer.dispose();
+    }
+    _peers.clear();
+    if (_parent != null) {
+      _tmdbCoordinator?.cancelPending();
+      _workTmdbCoordinator?.cancelPending();
+    }
     _generation++;
     _scanToken?.cancel();
     _tmdbCoordinator?.removeListener(_handleTmdbChange);
@@ -636,6 +707,7 @@ class CloudResourcesController extends _CloudResourcesControllerBase
         _CloudFilterTagsMixin,
         _CloudHiddenVideosMixin,
         _CloudSourcesMixin,
+        _CloudMultipleSourcesMixin,
         _CloudScanMixin,
         _CloudTmdbEntryMixin,
         _CloudTmdbWorkMixin,

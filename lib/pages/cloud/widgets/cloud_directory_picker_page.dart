@@ -23,6 +23,7 @@ class CloudDirectoryPickerPage<T> extends StatefulWidget {
     required this.initialSelection,
     required this.loader,
     required this.resultBuilder,
+    this.refreshLoader,
     this.singleSelection = false,
     this.selectionKeyBuilder,
     this.errorBuilder,
@@ -33,6 +34,7 @@ class CloudDirectoryPickerPage<T> extends StatefulWidget {
   final CloudRemoteRef root;
   final List<CloudRemoteRef> initialSelection;
   final CloudDirectoryLoader loader;
+  final CloudDirectoryLoader? refreshLoader;
   final CloudDirectoryPickerResultBuilder<T> resultBuilder;
   final bool singleSelection;
   final CloudDirectorySelectionKeyBuilder? selectionKeyBuilder;
@@ -53,6 +55,7 @@ class _CloudDirectoryPickerPageState<T>
   List<CloudFileEntry> _directories = const <CloudFileEntry>[];
   String? _addressError;
   String? _errorMessage;
+  bool _refreshFailed = false;
   bool _loading = true;
   int _navigationGeneration = 0;
 
@@ -81,8 +84,10 @@ class _CloudDirectoryPickerPageState<T>
 
   Future<void> _loadDirectory(
     CloudRemoteRef directory,
-    List<CloudRemoteRef> ancestry,
-  ) async {
+    List<CloudRemoteRef> ancestry, {
+    bool refresh = false,
+  }) async {
+    if (refresh && _loading) return;
     final generation = ++_navigationGeneration;
     setState(() {
       _loading = true;
@@ -90,7 +95,8 @@ class _CloudDirectoryPickerPageState<T>
       _errorMessage = null;
     });
     try {
-      final entries = await widget.loader(directory);
+      final load = refresh ? widget.refreshLoader! : widget.loader;
+      final entries = await load(directory);
       if (!mounted || generation != _navigationGeneration) return;
       final directories = entries.where((entry) => entry.isDirectory).toList()
         ..sort(
@@ -108,8 +114,10 @@ class _CloudDirectoryPickerPageState<T>
       });
     } on Object {
       if (!mounted || generation != _navigationGeneration) return;
-      setState(
-          () => _errorMessage = widget.errorBuilder?.call() ?? '目录加载失败，请重试');
+      setState(() {
+        _refreshFailed = refresh;
+        _errorMessage = widget.errorBuilder?.call() ?? '目录加载失败，请重试';
+      });
     } finally {
       if (mounted && generation == _navigationGeneration) {
         setState(() => _loading = false);
@@ -275,6 +283,15 @@ class _CloudDirectoryPickerPageState<T>
                           _loading || _ancestry.isEmpty ? null : _navigateUp,
                       icon: const Icon(Icons.keyboard_arrow_up_rounded),
                     ),
+                    if (widget.refreshLoader != null)
+                      IconButton(
+                        tooltip: '刷新当前目录',
+                        onPressed: _loading
+                            ? null
+                            : () => _loadDirectory(_current, _ancestry,
+                                refresh: true),
+                        icon: const Icon(Icons.refresh_rounded),
+                      ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: TextField(
@@ -343,7 +360,8 @@ class _CloudDirectoryPickerPageState<T>
                 TextButton(
                   onPressed: _loading
                       ? null
-                      : () => _loadDirectory(_current, _ancestry),
+                      : () => _loadDirectory(_current, _ancestry,
+                          refresh: _refreshFailed),
                   child: const Text('重试'),
                 ),
               ],

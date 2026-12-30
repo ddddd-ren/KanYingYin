@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'package:kanyingyin/services/cloud/range/openlist_stream_policy.dart';
+
 import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
@@ -45,6 +47,10 @@ class CloudRangeRelayService {
     required CloudSourceType providerType,
   }) {
     if (!capabilities.isAndroid) {
+      if (providerType == CloudSourceType.p115 ||
+          providerType == CloudSourceType.openList) {
+        return CloudRangeRelayTuning.windows115;
+      }
       return providerType == CloudSourceType.quark
           ? CloudRangeRelayTuning.windowsQuarkAdaptive
           : CloudRangeRelayTuning.windows;
@@ -118,6 +124,8 @@ class CloudRangeRelayService {
         directory: directory,
         providerName: normalizedProviderName,
         tuning: tuning,
+        adaptiveOpenList:
+            _capabilities.isWindows && providerType == CloudSourceType.openList,
       );
       late final _TrackedPlaybackLease lease;
       lease = _TrackedPlaybackLease(
@@ -178,10 +186,14 @@ class CloudRangeRelayService {
   }
 }
 
-class _TrackedPlaybackLease implements CloudPlaybackLease {
+class _TrackedPlaybackLease implements CloudPlaybackLease, PlaybackDemandSink {
   _TrackedPlaybackLease(this._delegate, {required this.onClosed});
 
-  final CloudPlaybackLease _delegate;
+  final CloudRangeRelaySession _delegate;
+  @override
+  void updateDemand(PlaybackDemand demand) => _delegate.updateDemand(demand);
+  @override
+  void recordPlayerReconnect() => _delegate.recordPlayerReconnect();
   final void Function() onClosed;
   Future<void>? _closeFuture;
 

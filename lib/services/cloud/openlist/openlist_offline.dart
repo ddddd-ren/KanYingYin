@@ -2,7 +2,7 @@ part of 'openlist_client.dart';
 
 const _invalidTask = CloudDriveException(CloudDriveErrorType.incompatible);
 const _missingDirectory = CloudDriveException(CloudDriveErrorType.notFound,
-    message: '请选择本机 OpenList 中挂载的 115 目录');
+    message: '请选择 OpenList 中挂载的 115 目录');
 
 String _digest(String value) => sha256.convert(utf8.encode(value)).toString();
 
@@ -83,32 +83,39 @@ extension OpenListOffline on OpenListClient {
     );
   }
 
-  void _checkLocal(CloudRemoteRef directory) {
-    if (!OpenListAddress.isLocal(_source.baseUrl) ||
+  void _checkDirectory(CloudRemoteRef directory) {
+    if (_source.type != CloudSourceType.openList ||
+        !OpenListAddress.supports115(_source.baseUrl) ||
         !OpenListReceipt.validDirectory(directory)) {
       throw _missingDirectory;
     }
   }
 
   Future<String> require115Directory(CloudRemoteRef directory) async {
-    _checkLocal(directory);
+    final tool = await directory115Provider(directory);
+    if (tool == null) throw _missingDirectory;
+    return tool;
+  }
+
+  Future<String?> directory115Provider(CloudRemoteRef directory) async {
+    _checkDirectory(directory);
     // 4.2.4 的 fs/list 固定返回 unknown，必须读取目录本身。
     final data =
         await _post('/api/fs/get', {'path': directory.path, 'password': ''});
     final tool = data['provider'];
     if (data['is_dir'] != true ||
         !OpenListClient._providers115.contains(tool)) {
-      throw _missingDirectory;
+      return null;
     }
     return tool as String;
   }
 
   Future<({String tool, String account, String destination})> check115(
       CloudRemoteRef directory) async {
-    _checkLocal(directory);
+    _checkDirectory(directory);
     final tools = await _tools();
     const unavailable = CloudDriveException(CloudDriveErrorType.permission,
-        message: '未启用对应的 115 云下载工具。请在本机 OpenList 的离线下载设置中配置 115 临时目录，或复制磁力链接。');
+        message: '未启用对应的 115 云下载工具。请在 OpenList 的离线下载设置中配置 115 临时目录，或复制磁力链接。');
     if (!tools.any(OpenListClient._providers115.contains)) throw unavailable;
     final tool = await require115Directory(directory);
     if (!tools.contains(tool)) throw unavailable;
@@ -130,6 +137,29 @@ extension OpenListOffline on OpenListClient {
       throw const CloudDriveException(CloudDriveErrorType.permission,
           message: '该目录无写入或刷新权限，请检查 OpenList 设置');
     }
+    if (_source.openListViaTunnel ||
+        !OpenListAddress.isLocal(_source.baseUrl)) {
+      // 只确认能查询任务，不保存或展示服务器的其他任务。
+      final credential = await _authenticated(null);
+      try {
+        final response =
+            await _dio.get<Object?>('/api/task/offline_download/undone',
+                options: Options(headers: {
+                  if (credential?.token?.isNotEmpty == true)
+                    'Authorization': credential!.token,
+                }));
+        final data = response.data;
+        if (data is! Map || data['code'] != 200 || data['data'] is! List) {
+          if (data is Map && data['code'] == 429) {
+            throw const CloudDriveException(CloudDriveErrorType.rateLimited);
+          }
+          throw const CloudDriveException(CloudDriveErrorType.permission,
+              message: '服务器未开放任务查询，未提交下载。可以复制磁力链接。');
+        }
+      } on DioException catch (error) {
+        throw OpenListClient._mapDioError(error);
+      }
+    }
     return (tool: tool, account: user.account, destination: user.destination);
   }
 
@@ -143,7 +173,7 @@ extension OpenListOffline on OpenListClient {
 
   Future<String> add115(CloudRemoteRef directory, MagnetLink link,
       OpenListReceipt receipt) async {
-    _checkLocal(directory);
+    _checkDirectory(directory);
     final result = await _post(
         '/api/fs/add_offline_download',
         {
@@ -185,7 +215,7 @@ extension OpenListOffline on OpenListClient {
       CloudRemoteRef directory,
       MagnetLink link,
       OpenListReceipt receipt) async {
-    _checkLocal(directory);
+    _checkDirectory(directory);
     final user = await _user(directory);
     if (!OpenListReceipt.validId(id) ||
         user.account != receipt.account ||
@@ -218,7 +248,7 @@ extension OpenListOffline on OpenListClient {
 
   Future<bool> saved115(
       CloudRemoteRef directory, OpenListReceipt receipt, int bytes) async {
-    _checkLocal(directory);
+    _checkDirectory(directory);
     if (bytes <= 0 || await require115Directory(directory) != receipt.tool) {
       return false;
     }

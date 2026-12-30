@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:kanyingyin/bean/widget/glass_surface.dart';
+import 'package:kanyingyin/features/library/application/media_library_category.dart';
 import 'package:kanyingyin/features/library/application/media_library_classification.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
 import 'package:kanyingyin/modules/media/media_custom_tags.dart';
@@ -86,8 +87,8 @@ class _MediaClassificationDialogState
   void _selectCategory(String label, bool selected) {
     final next = _categories.toList()..remove(label);
     if (selected) {
-      if (label == '动漫') next.remove('电视剧');
-      if (label == '电视剧') next.remove('动漫');
+      next.removeWhere((current) =>
+          !MediaLibraryCategory.isValidSelection([current, label]));
       next.add(label);
     }
     setState(() => _categoryOverride = next);
@@ -194,8 +195,8 @@ class _MediaClassificationDialogState
                         const SizedBox(height: 12),
                         _sectionTitle('主分类', _categoryOverride, '清空分类',
                             () => setState(() => _categoryOverride = [])),
-                        const Text('动漫和电视剧不可同时选择；电影可与动漫同时选择。'),
-                        for (final label in const ['电影', '动漫', '电视剧'])
+                        const Text('综艺只能单选。动漫可与电影同时选择，不能与电视剧同时选择。'),
+                        for (final label in MediaLibraryCategory.labels)
                           _choice(
                             key: ValueKey('classification-category-$label'),
                             label: label,

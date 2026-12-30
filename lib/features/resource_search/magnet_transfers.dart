@@ -7,6 +7,7 @@ import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/modules/cloud/quark/quark_magnet.dart';
 import 'package:kanyingyin/repositories/cloud_source_repository.dart';
 import 'package:kanyingyin/services/cloud/core/cloud_core.dart';
+import 'package:kanyingyin/services/cloud/cloud_source_badge.dart';
 import 'package:kanyingyin/services/cloud/openlist/openlist_client.dart';
 import 'package:kanyingyin/services/cloud/p115/p115_api.dart';
 import 'package:kanyingyin/services/cloud/p115/p115_drive_client.dart';
@@ -50,6 +51,7 @@ final class MagnetJob {
     this.stage = MagnetStage.submitting,
     this.taskId = '',
     this.endpoint,
+    this.serverOpenList = false,
     this.receipt,
   });
 
@@ -65,6 +67,7 @@ final class MagnetJob {
   MagnetStage stage;
   String taskId;
   final String? endpoint;
+  final bool serverOpenList;
   OpenListReceipt? receipt;
   int? percent;
   String? fileId;
@@ -74,10 +77,22 @@ final class MagnetJob {
   bool get wholePackage =>
       provider == CloudSourceType.p115 || provider == CloudSourceType.openList;
   String get providerLabel => provider == CloudSourceType.openList
-      ? '本机 OpenList · 115'
+      ? (serverOpenList ? '115 · 服务器 OpenList' : '115 · 本机 OpenList')
       : wholePackage
           ? '115'
           : '夸克';
+  String get destinationLabel {
+    if (provider != CloudSourceType.openList) return sourceName;
+    if (sourceName == '115 · OpenList' ||
+        sourceName == 'OpenList' ||
+        sourceName.contains(serverOpenList ? '服务器 OpenList' : '本机 OpenList')) {
+      return sourceName.contains('115') && sourceName != '115 · OpenList'
+          ? sourceName
+          : providerLabel;
+    }
+    return '$providerLabel · $sourceName';
+  }
+
   String get displayTitle => title.trim().isNotEmpty
       ? title
       : files.firstOrNull?.name ?? '磁力链接 · ${link.hash.substring(0, 8)}';
@@ -95,6 +110,7 @@ final class MagnetJob {
         'hash': link.hash,
         'provider': provider.name,
         if (endpoint != null) 'endpoint': endpoint!,
+        if (serverOpenList) 'serverOpenList': true,
         if (receipt != null) 'receipt': receipt!.toJson(),
         if (percent != null) 'percent': percent!,
         if (fileId != null) 'fileId': fileId!,
@@ -168,6 +184,7 @@ final class MagnetJob {
       link: link,
       provider: provider,
       endpoint: endpoint,
+      serverOpenList: map['serverOpenList'] == true,
       receipt: receipt,
       percent: percent,
       fileId: fileId,
@@ -193,17 +210,15 @@ bool _valid115Directory(CloudRemoteRef directory) =>
 String magnetError(Object error,
     [CloudSourceType provider = CloudSourceType.quark]) {
   if (provider == CloudSourceType.openList) {
-    if (error is! CloudDriveException) return '请检查本机 OpenList 服务和 115 挂载';
+    if (error is! CloudDriveException) return '请检查 OpenList 服务和 115 挂载';
     return switch (error.type) {
-      CloudDriveErrorType.authentication => '请在网盘设置中重新登录本机 OpenList',
+      CloudDriveErrorType.authentication => '请在网盘设置中重新登录 OpenList',
       CloudDriveErrorType.permission =>
         error.message ?? '请检查 OpenList 写入和离线下载权限',
-      CloudDriveErrorType.notFound =>
-        error.message ?? '请核对本机 OpenList 的来源、目录和任务',
+      CloudDriveErrorType.notFound => error.message ?? '请核对 OpenList 的来源、目录和任务',
       CloudDriveErrorType.rateLimited => '请求过于频繁，已暂停查询，请稍后重试',
-      CloudDriveErrorType.incompatible =>
-        '无法核对 OpenList 返回的任务，请在本机 OpenList 查看',
-      _ => '无法连接本机 OpenList，请检查服务是否已启动',
+      CloudDriveErrorType.incompatible => '无法核对 OpenList 返回的任务，请在 OpenList 查看',
+      _ => '无法连接 OpenList，请检查服务是否已启动',
     };
   }
   if (provider == CloudSourceType.p115) {
@@ -242,6 +257,7 @@ final class MagnetTransfers extends ChangeNotifier {
     required this.sources,
     required this.credentials,
     required this.refreshSource,
+    this.refreshDirectory,
     this.clientFactory = _client,
     this.p115ApiFactory = P115Api.new,
     this.openListFactory = _openList,
@@ -266,6 +282,7 @@ final class MagnetTransfers extends ChangeNotifier {
   final CloudSourceRepository sources;
   final CloudCredentialStore credentials;
   final Future<void> Function(String sourceId) refreshSource;
+  final Future<void> Function(String, CloudRemoteRef)? refreshDirectory;
   final QuarkMagnetApi Function(String cookie) clientFactory;
   final P115Api Function() p115ApiFactory;
   final OpenListClient Function(CloudSource, CloudCredentialStore)
@@ -314,23 +331,23 @@ final class MagnetTransfers extends ChangeNotifier {
           credentialStore: store,
           allowSelfSignedCertificate: source.allowSelfSignedCertificate);
 
-  Future<OpenListClient> _connectLocal(String id, String? endpoint) async {
+  Future<OpenListClient> _connectOpenList(String id, String? endpoint) async {
     final source = await sources.getById(id);
     if (source == null ||
         !source.enabled ||
         source.type != CloudSourceType.openList ||
-        !OpenListAddress.isLocal(source.baseUrl) ||
+        !OpenListAddress.supports115(source.baseUrl) ||
         endpoint != OpenListReceipt.endpoint(source)) {
       throw const CloudDriveException(CloudDriveErrorType.notFound,
-          message: '本机 OpenList 来源已变更，请重新选择');
+          message: 'OpenList 来源已变更，请重新选择');
     }
     return openListFactory(source, credentials);
   }
 
-  Future<void> checkLocal115(
+  Future<void> checkOpenList115(
       CloudSource source, CloudRemoteRef directory) async {
     final client =
-        await _connectLocal(source.id, OpenListReceipt.endpoint(source));
+        await _connectOpenList(source.id, OpenListReceipt.endpoint(source));
     try {
       await client.check115(directory);
     } finally {
@@ -422,7 +439,7 @@ final class MagnetTransfers extends ChangeNotifier {
     MagnetJob? retry,
   }) async {
     if (source.type == CloudSourceType.openList
-        ? !OpenListAddress.isLocal(source.baseUrl) ||
+        ? !OpenListAddress.supports115(source.baseUrl) ||
             !OpenListReceipt.validDirectory(directory)
         : source.type != CloudSourceType.p115 ||
             !_valid115Directory(directory)) {
@@ -456,6 +473,7 @@ final class MagnetTransfers extends ChangeNotifier {
     final job = MagnetJob(
       link: link,
       provider: source.type,
+      serverOpenList: source.connection == CloudConnection.server,
       endpoint: source.type == CloudSourceType.openList
           ? OpenListReceipt.endpoint(source)
           : null,
@@ -492,12 +510,12 @@ final class MagnetTransfers extends ChangeNotifier {
     }
     QuarkMagnetApi? client;
     P115Offline? offline;
-    OpenListClient? local;
+    OpenListClient? openList;
     var sent = false;
     try {
       if (job.provider == CloudSourceType.openList) {
-        local = await _connectLocal(source.id, job.endpoint);
-        final receipt = await local.prepare115(directory);
+        openList = await _connectOpenList(source.id, job.endpoint);
+        final receipt = await openList.prepare115(directory);
         if (retry?.receipt != null &&
             (retry!.receipt!.account != receipt.account ||
                 retry.receipt!.tool != receipt.tool)) {
@@ -508,7 +526,7 @@ final class MagnetTransfers extends ChangeNotifier {
           throw const CloudDriveException(CloudDriveErrorType.taskFailed);
         }
         sent = true;
-        job.taskId = await local.add115(directory, link, receipt);
+        job.taskId = await openList.add115(directory, link, receipt);
       } else if (job.wholePackage) {
         offline = await _connect115(source.id);
         job.taskId = await offline.submit(link, directory.id);
@@ -539,7 +557,7 @@ final class MagnetTransfers extends ChangeNotifier {
     } finally {
       await client?.close();
       await offline?.close();
-      await local?.close();
+      await openList?.close();
       await _save();
       _schedule();
     }
@@ -551,10 +569,16 @@ final class MagnetTransfers extends ChangeNotifier {
       return;
     }
     _timer = Timer(interval, () async {
+      final groups = <String, List<MagnetJob>>{};
       for (final job in jobs.where((job) => job.stage.poll)) {
-        if (_closed) break;
-        await refresh(job);
+        (groups[job.endpoint ?? job.sourceId] ??= []).add(job);
       }
+      await Future.wait(groups.values.map((group) async {
+        for (final job in group) {
+          if (_closed) break;
+          await refresh(job);
+        }
+      }));
       _timer = null;
       _schedule();
     });
@@ -575,7 +599,7 @@ final class MagnetTransfers extends ChangeNotifier {
     final retryIndex = previous == MagnetStage.indexFailed;
     QuarkMagnetApi? api;
     P115Offline? offline;
-    OpenListClient? local;
+    OpenListClient? openList;
     var packageBytes = 0;
     final oldPercent = job.percent;
     final oldFile = job.fileId;
@@ -583,8 +607,8 @@ final class MagnetTransfers extends ChangeNotifier {
       job.notice = null;
       var state = MagnetRemoteState.completed;
       if (job.provider == CloudSourceType.openList) {
-        local = await _connectLocal(job.sourceId, job.endpoint);
-        final task = await local.status115(
+        openList = await _connectOpenList(job.sourceId, job.endpoint);
+        final task = await openList.status115(
             job.taskId, job.directory, job.link, job.receipt!);
         state = task.state;
         job.percent = task.percent;
@@ -618,8 +642,9 @@ final class MagnetTransfers extends ChangeNotifier {
               : '${job.providerLabel}未能完成下载';
         case MagnetRemoteState.completed:
           job.stage = MagnetStage.checking;
-          final saved = local != null
-              ? await local.saved115(job.directory, job.receipt!, packageBytes)
+          final saved = openList != null
+              ? await openList.saved115(
+                  job.directory, job.receipt!, packageBytes)
               : offline != null
                   ? await offline.saved(job.directory, job.fileId)
                   : await api!.saved(
@@ -627,7 +652,7 @@ final class MagnetTransfers extends ChangeNotifier {
                       title: job.title,
                       files: job.files);
           if (!saved) {
-            if (++job.missed >= (local != null ? 2 : 5)) {
+            if (++job.missed >= (openList != null ? 2 : 5)) {
               job.stage = MagnetStage.paused;
             }
             job.notice = '${job.providerLabel}已报告完成，尚未在目标目录核对到文件';
@@ -656,7 +681,7 @@ final class MagnetTransfers extends ChangeNotifier {
     } finally {
       await api?.close();
       await offline?.close();
-      await local?.close();
+      await openList?.close();
       if (job.stage == MagnetStage.saved || job.stage == MagnetStage.indexed) {
         job.receipt = null;
       }
@@ -681,12 +706,20 @@ final class MagnetTransfers extends ChangeNotifier {
               job.endpoint != OpenListReceipt.endpoint(current)) {
         throw const CloudDriveException(CloudDriveErrorType.notFound);
       }
+      if (current.type == CloudSourceType.openList) {
+        return CloudSourcePathScope.includeVerified115(
+            current, [job.directory]);
+      }
       return CloudSourcePathScope.includeDirectory(current, job.directory);
     });
     if (source == null) {
       throw const CloudDriveException(CloudDriveErrorType.notFound);
     }
-    await refreshSource(job.sourceId);
+    if (job.provider == CloudSourceType.openList && refreshDirectory != null) {
+      await refreshDirectory!(job.sourceId, job.directory);
+    } else {
+      await refreshSource(job.sourceId);
+    }
   }
 
   @override

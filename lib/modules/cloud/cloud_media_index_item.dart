@@ -5,7 +5,7 @@ import 'package:path/path.dart' as p;
 enum CloudMediaType { movie, series, episode, special, unknown }
 
 class CloudMediaIndexItem {
-  static const int currentRecognitionVersion = 13;
+  static const int currentRecognitionVersion = 14;
 
   const CloudMediaIndexItem({
     required this.sourceId,
@@ -22,6 +22,7 @@ class CloudMediaIndexItem {
     required this.seriesName,
     this.seasonNumber,
     this.episodeNumber,
+    this.absoluteEpisodeNumber,
     this.mediaType = CloudMediaType.unknown,
     this.subtitlePaths = const <String>[],
     List<CloudRemoteRef> subtitleRefs = const <CloudRemoteRef>[],
@@ -54,6 +55,9 @@ class CloudMediaIndexItem {
   final String seriesName;
   final int? seasonNumber;
   final int? episodeNumber;
+
+  /// 连号剧在当前剧目内的原始顺序。人工指定季集时清空，避免再次自动分季。
+  final int? absoluteEpisodeNumber;
   final CloudMediaType mediaType;
   final List<String> subtitlePaths;
   final List<CloudRemoteRef> _subtitleRefs;
@@ -84,10 +88,13 @@ class CloudMediaIndexItem {
           (workKey == null || workKey!.trim().isEmpty));
 
   CloudMediaIndexItem copyWith({
+    List<CloudRemoteRef>? subtitleRefs,
     int? size,
     DateTime? modifiedAt,
     String? displayName,
     String? seriesName,
+    int? seasonNumber,
+    int? episodeNumber,
     int? tmdbId,
     String? tmdbTitle,
     String? tmdbOriginalTitle,
@@ -111,11 +118,12 @@ class CloudMediaIndexItem {
         size: size ?? this.size,
         modifiedAt: modifiedAt ?? this.modifiedAt,
         seriesName: seriesName ?? this.seriesName,
-        seasonNumber: seasonNumber,
-        episodeNumber: episodeNumber,
+        seasonNumber: seasonNumber ?? this.seasonNumber,
+        episodeNumber: episodeNumber ?? this.episodeNumber,
+        absoluteEpisodeNumber: absoluteEpisodeNumber,
         mediaType: mediaType,
-        subtitlePaths: subtitlePaths,
-        subtitleRefs: subtitleRefs,
+        subtitlePaths: subtitleRefs?.map((ref) => ref.path).toList() ?? subtitlePaths,
+        subtitleRefs: subtitleRefs ?? this.subtitleRefs,
         tmdbId: tmdbId ?? this.tmdbId,
         tmdbTitle: tmdbTitle ?? this.tmdbTitle,
         tmdbOriginalTitle: tmdbOriginalTitle ?? this.tmdbOriginalTitle,
@@ -150,6 +158,7 @@ class CloudMediaIndexItem {
     required int? seasonNumber,
     required int? episodeNumber,
     required bool keepOriginal,
+    int? absoluteEpisodeNumber,
     int? tmdbId,
   }) {
     final title = tmdbTitle?.trim().isNotEmpty == true
@@ -177,6 +186,7 @@ class CloudMediaIndexItem {
       seriesName: seriesName,
       seasonNumber: seasonNumber,
       episodeNumber: episodeNumber,
+      absoluteEpisodeNumber: absoluteEpisodeNumber,
       mediaType: CloudMediaType.episode,
       subtitlePaths: subtitlePaths,
       subtitleRefs: subtitleRefs,
@@ -220,6 +230,7 @@ class CloudMediaIndexItem {
         seriesName: seriesName,
         seasonNumber: seasonNumber,
         episodeNumber: episodeNumber,
+        absoluteEpisodeNumber: absoluteEpisodeNumber,
         mediaType: mediaType,
         subtitlePaths: subtitlePaths,
         subtitleRefs: subtitleRefs,

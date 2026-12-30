@@ -711,8 +711,6 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
     MediaLibraryUserState state,
     CloudMediaLibrary library,
   ) {
-    final originCategory = state.origin?.category;
-    if (originCategory != null) return originCategory;
     final manualCategories = state.categoryOverride;
     if (!state.aiClassified &&
         manualCategories != null &&
@@ -720,6 +718,12 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
       return manualCategories.single;
     }
 
+    // 旧版把综艺记为电视剧。只有现有匹配作品一致归为综艺时才改变筛选，不改写收藏快照。
+    final originCategory = state.origin?.category;
+    if (originCategory != null &&
+        originCategory != MediaLibraryCategory.tvSeries.label) {
+      return originCategory;
+    }
     final matches = _pendingMatchingSeries(key, state, library);
     if (matches.isNotEmpty) {
       final categories = <String>{};
@@ -729,11 +733,16 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
           state: state,
           mode: _classificationMode,
         );
-        if (resolved.length != 1) return null;
+        if (resolved.length != 1) return originCategory;
         categories.add(resolved.single);
       }
-      if (categories.length == 1) return categories.single;
+      if (categories.length == 1 &&
+          (originCategory == null ||
+              categories.single == MediaLibraryCategory.variety.label)) {
+        return categories.single;
+      }
     }
+    if (originCategory != null) return originCategory;
 
     final parts = key.split('|');
     if (parts.length >= 4 &&
@@ -995,6 +1004,8 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
         libraryListenable: widget.libraryListenable,
         observeLibrary: widget.observeLibrary,
         capabilities: platform,
+        userStates: widget.userStatesProvider?.call() ?? const {},
+        classificationMode: _classificationMode,
         onPlay: series.isAvailable && !_playing
             ? () => _openSeries(currentSeries)
             : null,
@@ -1147,6 +1158,8 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
       libraryListenable: widget.libraryListenable,
       observeLibrary: widget.observeLibrary,
       capabilities: widget.capabilities,
+      userStates: widget.userStatesProvider?.call() ?? const {},
+      classificationMode: _classificationMode,
       onPlay: series.isAvailable && !_playing
           ? () => _openSeries(currentSeries)
           : null,
@@ -1322,10 +1335,12 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
         _currentSeries(selection.series),
         selection.episode,
       );
-    } on Object {
+    } on Object catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('视频加载失败，请稍后重试')),
+          SnackBar(
+              content: Text(mediaCategoryPlaybackError(
+                  selection.series.sourceKind, error))),
         );
       }
     } finally {
@@ -1484,6 +1499,7 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
         MediaLibraryCategory.movie => Icons.movie_outlined,
         MediaLibraryCategory.anime => Icons.animation_outlined,
         MediaLibraryCategory.tvSeries => Icons.live_tv_outlined,
+        MediaLibraryCategory.variety => Icons.mic_outlined,
         null => Icons.collections_bookmark_outlined,
       };
 

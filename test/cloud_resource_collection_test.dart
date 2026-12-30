@@ -6,10 +6,79 @@ import 'package:kanyingyin/modules/cloud/cloud_resource_tmdb_record.dart';
 import 'package:kanyingyin/modules/cloud/cloud_work_tmdb_record.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/modules/media/media_name_analysis.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_resource_card_view_data.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_collection.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 
 void main() {
+  test('第三季的集名和匹配标记不传播到第四季，重刮后仅更新第四季', () {
+    CloudFileEntry video(int season, int episode) {
+      final file = 'Sherlock.S0${season}E0$episode.mkv';
+      return _entry('$season-$episode', '/电视剧/$file', file, season * 100);
+    }
+
+    final files = [
+      for (final season in [3, 4])
+        for (var e = 1; e <= 3; e++) video(season, e)
+    ];
+    CloudResourceTmdbRecord match(int season, bool titles) {
+      final file = video(season, 1);
+      return CloudResourceTmdbRecord.matched(
+          sourceId: 'quark',
+          remoteId: file.id,
+          remotePath: file.remotePath,
+          displayName: file.name,
+          resourceKind: CloudResourceKind.standaloneVideo,
+          checkedAt: DateTime.utc(2026),
+          metadata: _metadata.copyWith(title: '神探夏洛克', seasons: [
+            TmdbSeasonMetadata(
+                id: season,
+                seasonNumber: season,
+                name: '第 $season 季',
+                episodeCount: 3,
+                episodes: [
+                  if (titles)
+                    for (var e = 1; e <= 3; e++)
+                      TmdbEpisodeMetadata(
+                          id: e, episodeNumber: e, name: '本季集名$e')
+                ]),
+          ]));
+    }
+
+    final third = match(3, true);
+    for (final fourth in [null, match(4, false), match(4, true)]) {
+      final groups = CloudResourceCollectionGrouper()
+          .group(
+              sourceId: 'quark',
+              entries: files.reversed.toList(),
+              records: {
+                third.stableKey: third,
+                if (fourth != null) fourth.stableKey: fourth
+              },
+              query: '')
+          .groups;
+      expect(groups, hasLength(2));
+      final a = groups.singleWhere((g) => g.seasonNumber == 3);
+      final b = groups.singleWhere((g) => g.seasonNumber == 4);
+      expect(a.videos.map((v) => v.size).reduce((x, y) => x + y), 900);
+      expect(b.videos.map((v) => v.size).reduce((x, y) => x + y), 1200);
+      expect(a.anchor.name, contains('S03E01 本季集名1'));
+      expect(CloudResourceCardViewData.scrapeLabel(a), '已刮削');
+      final complete = fourth?.seasons.single.episodes.isNotEmpty == true;
+      expect(
+          CloudResourceCardViewData.scrapeLabel(b),
+          fourth == null
+              ? '未刮削'
+              : complete
+                  ? '已刮削'
+                  : '集名待补全');
+      expect(b.anchor.name,
+          complete ? '神探夏洛克 S04E01 本季集名1.mkv' : 'Sherlock.S04E01.mkv');
+      expect(b.anchor.remotePath, '/电视剧/Sherlock.S04E01.mkv');
+      expect(b.stableKey, isNot(a.stableKey));
+    }
+  });
+
   test('作品集合直接产出三张季度卡和虚拟分集名', () {
     final work = _workIdentity();
     final record = CloudWorkTmdbRecord.matched(
@@ -535,7 +604,7 @@ void main() {
     expect(group.videos.map((video) => video.id).toSet(), hasLength(27));
   });
 
-  test('按作品合并剧集并隐藏非视频和不大于阈值的视频', () {
+  test('按季展示剧集并隐藏非视频和不大于阈值的视频', () {
     final entries = <CloudFileEntry>[
       _entry('folder', '/影视/子目录', '子目录', 0, isDirectory: true),
       _entry('show-2', '/影视/Show.S01E02.mkv', 'Show.S01E02.mkv', 200),
@@ -567,21 +636,23 @@ void main() {
     );
 
     expect(collection.folders, isEmpty);
-    expect(collection.groups, hasLength(3));
-    final series = collection.groups.firstWhere(
-      (group) => group.seriesName == 'Show',
+    expect(collection.groups, hasLength(4));
+    final series = collection.groups.singleWhere(
+      (group) => group.seriesName == 'Show' && group.seasonNumber == 1,
     );
     expect(series.isSeries, isTrue);
     expect(series.record?.title, '回魂计');
     expect(series.videos.map((video) => video.name), <String>[
       'Show.S01E01.mkv',
       'Show.S01E02.mkv',
-      'Show.S02E01.mkv',
     ]);
-    expect(series.seasons.map((season) => season.seasonNumber), <int>[1, 2]);
+    expect(series.seasons.single.seasonNumber, 1);
     expect(series.seasons.first.videos.map((video) => video.id),
         <String>['show-1', 'show-2']);
-    expect(series.seasons.last.metadata?.posterUrl, '/season-2.jpg');
+    final otherSeason =
+        collection.groups.singleWhere((g) => g.seasonNumber == 2);
+    expect(otherSeason.record, isNull);
+    expect(otherSeason.videos.single.id, 'show-s2');
     final visibleNames = collection.groups
         .expand((group) => group.videos)
         .map((video) => video.name);
@@ -689,10 +760,12 @@ void main() {
       minSizeBytes: 100,
       query: '',
     );
-    expect(uniqueCollection.groups, hasLength(1));
-    expect(uniqueCollection.groups.single.stableKey, 'quark|tmdb|tv|42');
-    expect(uniqueCollection.groups.single.videos.map((video) => video.id),
-        <String>['s1e1', 's2e1']);
+    expect(uniqueCollection.groups, hasLength(2));
+    expect(
+        uniqueCollection.groups.singleWhere((g) => g.seasonNumber == 2).record,
+        isNull);
+    expect(uniqueCollection.groups.expand((g) => g.videos).map((v) => v.id),
+        unorderedEquals(['s1e1', 's2e1']));
 
     final collection = grouper.group(
       sourceId: 'quark',
@@ -824,7 +897,7 @@ void main() {
     );
   });
 
-  test('同剧只有一个季度有 TMDB 记录时仍继承作品身份和季度海报', () {
+  test('同剧只有一个季度匹配时其他季不继承作品身份和季度海报', () {
     final seasonTwo = _workIdentity(
       seasonNumbers: const <int>[2],
       workId: 'work-s2-unmatched',
@@ -876,14 +949,12 @@ void main() {
     );
 
     expect(collection.groups, hasLength(2));
-    expect(
-      collection.groups.map((group) => group.stableKey),
-      everyElement(startsWith('quark|tmdb|tv|42|season:')),
-    );
-    expect(
-      collection.groups.map((group) => group.seasonMetadata?.posterUrl),
-      <String?>['/season-1.jpg', '/season-2.jpg'],
-    );
+    final first = collection.groups.singleWhere((g) => g.seasonNumber == 1);
+    final second = collection.groups.singleWhere((g) => g.seasonNumber == 2);
+    expect(first.seasonMetadata?.posterUrl, '/season-1.jpg');
+    expect(second.workRecord, isNull);
+    expect(second.seasonMetadata, isNull);
+    expect(second.workKeys, [seasonTwo.workKey]);
     expect(
       collection.groups.expand((group) => group.workKeys).toSet(),
       containsAll(<String>[seasonOne.workKey, seasonTwo.workKey]),
@@ -958,7 +1029,7 @@ void main() {
     );
   });
 
-  test('第一季和第二季标题带不同季度后缀时仍共享 TMDB 作品海报', () {
+  test('标题带季度后缀时不共享其他季的刮削记录', () {
     final seasonTwo = _workIdentity(
       seasonNumbers: const <int>[2],
       workId: 'work-isy-s2',
@@ -1014,14 +1085,12 @@ void main() {
     );
 
     expect(collection.groups, hasLength(2));
-    expect(
-      collection.groups.map((group) => group.stableKey),
-      everyElement(startsWith('quark|tmdb|tv|42|season:')),
-    );
-    expect(
-      collection.groups.map((group) => group.seasonMetadata?.posterUrl),
-      <String?>['/season-1.jpg', '/season-2.jpg'],
-    );
+    final first = collection.groups.singleWhere((g) => g.seasonNumber == 1);
+    final second = collection.groups.singleWhere((g) => g.seasonNumber == 2);
+    expect(first.seasonMetadata?.posterUrl, '/season-1.jpg');
+    expect(second.workRecord, isNull);
+    expect(second.seasonMetadata, isNull);
+    expect(second.workKeys, [seasonTwo.workKey]);
   });
 }
 

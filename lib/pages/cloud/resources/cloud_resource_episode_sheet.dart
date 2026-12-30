@@ -20,6 +20,7 @@ Future<CloudFileEntry?> showCloudResourceEpisodeSheet({
   required BuildContext context,
   required String sourceId,
   required CloudResourceMediaGroup group,
+  String? initialVersionKey,
   CloudResourceMediaGroup Function()? groupProvider,
   Listenable? groupListenable,
   Set<String> subtitleVideoKeys = const <String>{},
@@ -43,6 +44,7 @@ Future<CloudFileEntry?> showCloudResourceEpisodeSheet({
         return _CloudResourceEpisodeSheet(
           sourceId: sourceId,
           group: currentGroup,
+          initialVersionKey: initialVersionKey,
           subtitleVideoKeys: subtitleVideoKeys,
           sourceName: sourceName,
           capabilities: capabilities,
@@ -69,6 +71,7 @@ class _CloudResourceEpisodeSheet extends StatefulWidget {
   const _CloudResourceEpisodeSheet({
     required this.sourceId,
     required this.group,
+    this.initialVersionKey,
     required this.subtitleVideoKeys,
     required this.sourceName,
     required this.capabilities,
@@ -79,6 +82,7 @@ class _CloudResourceEpisodeSheet extends StatefulWidget {
 
   final String sourceId;
   final CloudResourceMediaGroup group;
+  final String? initialVersionKey;
   final Set<String> subtitleVideoKeys;
   final String sourceName;
   final AppPlatformCapabilities? capabilities;
@@ -130,6 +134,7 @@ class _CloudResourceEpisodeSheetState
           )
         : CloudResourceCardViewData.fromEntry(
             entry: group.anchor,
+            group: group,
             record: group.record,
             scraping: false,
             hasSubtitle: _hasSubtitle(group),
@@ -163,10 +168,7 @@ class _CloudResourceEpisodeSheetState
                         Text(
                           !group.isSeries
                               ? '${group.videos.length} 个版本'
-                              : group.isWorkScoped
-                                  ? '${group.uniqueEpisodeCount} 集'
-                                  : '${group.seasons.length} 季 · '
-                                      '${group.uniqueEpisodeCount} 集',
+                              : '${group.uniqueEpisodeCount} 集',
                         ),
                       ],
                     ),
@@ -340,7 +342,10 @@ class _CloudResourceEpisodeSheetState
     required bool autofocusFirstEpisode,
   }) {
     final versionIndex = season.versions.indexWhere(
-      (version) => version.key == _selectedVersionKeys[season.seasonNumber],
+      (version) =>
+          version.key ==
+          (_selectedVersionKeys[season.seasonNumber] ??
+              widget.initialVersionKey),
     );
     final selectedIndex = versionIndex < 0 ? 0 : versionIndex;
     final videos = season.versions.isEmpty

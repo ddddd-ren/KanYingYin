@@ -6,6 +6,7 @@ import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kanyingyin/bean/dialog/async_confirmation_dialog.dart';
 import 'package:kanyingyin/bean/widget/skeleton_loader.dart';
+import 'package:kanyingyin/features/cloud/presentation/openlist_playback_dialog.dart';
 import 'package:kanyingyin/features/history/application/playback_history_controller.dart';
 import 'package:kanyingyin/features/history/domain/playback_history_entry.dart';
 import 'package:kanyingyin/features/settings/presentation/settings_presentation.dart';
@@ -178,7 +179,6 @@ class _HistoryPageState extends State<HistoryPage> {
   final CloudResourcesController _cloud =
       Modular.get<CloudResourcesController>();
   final LocalVideoController _video = Modular.get<LocalVideoController>();
-  final CloudPlaybackResolver _cloudResolver = CloudPlaybackResolver();
   bool _opening = false;
   bool _showAllHistory = false;
 
@@ -369,10 +369,15 @@ class _HistoryPageState extends State<HistoryPage> {
       }
       if (!mounted) return;
       await Modular.to.pushNamed('/video/');
+    } on CloudPlaybackCancelled {
+      return;
     } on Object catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('无法打开媒体：$error')),
+          SnackBar(
+              content: Text(entry.source == PlaybackHistorySource.local
+                  ? '无法打开媒体：$error'
+                  : cloudPlaybackErrorMessage(error))),
         );
       }
     } finally {
@@ -441,6 +446,7 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   Future<void> _openCloud(PlaybackHistoryEntry entry) async {
+    final resolver = openListPlaybackResolver(context);
     await _ensureSourceTitles();
     final sourceSeries = findCloudPlaybackHistorySourceSeries(
       entry,
@@ -476,7 +482,7 @@ class _HistoryPageState extends State<HistoryPage> {
         legacySeriesTitles: sourceSeries.legacySeriesTitles,
         targets: targets,
         selectedStableId: selectedTarget.stableId,
-        resolver: _cloudResolver.resolve,
+        resolver: resolver.resolve,
       );
       return;
     }
@@ -540,7 +546,7 @@ class _HistoryPageState extends State<HistoryPage> {
       legacySeriesTitles: [entry.seriesTitle],
       targets: targets,
       selectedStableId: selected.stableId,
-      resolver: _cloudResolver.resolve,
+      resolver: resolver.resolve,
     );
   }
 

@@ -1,6 +1,7 @@
 import 'package:kanyingyin/modules/local/local_episode_info.dart';
 import 'package:kanyingyin/modules/media/media_name_analysis.dart';
 import 'package:kanyingyin/services/media_name_analyzer.dart';
+import 'package:kanyingyin/services/numbered_episode_name.dart';
 import 'package:path/path.dart' as p;
 
 class LocalEpisodeParser {
@@ -93,6 +94,18 @@ class LocalEpisodeParser {
         _extractNamed(normalized, _sourcePattern, 'source');
     final codec = shared.releaseTags.codec ??
         _extractNamed(normalized, _codecPattern, 'codec');
+    final numbered = NumberedEpisodeName.parse(filePath);
+    if (numbered != null && numbered.explicit) {
+      return LocalEpisodeInfo(
+        seriesName: numbered.title,
+        seasonNumber: seasonFromDirectory,
+        episodeNumber: numbered.number,
+        releaseGroup: releaseGroup,
+        resolution: _canonicalResolution(resolution),
+        source: _canonicalSource(source),
+        codec: _canonicalCodec(codec),
+      );
+    }
     for (final pattern in _patterns) {
       final match = pattern.firstMatch(normalized);
       if (match == null) continue;

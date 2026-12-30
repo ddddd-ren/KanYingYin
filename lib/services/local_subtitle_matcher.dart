@@ -20,6 +20,7 @@ class LocalSubtitleMatcher {
     '.ass',
     '.ssa',
     '.srt',
+    '.sup',
     '.vtt',
   };
 

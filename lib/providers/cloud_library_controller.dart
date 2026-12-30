@@ -18,6 +18,7 @@ import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_indexer.dart';
 import 'package:kanyingyin/services/cloud/cloud_poster_cache.dart';
 import 'package:kanyingyin/services/cloud/cloud_provider_registry.dart';
+import 'package:kanyingyin/services/cloud/cloud_source_path_scope.dart';
 import 'package:kanyingyin/services/cloud/cloud_subtitle_cache.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/services/cloud/openlist/openlist_client.dart';
@@ -136,7 +137,9 @@ class CloudLibraryController extends ChangeNotifier {
         try {
           final credential = await _credentialStore.read(source.id);
           if (source.type == CloudSourceType.p115) {
-            if (hasP115Credential(credential)) _usable115SourceIds.add(source.id);
+            if (hasP115Credential(credential)) {
+              _usable115SourceIds.add(source.id);
+            }
           } else if (credential?.cookie?.trim().isNotEmpty == true) {
             _usableQuarkSourceIds.add(source.id);
           }
@@ -163,7 +166,13 @@ class CloudLibraryController extends ChangeNotifier {
       switch (source.type) {
         CloudSourceType.quark => isQuarkSourceUsable(source.id),
         CloudSourceType.p115 => _usable115SourceIds.contains(source.id),
-        CloudSourceType.openList => OpenListAddress.isLocal(source.baseUrl),
+        CloudSourceType.openList =>
+          OpenListAddress.supports115(source.baseUrl) &&
+              sources.any((s) =>
+                  s.enabled &&
+                  s.id == source.id &&
+                  s.type == source.type &&
+                  s.baseUrl == source.baseUrl),
         _ => false,
       };
 
@@ -171,7 +180,7 @@ class CloudLibraryController extends ChangeNotifier {
     required CloudSource source,
     required CloudCredential credential,
     required bool allowSelfSignedCertificate,
-    bool verifyLocal115 = false,
+    bool verifyOpenList115 = false,
     ValueChanged<CloudCredential>? onCredentialRefreshed,
   }) async {
     testing = true;
@@ -189,11 +198,15 @@ class CloudLibraryController extends ChangeNotifier {
       );
       final testCredential = await _testCredential(source, credential);
       await client.authenticate(source, testCredential);
-      if (verifyLocal115) {
+      if (verifyOpenList115) {
         if (client is! OpenListClient || source.remoteRoots.isEmpty) {
           throw const CloudDriveException(CloudDriveErrorType.notFound);
         }
-        for (final root in source.remoteRoots) {
+        final roots = source.remoteRoots;
+        for (final root in roots) {
+          if (root != roots.first) {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+          }
           await client.require115Directory(root);
         }
       } else {
@@ -204,9 +217,10 @@ class CloudLibraryController extends ChangeNotifier {
       final refreshed = await temporaryCredentialStore.read(source.id);
       if (refreshed != null) onCredentialRefreshed?.call(refreshed);
     } on CloudDriveException catch (error) {
-      errorMessage = verifyLocal115 && error.type == CloudDriveErrorType.notFound
-          ? '请在本机 OpenList 中挂载 115，并选择挂载下的媒体目录'
-          : _providerRegistry.errorMessage(source.type, error);
+      errorMessage =
+          verifyOpenList115 && error.type == CloudDriveErrorType.notFound
+              ? '请在所选 OpenList 中挂载 115，并选择挂载下的媒体目录'
+              : _providerRegistry.errorMessage(source.type, error);
       rethrow;
     } finally {
       try {
@@ -216,6 +230,37 @@ class CloudLibraryController extends ChangeNotifier {
         _notify();
       }
     }
+  }
+
+  Future<bool> addVerified115Roots(CloudSource verified) async {
+    if (verified.type != CloudSourceType.openList ||
+        !OpenListAddress.supports115(verified.baseUrl) ||
+        verified.remoteRoots.isEmpty ||
+        verified.remoteRoots.any((root) =>
+            !OpenListReceipt.validDirectory(root) ||
+            !verified.openList115Roots.contains(root.path))) {
+      throw const CloudDriveException(CloudDriveErrorType.notFound);
+    }
+    var changed = false;
+    final updated = await _repository.updateSource(verified.id, (current) {
+      if (!current.enabled ||
+          current.type != CloudSourceType.openList ||
+          OpenListAddress.normalize(current.baseUrl) != verified.baseUrl ||
+          current.allowSelfSignedCertificate !=
+              verified.allowSelfSignedCertificate) {
+        throw const CloudDriveException(CloudDriveErrorType.notFound);
+      }
+      final next = CloudSourcePathScope.includeVerified115(
+          current, verified.remoteRoots);
+      changed = CloudSourcePathScope.hasRootSelectionChanged(current, next) ||
+          !listEquals(current.openList115Roots, next.openList115Roots);
+      return next;
+    });
+    if (updated == null) {
+      throw const CloudDriveException(CloudDriveErrorType.notFound);
+    }
+    await load();
+    return changed;
   }
 
   Future<CloudCredential> _testCredential(
@@ -250,6 +295,7 @@ class CloudLibraryController extends ChangeNotifier {
     CloudRemoteRef directory, {
     CloudCredential? credential,
     ValueChanged<CloudCredential>? onCredentialRefreshed,
+    bool refresh = false,
   }) async {
     browsing = true;
     errorMessage = null;
@@ -269,12 +315,18 @@ class CloudLibraryController extends ChangeNotifier {
         await credentialStore.write(source.id, credential);
       }
       client = _providerRegistry.createClient(source, credentialStore);
-      final entries = await client.listDirectory(directory);
+      final entries = refresh && client is OpenListClient
+          ? await client.listDirectory(directory, refresh: true)
+          : await client.listDirectory(directory);
       final directories = entries.where((entry) => entry.isDirectory).toList()
         ..sort((first, second) => first.name.compareTo(second.name));
       return directories;
     } on CloudDriveException catch (error) {
-      errorMessage = _providerRegistry.errorMessage(source.type, error);
+      errorMessage = refresh &&
+              client is OpenListClient &&
+              error.type == CloudDriveErrorType.permission
+          ? '当前 OpenList 账号无权刷新此目录，请等待缓存更新或联系管理员'
+          : _providerRegistry.errorMessage(source.type, error);
       rethrow;
     } finally {
       try {
@@ -304,6 +356,10 @@ class CloudLibraryController extends ChangeNotifier {
       final existingSource = await _repository.getById(source.id);
       final normalizedSource = _providerRegistry.normalizeSource(source);
       if (source.type == CloudSourceType.openList) {
+        if (isScanningSource(source.id)) {
+          cancelScan(source.id);
+          await _sourceCoordinator.waitFor(source.id);
+        }
         final same = existingSource == null ||
             _providerRegistry.normalizeEndpoint(existingSource) ==
                 normalizedSource.baseUrl;
@@ -527,7 +583,7 @@ class CloudLibraryController extends ChangeNotifier {
   }
 
   bool isScanningSource(String sourceId) =>
-      _sourceCoordinator.activeSourceId == sourceId;
+      _sourceCoordinator.isScanning(sourceId);
 
   Future<int> scanAllSources() async {
     await load();
@@ -536,6 +592,7 @@ class CloudLibraryController extends ChangeNotifier {
     var completedCount = 0;
     var failedCount = 0;
     for (final source in sourceSnapshot) {
+      if (!source.enabled) continue;
       try {
         final result = await scanSource(source.id);
         if (!result.cancelled) completedCount++;
@@ -550,21 +607,22 @@ class CloudLibraryController extends ChangeNotifier {
     return completedCount;
   }
 
-  Future<CloudMediaScanResult> scanSource(String sourceId) async {
+  Future<CloudMediaScanResult> scanSource(String sourceId,
+      {CloudRemoteRef? directory}) async {
     if (_disposed) return _cancelledScanResult();
     final scanHandle = _sourceCoordinator.beginScan(sourceId);
     final token = scanHandle.token;
     scanningSourceId = sourceId;
     scanProgress = 0;
     currentScanPath = null;
-    scanFailedPaths = <String>[];
+    if (_lastScanResultSourceId == sourceId) scanFailedPaths = <String>[];
     errorMessage = null;
     _notify();
     CloudDriveClient? client;
     try {
       var source = await _repository.getById(sourceId);
       if (_disposed || token.isCancelled) return _cancelledScanResult();
-      if (source == null) throw StateError('网盘数据源不存在');
+      if (source == null || !source.enabled) throw StateError('网盘来源不存在或已停用');
       var repairedTransferRoot = false;
       source = await _repository.updateSource(sourceId, (latest) {
         final transferDirectory = latest.defaultTransferDirectory;
@@ -602,12 +660,30 @@ class CloudLibraryController extends ChangeNotifier {
         );
         return _cancelledScanResult();
       }
+      final mount = client is OpenListClient ? client : null;
+      final scanSource = source;
       final result = await _mediaIndexer.scan(
         source: source,
         client: client,
+        directory: directory,
+        protectOpenList: mount != null,
+        verifyRoots: () async {
+          if (mount == null ||
+              directory != null ||
+              !OpenListAddress.supports115(scanSource.baseUrl)) {
+            return;
+          }
+          final verified = await mount.verify115Roots(
+              cancelled: () => _disposed || token.isCancelled);
+          if (!_disposed &&
+              !token.isCancelled &&
+              !listEquals(verified, scanSource.openList115Roots)) {
+            await _repository.saveVerifiedRoots(scanSource, verified);
+          }
+        },
         cancellationToken: token,
         onProgress: (progress) {
-          if (_disposed) return;
+          if (_disposed || scanningSourceId != sourceId) return;
           scanProgress = progress.scanned;
           currentScanPath = progress.currentPath;
           _notify();
@@ -662,14 +738,14 @@ class CloudLibraryController extends ChangeNotifier {
       }
       rethrow;
     } finally {
-      if (!_disposed) {
-        if (scanningSourceId == sourceId) scanningSourceId = null;
-        _notify();
-      }
       try {
         await client?.close();
       } finally {
         scanHandle.complete();
+        if (!_disposed) {
+          scanningSourceId = _sourceCoordinator.activeSourceId;
+          _notify();
+        }
       }
     }
   }
@@ -679,7 +755,7 @@ class CloudLibraryController extends ChangeNotifier {
   }
 
   Future<CloudMediaScanResult> retryFailedScan() {
-    final sourceId = scanningSourceId ?? lastScanResultSourceId;
+    final sourceId = lastScanResultSourceId;
     if (sourceId == null || scanFailedPaths.isEmpty) {
       throw StateError('没有可重试的扫描');
     }

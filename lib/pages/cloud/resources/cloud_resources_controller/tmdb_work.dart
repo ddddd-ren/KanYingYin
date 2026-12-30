@@ -59,7 +59,10 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
   }) async {
     final coordinator = _workTmdbCoordinator;
     if (coordinator == null) throw StateError('作品级 TMDB 刮削服务不可用');
-    final seasonNumber = wholeWork ? null : group.seasonNumber;
+    final initialNumberedMatch =
+        group.usesAbsoluteNumbers && group.workRecord?.metadata == null;
+    final seasonNumber =
+        wholeWork || initialNumberedMatch ? null : group.seasonNumber;
     final works = worksForGroup(group);
     if (seasonNumber != null) {
       final metadata = group.workRecord?.metadata;
@@ -165,11 +168,20 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
   ) {
     final workCoordinator = _workTmdbCoordinator;
     final tree = _mediaTree;
+    final coordinator = _tmdbCoordinator;
     if (workCoordinator != null && tree != null) {
+      if (coordinator != null) {
+        final keys = {
+          for (final entry in _indexedItems.entries)
+            if (entry.value.workKey?.isNotEmpty != true) entry.key,
+        };
+        unawaited(coordinator.restoreFiles(keys).catchError((Object error) {
+          AppLogger().w('零散视频匹配记录读取失败', error: error);
+        }));
+      }
       unawaited(workCoordinator.loadAndSchedule(tree).catchError((_) {}));
       return;
     }
-    final coordinator = _tmdbCoordinator;
     if (coordinator == null) return;
     unawaited(
       coordinator
@@ -202,7 +214,19 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
       _syncIndexedTmdbMetadata();
       _invalidateCollection();
       _reconcileSelectedGenres();
-      unawaited(reloadMediaLibrarySnapshot(force: true).then((_) {
+      // 分盘初次恢复与主控制器读取的是同一份持久化资料。只有迁移或新匹配才需补读。
+      final host = _parent ?? this;
+      if (host._unified &&
+          host._workTmdbRepository != null &&
+          (host.loading || host.mediaLibrarySnapshotComplete) &&
+          (_workTmdbCoordinator?.restoringCache == true ||
+              _tmdbCoordinator?.restoringCache == true)) {
+        _notify();
+        return;
+      }
+      unawaited(
+          reloadMediaLibrarySnapshot(force: true, sourceId: selectedSource?.id)
+              .then((_) {
         if (!_disposed &&
             resourceRevision == _resourceTmdbRecordsRevision &&
             workRevision == _workTmdbRecordsRevision) {
@@ -240,10 +264,14 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
             record.metadata != null)
           record.workKey: record,
     };
+    final numbering = <String, CloudNumberedEpisodes>{};
     for (final entry in _indexedItems.entries) {
       var item = entry.value;
-      final resourceRecord = exactResourceRecords[_resourceKeyForItem(item)] ??
-          _directoryRecordFor(item, directoryResourceRecords);
+      // 连号合集的同一目录可能对应两部剧，旧的单片或目录资料不能覆盖整剧匹配。
+      final resourceRecord = CloudWorkIdentity.hasAbsoluteNumbers(item.workKey)
+          ? null
+          : exactResourceRecords[_resourceKeyForItem(item)] ??
+              _directoryRecordFor(item, directoryResourceRecords);
       if (resourceRecord != null) {
         item = item.replaceTmdb(
           tmdbId: resourceRecord.tmdbId!,
@@ -261,6 +289,11 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
           item.workKey == null ? null : workRecords[item.workKey!];
       final metadata = workRecord?.metadata;
       if (metadata != null) {
+        if (item.absoluteEpisodeNumber != null) {
+          item = numbering
+              .putIfAbsent(item.workKey!, () => CloudNumberedEpisodes(metadata))
+              .map(item);
+        }
         item = item.replaceTmdb(
           tmdbId: metadata.id,
           tmdbTitle: metadata.title,

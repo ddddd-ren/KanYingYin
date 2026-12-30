@@ -52,6 +52,7 @@ class CloudResourceTmdbRecord {
     this.seasons = const <TmdbSeasonMetadata>[],
     this.tmdbMatchOrigin = TmdbMatchOrigin.legacyUnknown,
     this.tmdbRuleVersion = 0,
+    this.matchConfidence,
   });
 
   factory CloudResourceTmdbRecord.matched({
@@ -92,6 +93,7 @@ class CloudResourceTmdbRecord {
       imageOverride: metadata.imageOverride,
       customTitle: customTitle,
       seasons: metadata.seasons,
+      matchConfidence: metadata.matchConfidence,
       tmdbMatchOrigin: tmdbMatchOrigin,
       tmdbRuleVersion: tmdbRuleVersion,
     );
@@ -210,6 +212,7 @@ class CloudResourceTmdbRecord {
         TmdbMatchOrigin.legacyUnknown,
       ),
       tmdbRuleVersion: _asInt(json['tmdbRuleVersion']),
+      matchConfidence: _asDouble(json['matchConfidence']),
       seasons: json['seasons'] is List
           ? (json['seasons'] as List)
               .whereType<Map<Object?, Object?>>()
@@ -249,6 +252,22 @@ class CloudResourceTmdbRecord {
   final List<TmdbSeasonMetadata> seasons;
   final TmdbMatchOrigin tmdbMatchOrigin;
   final int tmdbRuleVersion;
+  final double? matchConfidence;
+
+  // 旧的单文件记录未保存评分，不能把同名文件继承来的资料当成用户确认。
+  double? get verifiedConfidence {
+    if (status != CloudResourceTmdbStatus.matched) return null;
+    if (tmdbMatchOrigin == TmdbMatchOrigin.manual) return 1;
+    final score = matchConfidence;
+    if (tmdbMatchOrigin != TmdbMatchOrigin.automatic ||
+        score == null ||
+        !score.isFinite ||
+        score < .8 ||
+        score > 1) {
+      return null;
+    }
+    return score;
+  }
 
   String get stableKey => cloudResourceTmdbKey(
         sourceId: sourceId,
@@ -262,6 +281,39 @@ class CloudResourceTmdbRecord {
     final matchedTitle = title?.trim();
     if (matchedTitle != null && matchedTitle.isNotEmpty) return matchedTitle;
     return displayName;
+  }
+
+  TmdbMetadata? toMetadata({required double matchConfidence}) {
+    final id = tmdbId;
+    final type = mediaType;
+    final name = title;
+    if (id == null ||
+        id <= 0 ||
+        type == null ||
+        name == null ||
+        name.trim().isEmpty) {
+      return null;
+    }
+    return TmdbMetadata(
+      id: id,
+      mediaType: type,
+      title: name,
+      aliases: aliases,
+      genres: genres,
+      originalTitle: originalTitle,
+      overview: overview,
+      releaseDate: releaseDate,
+      rating: rating,
+      popularity: popularity,
+      voteCount: voteCount,
+      posterUrl: posterUrl,
+      backdropUrl: backdropUrl,
+      imageOverride: imageOverride,
+      language: 'zh-CN',
+      matchedAt: checkedAt,
+      matchConfidence: matchConfidence,
+      seasons: seasons,
+    );
   }
 
   CloudResourceTmdbRecord withCustomTitle(String value) {
@@ -303,6 +355,7 @@ class CloudResourceTmdbRecord {
       seasons: seasons ?? this.seasons,
       tmdbMatchOrigin: tmdbMatchOrigin,
       tmdbRuleVersion: tmdbRuleVersion,
+      matchConfidence: matchConfidence,
     );
   }
 
@@ -346,6 +399,7 @@ class CloudResourceTmdbRecord {
       seasons: seasons,
       tmdbMatchOrigin: tmdbMatchOrigin,
       tmdbRuleVersion: tmdbRuleVersion,
+      matchConfidence: matchConfidence,
     );
   }
 
@@ -383,6 +437,7 @@ class CloudResourceTmdbRecord {
       seasons: seasons,
       tmdbMatchOrigin: tmdbMatchOrigin,
       tmdbRuleVersion: tmdbRuleVersion,
+      matchConfidence: matchConfidence,
     );
   }
 
@@ -414,6 +469,7 @@ class CloudResourceTmdbRecord {
       if (tmdbMatchOrigin != TmdbMatchOrigin.legacyUnknown)
         'tmdbMatchOrigin': tmdbMatchOrigin.name,
       if (tmdbRuleVersion > 0) 'tmdbRuleVersion': tmdbRuleVersion,
+      if (matchConfidence != null) 'matchConfidence': matchConfidence,
       if (seasons.isNotEmpty)
         'seasons': seasons.map((item) => item.toJson()).toList(growable: false),
     };
@@ -448,6 +504,7 @@ class CloudResourceTmdbRecord {
             customTitle == other.customTitle &&
             tmdbMatchOrigin == other.tmdbMatchOrigin &&
             tmdbRuleVersion == other.tmdbRuleVersion &&
+            matchConfidence == other.matchConfidence &&
             _seasonListsEqual(seasons, other.seasons);
   }
 
@@ -478,6 +535,7 @@ class CloudResourceTmdbRecord {
         customTitle,
         tmdbMatchOrigin,
         tmdbRuleVersion,
+        matchConfidence,
         Object.hashAll(seasons),
       ]);
 
@@ -509,6 +567,7 @@ class CloudResourceTmdbRecord {
       seasons: seasons,
       tmdbMatchOrigin: tmdbMatchOrigin,
       tmdbRuleVersion: tmdbRuleVersion,
+      matchConfidence: matchConfidence,
     );
   }
 }

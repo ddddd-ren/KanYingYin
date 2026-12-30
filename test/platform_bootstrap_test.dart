@@ -3,8 +3,25 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/platform/app_bootstrap.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
+import 'package:kanyingyin/platform/windows/windows_desktop_window_port.dart';
+import 'package:flutter/material.dart';
 
 void main() {
+  testWidgets('Windows 启动窗口可在设置、路由和网盘初始化前独立渲染', (tester) async {
+    await tester.pumpWidget(const WindowsStartupView());
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('看影音'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    final source = File('lib/main.dart').readAsStringSync();
+    final first = source.indexOf('runApp(const WindowsStartupView())');
+    final opening = source.indexOf('await desktopWindow.initialize(');
+    expect(first, isNonNegative);
+    expect(opening, greaterThan(first));
+    expect(source.indexOf('await GStorage.init('), greaterThan(opening));
+  });
+
   test('Android 启动跳过桌面窗口初始化', () async {
     final port = _FakeDesktopWindowPort();
     await AppBootstrap(

@@ -1,3 +1,4 @@
+import 'package:kanyingyin/services/cloud/cloud_source_badge.dart';
 import 'package:kanyingyin/modules/cloud/cloud_file_entry.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/cloud/cloud_resource_tmdb_record.dart';
@@ -51,8 +52,13 @@ class CloudResourceMediaLibraryAdapter {
         .whereType<CloudMediaIndexItem>()
         .toList(growable: false);
     final firstItem = indexed.firstOrNull;
-    final metadata = group.workRecord?.metadata;
     final legacy = group.record;
+    final confidence =
+        legacy?.sourceId == source.id ? legacy?.verifiedConfidence : null;
+    final metadata = group.workRecord?.metadata ??
+        (confidence == null
+            ? null
+            : legacy?.toMetadata(matchConfidence: confidence));
     final seasonNumber =
         group.seasonNumber ?? group.seasonMetadata?.seasonNumber;
     final posterOverride =
@@ -107,6 +113,10 @@ class CloudResourceMediaLibraryAdapter {
       sourceKind: MediaSourceKind.cloud,
       sourceId: source.id,
       sourceName: source.name,
+      sourceBadge:
+          source.badgeForPath(group.videos.firstOrNull?.remotePath ?? ''),
+      sourceDescription: source.badgeDescription(
+          source.badgeForPath(group.videos.firstOrNull?.remotePath ?? '')),
       isAvailable: source.enabled,
       mediaType: metadata?.mediaType ??
           legacy?.mediaType ??

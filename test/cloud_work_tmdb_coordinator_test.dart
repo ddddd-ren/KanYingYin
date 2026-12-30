@@ -17,6 +17,43 @@ import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 
 void main() {
+  test('同一目录的两部连号剧只继承各自标题匹配的人工结果', () async {
+    final fixture = _Fixture(apiKey: '');
+    final old = _work('old', rootPath: '/动漫', displayTitle: '火影忍者');
+    final original =
+        _work('numbered-original', rootPath: '/动漫', displayTitle: '火影忍者');
+    final sequel =
+        _work('numbered-sequel', rootPath: '/动漫', displayTitle: '火影忍者疾风传');
+    await fixture.repository.upsert(
+        _workRecord(old, origin: TmdbMatchOrigin.manual, ruleVersion: 1));
+    await fixture.coordinator.loadAndSchedule(_tree([original, sequel]));
+    expect((await fixture.repository.get(original.workKey))?.tmdbMatchOrigin,
+        TmdbMatchOrigin.manual);
+    expect(await fixture.repository.get(sequel.workKey), isNull);
+    await fixture.coordinator.loadAndSchedule(_tree([original, sequel]));
+    expect(await fixture.repository.get(sequel.workKey), isNull);
+  });
+
+  test('恢复 84 部作品按来源只读写一次，再次恢复不重复保存', () async {
+    final storage = _CountingStorage();
+    final index = CloudMediaIndexRepository(storage: storage);
+    final fixture = _Fixture(indexRepository: index, apiKey: '');
+    final works = List.generate(84, (i) => _work('work-$i'));
+    await index.replaceSource('quark-a', works.map(_indexItem).toList(),
+        const {}, const {}, const ['/影视']);
+    await fixture.repository.upsertAll(works.map((work) => _workRecord(work,
+        origin: TmdbMatchOrigin.manual, ruleVersion: currentTmdbRuleVersion)));
+    storage.reads = storage.writes = 0;
+    await fixture.coordinator.loadAndSchedule(_tree(works));
+    expect((storage.reads, storage.writes), (1, 1));
+    await fixture.coordinator.loadAndSchedule(_tree(works));
+    expect((storage.reads, storage.writes), (2, 1));
+    final items = await index.getBySource('quark-a');
+    expect(items, hasLength(84));
+    expect(items.every((item) => item.tmdbId == 42), isTrue);
+    expect(fixture.client.searchCalls, 0);
+  });
+
   test('重新识别时服务异常保留旧匹配资料', () async {
     final fixture = _Fixture(searchThrows: true);
     final work = _work('previous');
@@ -40,6 +77,22 @@ void main() {
     final saved = await fixture.repository.get(work.workKey);
     expect(saved?.status, CloudWorkTmdbStatus.matched);
     expect(saved?.tmdbMatchOrigin, TmdbMatchOrigin.manual);
+  });
+
+  test('第三部作品在等待空闲名额时已手动匹配，跳过旧任务并完成进度', () async {
+    final fixture = _Fixture();
+    final works = [_work('first'), _work('second'), _work('last')];
+    final manual = _workRecord(works.last,
+        origin: TmdbMatchOrigin.manual, ruleVersion: currentTmdbRuleVersion);
+    Future<CloudWorkTmdbSelectionOutcome>? selection;
+    fixture.client.beforeSearch = () async {
+      await (selection ??=
+          fixture.coordinator.selectCandidate(works.last, manual.metadata!));
+    };
+    await fixture.coordinator.loadAndSchedule(_tree(works));
+    final saved = await fixture.repository.get(works.last.workKey);
+    expect(saved?.tmdbMatchOrigin, TmdbMatchOrigin.manual);
+    expect(fixture.coordinator.completedCount, 3);
   });
 
   test('同作品旧文件记录一致时迁移一次且不重复请求 TMDB', () async {
@@ -641,6 +694,23 @@ void main() {
     );
     expect(fixture.client.searchCalls, 0);
   });
+}
+
+class _CountingStorage extends MemoryCloudMediaIndexStorage {
+  int reads = 0;
+  int writes = 0;
+
+  @override
+  Future<Map<String, Object?>> read() {
+    reads++;
+    return super.read();
+  }
+
+  @override
+  Future<void> write(Map<String, Object?> value) {
+    writes++;
+    return super.write(value);
+  }
 }
 
 class _Fixture {

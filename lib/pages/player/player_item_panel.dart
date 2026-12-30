@@ -547,7 +547,10 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
   Widget get bottomControlWidget {
     return Observer(builder: (context) {
       final networkSpeedText = PlayerNetworkSpeedPresenter.present(
-          videoPageController.relayStatus?.bytesPerSecond);
+          videoPageController.relayStatus?.bytesPerSecond,
+          route: playerController.cloudSubtitleSession.value?.route,
+          buffered: playerController.buffer - playerController.currentPosition,
+          speed: playerController.playerSpeed);
       return SafeArea(
         top: false,
         bottom: videoPageController.isFullscreen,
@@ -623,6 +626,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                   padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
                   child: Text(
                     networkSpeedText,
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: Colors.white70,
                       fontSize: 12,

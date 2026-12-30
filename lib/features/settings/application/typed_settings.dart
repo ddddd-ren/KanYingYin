@@ -38,6 +38,7 @@ class TypedSettings {
 }
 
 class SettingBoxKey {
+  static const liveFullscreen = 'windowsLiveFullscreen';
   static const String hAenable = 'hAenable',
       hardwareDecoder = 'hardwareDecoder',
       androidHardwareDecoder = 'androidHardwareDecoder',
@@ -100,6 +101,9 @@ class SettingBoxKey {
       preferredAudioLanguage = 'preferredAudioLanguage',
       preferredSubtitleLanguage = 'preferredSubtitleLanguage',
       cloudSources = 'cloudSources',
+      cloudWallDisplay = 'cloudWallDisplay',
+      cloudMergeWorks = 'cloudMergeWorks',
+      cloudVideoInfo = 'cloudVideoInfo',
       cloudMediaIndex = 'cloudMediaIndex',
       cloudPosterHiddenVideos = 'cloudPosterHiddenVideos',
       cloudResourceTmdbRecords = 'cloudResourceTmdbRecords',

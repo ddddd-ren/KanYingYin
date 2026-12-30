@@ -9,6 +9,8 @@ class TmdbEpisodeMetadata {
     required this.id,
     required this.episodeNumber,
     required this.name,
+    this.aliases = const <String>[],
+    this.runtime,
     this.overview,
     this.airDate,
     this.stillUrl,
@@ -21,6 +23,8 @@ class TmdbEpisodeMetadata {
       id: _asInt(json['id']),
       episodeNumber: _asInt(json['episodeNumber']),
       name: json['name'] as String? ?? '',
+      aliases: _asStringList(json['aliases']),
+      runtime: _asNullableInt(json['runtime']),
       overview: _asString(json['overview']),
       airDate: _asString(json['airDate']),
       stillUrl: _asString(json['stillUrl']),
@@ -32,6 +36,8 @@ class TmdbEpisodeMetadata {
   final int id;
   final int episodeNumber;
   final String name;
+  final List<String> aliases;
+  final int? runtime;
   final String? overview;
   final String? airDate;
   final String? stillUrl;
@@ -42,6 +48,8 @@ class TmdbEpisodeMetadata {
         'id': id,
         'episodeNumber': episodeNumber,
         'name': name,
+        if (aliases.isNotEmpty) 'aliases': aliases,
+        if (runtime != null) 'runtime': runtime,
         if (overview != null) 'overview': overview,
         if (airDate != null) 'airDate': airDate,
         if (stillUrl != null) 'stillUrl': stillUrl,
@@ -50,7 +58,10 @@ class TmdbEpisodeMetadata {
       };
 
   TmdbEpisodeMetadata copyWith({
+    int? id,
     String? name,
+    List<String>? aliases,
+    int? runtime,
     String? overview,
     String? airDate,
     String? stillUrl,
@@ -58,9 +69,11 @@ class TmdbEpisodeMetadata {
     TmdbImageOverride? imageOverride,
   }) {
     return TmdbEpisodeMetadata(
-      id: id,
+      id: id ?? this.id,
       episodeNumber: episodeNumber,
       name: name ?? this.name,
+      aliases: aliases ?? this.aliases,
+      runtime: runtime ?? this.runtime,
       overview: overview ?? this.overview,
       airDate: airDate ?? this.airDate,
       stillUrl: stillUrl ?? this.stillUrl,
@@ -76,6 +89,8 @@ class TmdbEpisodeMetadata {
             id == other.id &&
             episodeNumber == other.episodeNumber &&
             name == other.name &&
+            _listsEqual(aliases, other.aliases) &&
+            runtime == other.runtime &&
             overview == other.overview &&
             airDate == other.airDate &&
             stillUrl == other.stillUrl &&
@@ -88,6 +103,8 @@ class TmdbEpisodeMetadata {
         id,
         episodeNumber,
         name,
+        Object.hashAll(aliases),
+        runtime,
         overview,
         airDate,
         stillUrl,
@@ -102,6 +119,8 @@ class TmdbSeasonMetadata {
     required this.seasonNumber,
     required this.name,
     required this.episodeCount,
+    this.aliases = const <String>[],
+    this.needsRetry = false,
     this.overview,
     this.airDate,
     this.posterUrl,
@@ -113,9 +132,11 @@ class TmdbSeasonMetadata {
   factory TmdbSeasonMetadata.fromJson(Map<String, dynamic> json) {
     return TmdbSeasonMetadata(
       id: _asInt(json['id']),
-      seasonNumber: _asInt(json['seasonNumber']),
+      seasonNumber: parseNumber(json['seasonNumber']) ?? -1,
       name: json['name'] as String? ?? '',
       episodeCount: _asInt(json['episodeCount']),
+      aliases: _asStringList(json['aliases']),
+      needsRetry: json['needsRetry'] == true,
       overview: _asString(json['overview']),
       airDate: _asString(json['airDate']),
       posterUrl: _asString(json['posterUrl']),
@@ -138,6 +159,8 @@ class TmdbSeasonMetadata {
   final int seasonNumber;
   final String name;
   final int episodeCount;
+  final List<String> aliases;
+  final bool needsRetry;
   final String? overview;
   final String? airDate;
   final String? posterUrl;
@@ -145,11 +168,23 @@ class TmdbSeasonMetadata {
   final List<TmdbEpisodeMetadata> episodes;
   final TmdbImageOverride imageOverride;
 
+  /// 第 0 季是正式的特别篇，缺失或非法的季号不能归到该季。
+  static int? parseNumber(Object? value) {
+    final number = value is int
+        ? value
+        : value is String
+            ? int.tryParse(value.trim(), radix: 10)
+            : null;
+    return number != null && number >= 0 ? number : null;
+  }
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,
         'seasonNumber': seasonNumber,
         'name': name,
         'episodeCount': episodeCount,
+        if (aliases.isNotEmpty) 'aliases': aliases,
+        if (needsRetry) 'needsRetry': true,
         if (overview != null) 'overview': overview,
         if (airDate != null) 'airDate': airDate,
         if (posterUrl != null) 'posterUrl': posterUrl,
@@ -162,8 +197,11 @@ class TmdbSeasonMetadata {
       };
 
   TmdbSeasonMetadata copyWith({
+    int? id,
     String? name,
     int? episodeCount,
+    List<String>? aliases,
+    bool? needsRetry,
     String? overview,
     String? airDate,
     String? posterUrl,
@@ -173,10 +211,12 @@ class TmdbSeasonMetadata {
     TmdbImageOverride? imageOverride,
   }) {
     return TmdbSeasonMetadata(
-      id: id,
+      id: id ?? this.id,
       seasonNumber: seasonNumber,
       name: name ?? this.name,
       episodeCount: episodeCount ?? this.episodeCount,
+      aliases: aliases ?? this.aliases,
+      needsRetry: needsRetry ?? this.needsRetry,
       overview: overview ?? this.overview,
       airDate: airDate ?? this.airDate,
       posterUrl: posterUrl ?? this.posterUrl,
@@ -197,6 +237,8 @@ class TmdbSeasonMetadata {
             seasonNumber == other.seasonNumber &&
             name == other.name &&
             episodeCount == other.episodeCount &&
+            _listsEqual(aliases, other.aliases) &&
+            needsRetry == other.needsRetry &&
             overview == other.overview &&
             airDate == other.airDate &&
             posterUrl == other.posterUrl &&
@@ -211,6 +253,8 @@ class TmdbSeasonMetadata {
         seasonNumber,
         name,
         episodeCount,
+        Object.hashAll(aliases),
+        needsRetry,
         overview,
         airDate,
         posterUrl,
@@ -218,6 +262,134 @@ class TmdbSeasonMetadata {
         Object.hashAll(episodes),
         imageOverride,
       );
+}
+
+/// TMDB 的另一套编排。保留原始排序，标准季集号用于回查同一集。
+class TmdbEpisodeGroupEntry {
+  const TmdbEpisodeGroupEntry({
+    required this.episodeId,
+    required this.seasonNumber,
+    required this.episodeNumber,
+    required this.groupOrder,
+    required this.order,
+    this.groupName = '',
+  });
+
+  final int episodeId;
+  final int seasonNumber;
+  final int episodeNumber;
+  final int groupOrder;
+  final int order;
+  final String groupName;
+
+  static TmdbEpisodeGroupEntry? tryParse(Map<Object?, Object?> json) {
+    final episodeId = _asInt(json['episodeId']);
+    final seasonNumber = TmdbSeasonMetadata.parseNumber(json['seasonNumber']);
+    final episodeNumber = _asInt(json['episodeNumber']);
+    final groupOrder = TmdbSeasonMetadata.parseNumber(json['groupOrder']);
+    final order = TmdbSeasonMetadata.parseNumber(json['order']);
+    if (episodeId <= 0 ||
+        seasonNumber == null ||
+        episodeNumber <= 0 ||
+        groupOrder == null ||
+        order == null) {
+      return null;
+    }
+    return TmdbEpisodeGroupEntry(
+      episodeId: episodeId,
+      seasonNumber: seasonNumber,
+      episodeNumber: episodeNumber,
+      groupOrder: groupOrder,
+      order: order,
+      groupName: _asString(json['groupName']) ?? '',
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+        'episodeId': episodeId,
+        'seasonNumber': seasonNumber,
+        'episodeNumber': episodeNumber,
+        'groupOrder': groupOrder,
+        'order': order,
+        if (groupName.isNotEmpty) 'groupName': groupName,
+      };
+
+  @override
+  bool operator ==(Object other) =>
+      other is TmdbEpisodeGroupEntry &&
+      episodeId == other.episodeId &&
+      seasonNumber == other.seasonNumber &&
+      episodeNumber == other.episodeNumber &&
+      groupOrder == other.groupOrder &&
+      order == other.order &&
+      groupName == other.groupName;
+
+  @override
+  int get hashCode => Object.hash(
+      episodeId, seasonNumber, episodeNumber, groupOrder, order, groupName);
+}
+
+class TmdbEpisodeGroup {
+  const TmdbEpisodeGroup({
+    required this.id,
+    required this.name,
+    required this.type,
+    this.episodeCount,
+    this.groupCount,
+    this.entries = const <TmdbEpisodeGroupEntry>[],
+  });
+
+  factory TmdbEpisodeGroup.fromJson(Map<Object?, Object?> json) {
+    final entries = json['entries'];
+    return TmdbEpisodeGroup(
+      id: _asString(json['id']) ?? '',
+      name: _asString(json['name']) ?? '',
+      type: _asInt(json['type']),
+      episodeCount: TmdbSeasonMetadata.parseNumber(
+          json['episodeCount'] ?? json['episode_count']),
+      groupCount: TmdbSeasonMetadata.parseNumber(
+          json['groupCount'] ?? json['group_count']),
+      entries: entries is List
+          ? entries
+              .whereType<Map<Object?, Object?>>()
+              .map(TmdbEpisodeGroupEntry.tryParse)
+              .nonNulls
+              .toList(growable: false)
+          : const [],
+    );
+  }
+
+  final String id;
+  final String name;
+  final int type;
+  final int? episodeCount;
+  final int? groupCount;
+  final List<TmdbEpisodeGroupEntry> entries;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'name': name,
+        'type': type,
+        if (episodeCount != null) 'episodeCount': episodeCount,
+        if (groupCount != null) 'groupCount': groupCount,
+        if (entries.isNotEmpty)
+          'entries':
+              entries.map((entry) => entry.toJson()).toList(growable: false),
+      };
+
+  @override
+  bool operator ==(Object other) =>
+      other is TmdbEpisodeGroup &&
+      id == other.id &&
+      name == other.name &&
+      type == other.type &&
+      episodeCount == other.episodeCount &&
+      groupCount == other.groupCount &&
+      _listsEqual(entries, other.entries);
+
+  @override
+  int get hashCode => Object.hash(
+      id, name, type, episodeCount, groupCount, Object.hashAll(entries));
 }
 
 class TmdbPersonMetadata {
@@ -345,6 +517,7 @@ class TmdbMetadata {
   final String? originalTitle;
   final String? overview;
   final String? releaseDate;
+  final String? originalLanguage;
   final double? rating;
   final double? popularity;
   final int? voteCount;
@@ -355,6 +528,7 @@ class TmdbMetadata {
   final double matchConfidence;
   final List<String> genres;
   final List<TmdbSeasonMetadata> seasons;
+  final List<TmdbEpisodeGroup> episodeGroups;
   final List<TmdbPersonMetadata> cast;
   final List<TmdbPersonMetadata> directors;
   final List<TmdbSimilarMetadata> similar;
@@ -371,6 +545,7 @@ class TmdbMetadata {
     this.originalTitle,
     this.overview,
     this.releaseDate,
+    this.originalLanguage,
     this.rating,
     this.popularity,
     this.voteCount,
@@ -378,6 +553,7 @@ class TmdbMetadata {
     this.backdropUrl,
     this.genres = const <String>[],
     this.seasons = const <TmdbSeasonMetadata>[],
+    this.episodeGroups = const <TmdbEpisodeGroup>[],
     this.cast = const <TmdbPersonMetadata>[],
     this.directors = const <TmdbPersonMetadata>[],
     this.similar = const <TmdbSimilarMetadata>[],
@@ -396,6 +572,7 @@ class TmdbMetadata {
       originalTitle: _asString(json['originalTitle']),
       overview: _asString(json['overview']),
       releaseDate: _asString(json['releaseDate']),
+      originalLanguage: _asString(json['originalLanguage']),
       rating: _asDouble(json['rating']),
       popularity: _asDouble(json['popularity']),
       voteCount: _asNullableInt(json['voteCount']),
@@ -418,8 +595,16 @@ class TmdbMetadata {
                   Map<String, dynamic>.from(item),
                 ),
               )
+              .where((season) => season.seasonNumber >= 0)
               .toList(growable: false)
           : const <TmdbSeasonMetadata>[],
+      episodeGroups: json['episodeGroups'] is List
+          ? (json['episodeGroups'] as List)
+              .whereType<Map<Object?, Object?>>()
+              .map(TmdbEpisodeGroup.fromJson)
+              .where((group) => group.id.isNotEmpty && group.entries.isNotEmpty)
+              .toList(growable: false)
+          : const <TmdbEpisodeGroup>[],
       cast: _peopleFromJson(json['cast']),
       directors: _peopleFromJson(json['directors']),
       similar: _similarFromJson(
@@ -439,6 +624,7 @@ class TmdbMetadata {
       if (originalTitle != null) 'originalTitle': originalTitle,
       if (overview != null) 'overview': overview,
       if (releaseDate != null) 'releaseDate': releaseDate,
+      if (originalLanguage != null) 'originalLanguage': originalLanguage,
       if (rating != null) 'rating': rating,
       if (popularity != null) 'popularity': popularity,
       if (voteCount != null) 'voteCount': voteCount,
@@ -450,6 +636,9 @@ class TmdbMetadata {
       if (genres.isNotEmpty) 'genres': genres,
       if (seasons.isNotEmpty)
         'seasons': seasons.map((item) => item.toJson()).toList(growable: false),
+      if (episodeGroups.isNotEmpty)
+        'episodeGroups':
+            episodeGroups.map((item) => item.toJson()).toList(growable: false),
       if (cast.isNotEmpty)
         'cast': cast.map((item) => item.toJson()).toList(growable: false),
       if (directors.isNotEmpty)
@@ -467,6 +656,7 @@ class TmdbMetadata {
     String? originalTitle,
     String? overview,
     String? releaseDate,
+    String? originalLanguage,
     double? rating,
     double? popularity,
     int? voteCount,
@@ -477,6 +667,7 @@ class TmdbMetadata {
     double? matchConfidence,
     List<String>? genres,
     List<TmdbSeasonMetadata>? seasons,
+    List<TmdbEpisodeGroup>? episodeGroups,
     List<TmdbPersonMetadata>? cast,
     List<TmdbPersonMetadata>? directors,
     List<TmdbSimilarMetadata>? similar,
@@ -490,6 +681,7 @@ class TmdbMetadata {
       originalTitle: originalTitle ?? this.originalTitle,
       overview: overview ?? this.overview,
       releaseDate: releaseDate ?? this.releaseDate,
+      originalLanguage: originalLanguage ?? this.originalLanguage,
       rating: rating ?? this.rating,
       popularity: popularity ?? this.popularity,
       voteCount: voteCount ?? this.voteCount,
@@ -500,6 +692,7 @@ class TmdbMetadata {
       matchConfidence: matchConfidence ?? this.matchConfidence,
       genres: genres ?? this.genres,
       seasons: seasons ?? this.seasons,
+      episodeGroups: episodeGroups ?? this.episodeGroups,
       cast: cast ?? this.cast,
       directors: directors ?? this.directors,
       similar: similar ?? this.similar,
@@ -518,6 +711,7 @@ class TmdbMetadata {
             originalTitle == other.originalTitle &&
             overview == other.overview &&
             releaseDate == other.releaseDate &&
+            originalLanguage == other.originalLanguage &&
             rating == other.rating &&
             popularity == other.popularity &&
             voteCount == other.voteCount &&
@@ -528,6 +722,7 @@ class TmdbMetadata {
             matchConfidence == other.matchConfidence &&
             _listsEqual(genres, other.genres) &&
             _listsEqual(seasons, other.seasons) &&
+            _listsEqual(episodeGroups, other.episodeGroups) &&
             _listsEqual(cast, other.cast) &&
             _listsEqual(directors, other.directors) &&
             _listsEqual(similar, other.similar) &&
@@ -543,6 +738,7 @@ class TmdbMetadata {
         originalTitle,
         overview,
         releaseDate,
+        originalLanguage,
         rating,
         popularity,
         voteCount,
@@ -553,6 +749,7 @@ class TmdbMetadata {
         matchConfidence,
         Object.hashAll(genres),
         Object.hashAll(seasons),
+        Object.hashAll(episodeGroups),
         Object.hashAll(cast),
         Object.hashAll(directors),
         Object.hashAll(similar),

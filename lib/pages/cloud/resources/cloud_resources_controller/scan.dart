@@ -40,14 +40,20 @@ mixin _CloudScanMixin on _CloudResourcesControllerBase {
             snapshot, _minRecognizedVideoSizeBytesProvider()));
     _mediaTree = tree;
     _works = tree.works;
-    final repairs = CloudNumberedEpisodes.repairs(scopedItems, _works);
-    if (repairs.isNotEmpty &&
-        scopedItems.any((item) =>
-            item.mediaType == CloudMediaType.episode &&
-            item.tmdbId != null &&
-            repairs.containsKey(item.remotePath))) {
+    final repairs = {...CloudNumberedEpisodes.repairs(scopedItems, _works)};
+    final legacy = {
+      for (final item in scopedItems)
+        if (!item.manualEpisodeOverride &&
+            item.recognitionVersion < CloudMediaIndexItem.currentRecognitionVersion)
+          item.remotePath: item,
+    };
+    if (legacy.isNotEmpty || repairs.isNotEmpty) {
       try {
-        await _episodeMatchService.applySavedAssignments(source.id, repairs);
+        final candidates = {...legacy, ...repairs};
+        await _episodeMatchService.applySavedAssignments(source.id, candidates);
+        for (final item in candidates.values.where((item) => item.manualEpisodeOverride)) {
+          repairs[item.remotePath] = item;
+        }
       } on Object {
         // 无法确认人工规则时，只处理原本没有季集的独立电影。
         for (final item in scopedItems) {
@@ -99,7 +105,9 @@ mixin _CloudScanMixin on _CloudResourcesControllerBase {
               old.displayName == current.displayName &&
               old.seasonNumber == current.seasonNumber &&
               old.episodeNumber == current.episodeNumber &&
-              current.absoluteEpisodeNumber == null;
+              old.manualEpisodeOverride == current.manualEpisodeOverride &&
+              old.episodeMatchPending == current.episodeMatchPending &&
+              old.absoluteEpisodeNumber == current.absoluteEpisodeNumber;
         }, (current) => repairs[current.remotePath]!);
       } on Object {
         // 磁盘写入失败时保留本次内存中的正确分组，下次加载再试。

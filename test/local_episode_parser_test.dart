@@ -28,6 +28,19 @@ void main() {
     expect(info.displayTitle, '\u7b2c 08 \u96c6  \u5317\u65b9\u8bf8\u56fd');
   });
 
+  test('LocalEpisodeParser 支持省略首位的十百千集数', () {
+    for (final (name, episode) in <(String, int)>[
+      ('作品 第十集.mkv', 10),
+      ('作品 第百集.mkv', 100),
+      ('作品 第千集.mkv', 1000),
+    ]) {
+      final info = parser.parse(name);
+
+      expect(info, isNotNull, reason: name);
+      expect(info!.episodeNumber, episode, reason: name);
+    }
+  });
+
   test('LocalEpisodeParser parses bracketed episode names', () {
     final info = parser.parse('[Fansub] Bang Dream [03].mp4');
 
@@ -35,6 +48,39 @@ void main() {
     expect(info!.seriesName, 'Bang Dream');
     expect(info.episodeNumber, 3);
     expect(info.releaseGroup, 'Fansub');
+  });
+
+  test('LocalEpisodeParser 从组合方括号名称读取剧名和集数', () {
+    final cases = <({String name, String series, int episode})>[
+      (
+        name: '[DAY][轟轟戦隊ボウケンジャー][Task.9 折鶴の忍者].mkv',
+        series: '轟轟戦隊ボウケンジャー',
+        episode: 9,
+      ),
+      (
+        name: '[ZIIT×DAY][獣拳戦隊ゲキレンジャー][修行その 09 ケナケナの女].mkv',
+        series: '獣拳戦隊ゲキレンジャー',
+        episode: 9,
+      ),
+      (
+        name: '[DAY&DBD-Raws][爆竜戦隊アバレンジャー][第50話 アバレた数だけ].mkv',
+        series: '爆竜戦隊アバレンジャー',
+        episode: 50,
+      ),
+      (
+        name: '[DAY][侍戦隊シンケンジャー][第四十幕 御大将出陣].mkv',
+        series: '侍戦隊シンケンジャー',
+        episode: 40,
+      ),
+    ];
+
+    for (final item in cases) {
+      final info = parser.parse(item.name);
+
+      expect(info, isNotNull, reason: item.name);
+      expect(info!.seriesName, item.series, reason: item.name);
+      expect(info.episodeNumber, item.episode, reason: item.name);
+    }
   });
 
   test('LocalEpisodeParser uses bracketed episode after release tags', () {
@@ -66,6 +112,34 @@ void main() {
     expect(info!.seriesName, 'Frieren');
     expect(info.seasonNumber, 2);
     expect(info.episodeNumber, 3);
+  });
+
+  test('第零季、特别篇目录和正季中的 OAD 均单独识别，缺少集号时保留标题', () {
+    for (final path in [
+      r'D:\剧集\Show\Season 00\02.mkv',
+      r'D:\剧集\Show\Specials\OVA 02.mkv',
+      r'D:\剧集\Show\第零季\第2集.mkv',
+      r'D:\剧集\Show\Season 1\Show.OAD02.mkv',
+      r'D:\剧集\Show\Show.S00E02.mkv',
+    ]) {
+      final info = parser.parse(path);
+      expect(info?.seriesName, 'Show', reason: path);
+      expect(info?.seasonNumber, 0, reason: path);
+      expect(info?.episodeNumber, 2, reason: path);
+      expect(info?.episodeLabel, 'S00E02', reason: path);
+    }
+    final unnumbered = parser.parse(r'D:\剧集\Show\特别篇\起点.mkv');
+    expect(unnumbered?.seriesName, 'Show');
+    expect(unnumbered?.seasonNumber, 0);
+    expect(unnumbered?.episodeNumber, isNull);
+    expect(unnumbered?.episodeTitle, '起点');
+  });
+
+  test('独立集号从带剧名的季度目录取作品名，略过更上层的特别篇字样', () {
+    final info = parser.parse(r'D:\Specials\剧集\Show 第二季\02.mkv');
+    expect(info?.seriesName, 'Show');
+    expect(info?.seasonNumber, 2);
+    expect(info?.episodeNumber, 2);
   });
 
   test('LocalEpisodeParser parses Chinese season and episode names', () {

@@ -9,7 +9,9 @@ import 'package:kanyingyin/modules/cloud/cloud_episode_match_rule.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/cloud/cloud_series_match_rule.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
+import 'package:kanyingyin/modules/cloud/cloud_work_tmdb_record.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_resource_collection.dart';
 import 'package:kanyingyin/providers/cloud_library_controller.dart';
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 import 'package:kanyingyin/repositories/cloud_episode_match_rule_repository.dart';
@@ -17,11 +19,15 @@ import 'package:kanyingyin/repositories/cloud_source_repository.dart';
 import 'package:kanyingyin/repositories/cloud_series_match_rule_repository.dart';
 import 'package:kanyingyin/services/cloud/cloud_credential_store.dart';
 import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
+import 'package:kanyingyin/services/cloud/cloud_episode_binding.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_indexer.dart';
+import 'package:kanyingyin/services/cloud/cloud_work_tmdb_service.dart';
 import 'package:kanyingyin/services/cloud/cloud_subtitle_cache.dart';
 import 'package:kanyingyin/services/cloud/cloud_subtitle_session.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_transport.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_episode_matcher.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
@@ -32,6 +38,187 @@ void main() {
     baseUrl: 'https://drive.example.com',
     rootPaths: <String>['/动漫'],
   );
+
+  test('扫描后按全季资料分开重新编号的篇章、特别篇和待确认文件，重扫保留真实路径', () async {
+    final repository = CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final indexer = CloudMediaIndexer(repository: repository);
+    const root = '/动漫/魔神英雄传';
+    const chapters = ['魔神英雄传', '魔神英雄传2', '超魔神英雄传'];
+    final entries = {
+      '/动漫': [_dir('show', root)],
+      root: [
+        for (final chapter in [...chapters, 'OVA', '不明篇章'])
+          _dir(chapter, '$root/$chapter'),
+      ],
+      for (final (i, chapter) in chapters.indexed)
+        '$root/$chapter': [
+          for (var n = 1; n <= i + 2; n++)
+            _file('$chapter-$n', '$root/$chapter/0$n.mkv', size: _videoSize),
+        ],
+      '$root/OVA': [
+        _file('ova', '$root/OVA/OVA 01.mkv', size: _videoSize),
+        _file('extra', '$root/OVA/OVA 99.mkv', size: _videoSize),
+      ],
+      '$root/不明篇章': [_file('unknown', '$root/不明篇章/01.mkv', size: _videoSize)],
+    };
+    await indexer.scan(source: source, client: _FakeCloudClient(entries));
+    final scanned = await repository.getBySource(source.id);
+    expect(scanned, hasLength(12));
+    expect(scanned.map((item) => item.workKey).toSet(), hasLength(1));
+    final workKey = scanned.first.workKey!;
+    final metadata = TmdbMetadata(
+      id: 73, mediaType: TmdbMediaType.tv, title: '魔神英雄传',
+      language: 'zh-CN', matchedAt: DateTime.utc(2026), matchConfidence: 1,
+      seasons: [
+        for (var season = 0; season <= 3; season++)
+          TmdbSeasonMetadata(
+            id: 100 + season, seasonNumber: season, episodeCount: season + 1,
+            name: season == 3 ? chapters.last : '第 $season 季',
+            episodes: [
+              for (var n = 1; n <= season + 1; n++)
+                TmdbEpisodeMetadata(id: season * 100 + n, episodeNumber: n, name: '标题 $season-$n'),
+            ],
+          ),
+      ],
+    );
+    final record = CloudWorkTmdbRecord.matched(
+      sourceId: source.id, workKey: workKey, workRootId: 'show', workRootPath: root,
+      remoteName: '魔神英雄传', metadata: metadata, checkedAt: DateTime.utc(2026),
+    );
+    await CloudWorkTmdbService.syncMatchedRecordsToIndex(
+        indexRepository: repository, sourceId: source.id, records: {workKey: record});
+    entries['$root/OVA']!.add(_file('new', '$root/OVA/OVA 98.mkv', size: _videoSize));
+    await indexer.scan(source: source, client: _FakeCloudClient(entries));
+    final items = await repository.getBySource(source.id);
+    final byId = {for (final item in items) item.remoteId: item};
+    for (final (i, chapter) in chapters.indexed) {
+      final file = byId['$chapter-1']!;
+      expect((file.seasonNumber, file.episodeNumber), (i + 1, 1), reason: chapter);
+      expect(file.displayName, contains('标题 ${i + 1}-1'));
+      expect(file.remotePath, '$root/$chapter/01.mkv');
+    }
+    expect((byId['ova']!.seasonNumber, byId['ova']!.episodeNumber), (0, 1));
+    for (final id in ['unknown', 'extra']) {
+      expect(byId[id]!.episodeMatchPending, isTrue);
+      expect(byId[id]!.displayName, byId[id]!.remoteName);
+    }
+    final groups = CloudResourceCollectionGrouper().group(
+      items: items, recordsByWorkKey: {workKey: record}, query: '',
+    ).groups;
+    expect(groups.map((group) => group.seasonNumber), unorderedEquals([null, 0, 1, 2, 3]));
+    expect(groups.every((group) => group.isSeries && group.versions.isEmpty), isTrue);
+    expect(groups.expand((g) => g.videos).map((v) => v.id).toSet(), byId.keys.toSet());
+  });
+
+  test('无编号龙水、XY 特别篇第三章和 OVA 只按本作品的目录与单集资料匹配', () async {
+    final repository = CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final indexer = CloudMediaIndexer(repository: repository);
+    const examples = [
+      ('石纪元', '[Dr. Stone Ryuusui][1080p].mkv', 'Ryusui', 3),
+      ('宝可梦', '[Pocket Monsters XY Special][Mega Evolution ~Act III~].mkv', 'Mega Evolution Special III', 42),
+      ('埃罗芒阿老师', '[OVA][02].mkv', '附篇', 2),
+    ];
+    await indexer.scan(source: source, client: _FakeCloudClient({
+      '/动漫': [for (final (title, _, _, _) in examples) _dir(title, '/动漫/$title')],
+      for (final (title, file, _, _) in examples)
+        '/动漫/$title': [
+          _file(title, '/动漫/$title/$file', size: _videoSize),
+          _dir('regular-$title', '/动漫/$title/Season 1'),
+          if (title == '石纪元') _dir('new-world', '/动漫/$title/Dr. Stone New World'),
+        ],
+      for (final (title, _, _, _) in examples)
+        '/动漫/$title/Season 1': [_file('episode-$title', '/动漫/$title/Season 1/01.mkv', size: _videoSize)],
+      '/动漫/石纪元/Dr. Stone New World': [
+        _file('new-world-1', '/动漫/石纪元/Dr. Stone New World/01.mkv', size: _videoSize),
+        _file('new-world-2', '/动漫/石纪元/Dr. Stone New World/02.mkv', size: _videoSize),
+      ],
+    }));
+    final scanned = await repository.getBySource(source.id);
+    for (final (i, (title, file, alias, expected)) in examples.indexed) {
+      final main = scanned.singleWhere((item) => item.remoteId == 'episode-$title');
+      final extra = scanned.singleWhere((item) => item.remoteId == title);
+      expect(extra.workKey, main.workKey, reason: file);
+      final metadata = TmdbMetadata(
+        id: 100 + i, mediaType: TmdbMediaType.tv, title: title,
+        language: 'zh-CN', matchedAt: DateTime.utc(2026), matchConfidence: 1,
+        seasons: [
+          TmdbSeasonMetadata(id: 12, seasonNumber: 0, name: '特别篇', episodeCount: expected,
+            episodes: [TmdbEpisodeMetadata(id: 123, episodeNumber: expected, name: '附篇标题', aliases: [alias])]),
+          const TmdbSeasonMetadata(id: 13, seasonNumber: 1, name: '第一季', episodeCount: 12),
+          if (title == '石纪元')
+            const TmdbSeasonMetadata(id: 15, seasonNumber: 3, name: 'New World', episodeCount: 22),
+        ],
+      );
+      final record = CloudWorkTmdbRecord.matched(
+        sourceId: source.id, workKey: main.workKey!, workRootId: title, workRootPath: '/动漫/$title',
+        remoteName: title, metadata: metadata, checkedAt: DateTime.utc(2026),
+      );
+      await CloudWorkTmdbService.syncMatchedRecordsToIndex(
+          indexRepository: repository, sourceId: source.id, records: {record.workKey: record});
+      final updated = (await repository.getBySource(source.id)).singleWhere((item) => item.remoteId == title);
+      expect((updated.seasonNumber, updated.episodeNumber), (0, expected), reason: file);
+      expect(updated.displayName, contains('附篇标题'));
+      expect(updated.remoteName, file);
+    }
+  });
+
+  test('修复特别篇时关闭集名仍按原始标题匹配，写入作品身份后再次映射会保留', () {
+    const item = CloudMediaIndexItem(
+      sourceId: 'openlist-a',
+      remoteId: 'ryusui',
+      remotePath: '/动漫/石纪元/[Dr. Stone Ryuusui][1080p].mkv',
+      name: '[Dr. Stone Ryuusui][1080p].mkv',
+      size: _videoSize,
+      modifiedAt: null,
+      seriesName: '石纪元',
+      mediaType: CloudMediaType.movie,
+    );
+    final catalog = TmdbMetadata(
+      id: 100,
+      mediaType: TmdbMediaType.tv,
+      title: '石纪元',
+      language: 'zh-CN',
+      matchedAt: DateTime.utc(2026),
+      matchConfidence: 1,
+      seasons: const [
+        TmdbSeasonMetadata(
+          id: 12,
+          seasonNumber: 0,
+          name: '特别篇',
+          episodeCount: 1,
+          episodes: [
+            TmdbEpisodeMetadata(id: 123, episodeNumber: 3, name: 'Ryusui'),
+          ],
+        ),
+      ],
+    );
+    final decisions = <String, TmdbEpisodeDecision>{};
+    final mapped = CloudEpisodeBinding.bind(
+      [item],
+      catalog,
+      options: const TmdbScrapeOptions.defaults().copyWith(scrapeEpisodeNames: false),
+      decisions: decisions,
+    ).single;
+    expect(decisions[item.remotePath]!.matchedByTitle, isTrue);
+    expect(decisions[item.remotePath]!.episode!.name, 'Ryusui');
+    expect((mapped.seasonNumber, mapped.episodeNumber), (0, 3));
+    expect(mapped.displayName, '石纪元 S00E03.mkv');
+    expect(mapped.remoteName, item.remoteName);
+
+    final assigned = mapped.withEpisodeMapping(
+      seasonNumber: 0,
+      episodeNumber: 3,
+      workKey: 'openlist-a|work|石纪元',
+      workRootId: 'show',
+      workRootPath: '/动漫/石纪元',
+      keepOriginal: false,
+    );
+    final rebound = CloudEpisodeBinding.bind([assigned], catalog).single;
+    expect(rebound.workKey, 'openlist-a|work|石纪元');
+    expect(rebound.workRootId, 'show');
+    expect(rebound.workRootPath, '/动漫/石纪元');
+    expect(rebound.displayName, '石纪元 S00E03 Ryusui.mkv');
+  });
 
   test('新增连号剧集时重扫保留已分季的集号和原始编号', () async {
     final repository =
@@ -578,7 +765,7 @@ void main() {
       );
     });
 
-    test('透明中字目录只统计实际视频并按上级作品第一季索引', () async {
+    test('透明中字目录只统计实际视频并保留上级作品名和未知季', () async {
       final repository =
           CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
       const workPath = '/动漫/正确剧名';
@@ -607,13 +794,13 @@ void main() {
       expect(items, hasLength(3));
       expect(items.map((item) => item.workKey).toSet(), hasLength(1));
       expect(items.map((item) => item.seriesName).toSet(), <String>{'正确剧名'});
-      expect(items.map((item) => item.seasonNumber).toSet(), <int?>{1});
+      expect(items.map((item) => item.seasonNumber).toSet(), <int?>{null});
       expect(
         items.map((item) => item.displayName),
         <String>[
-          '正确剧名 S01E01.mp4',
-          '正确剧名 S01E02.mp4',
-          '正确剧名 S01E03.mp4',
+          '01.mp4',
+          '02.mp4',
+          '03.mp4',
         ],
       );
     });
@@ -743,7 +930,7 @@ void main() {
         refreshed.map((item) => item.mediaType).toSet(),
         <CloudMediaType>{CloudMediaType.episode},
       );
-      expect(refreshed.map((item) => item.seasonNumber).toSet(), <int?>{1});
+      expect(refreshed.map((item) => item.seasonNumber).toSet(), <int?>{null});
       expect(
         refreshed.map((item) => item.episodeNumber).toList()..sort(),
         <int?>[for (var episode = 1; episode <= 13; episode++) episode],
@@ -885,7 +1072,7 @@ void main() {
       expect(item.tmdbGenres, <String>['悬疑']);
     });
 
-    test('没有季集证据的 OVA 和 Special 作为独立电影作品', () async {
+    test('没有季集资料的 OVA 和 Special 归入特别篇并保留原名待确认', () async {
       final repository =
           CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
       final client = _FakeCloudClient({
@@ -898,13 +1085,12 @@ void main() {
           .scan(source: source, client: client);
       final items = await repository.getBySource(source.id);
       expect(items, hasLength(2));
-      expect(items.every((item) => item.mediaType == CloudMediaType.movie),
-          isTrue);
-      expect(
-        items.map((item) => item.seriesName).toSet(),
-        <String>{'Show OVA 01', 'Show Special'},
-      );
-      expect(items.map((item) => item.workKey).toSet(), hasLength(2));
+      expect(items.every((item) => item.mediaType == CloudMediaType.special), isTrue);
+      expect(items.every((item) => item.seasonNumber == 0 &&
+          item.episodeNumber == null && item.episodeMatchPending &&
+          item.displayName == item.remoteName), isTrue);
+      expect(items.map((item) => item.seriesName).toSet(), {'Show'});
+      expect(items.map((item) => item.workKey).toSet(), hasLength(1));
     });
 
     test('剧场版版本写入同一电影键并保留发布标签', () async {

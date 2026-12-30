@@ -7,6 +7,71 @@ import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 void main() {
   const policy = TmdbScrapePolicy();
 
+  test('第 0 季和未编号特别篇覆盖单文件电影推断，只提取作品名', () {
+    for (final name in [
+      '三体.S00E03.幕后访谈.mkv',
+      '三体 第零季',
+      '三体 OVA 01',
+      '三体 特别篇 未知标题',
+      '三体 SP01',
+      '三体 Specials',
+      '三体 OAD.mkv',
+    ]) {
+      final plan = policy.build(
+        TmdbScrapeSubject(
+          stableKey: 'special',
+          titleCandidates: [name],
+          mediaEvidence: TmdbMediaEvidence.movie,
+        ),
+        const TmdbScrapeOptions.defaults(),
+      );
+      expect(plan.mediaTypes, [TmdbMediaType.tv], reason: name);
+      expect(plan.queries, ['三体'], reason: name);
+    }
+  });
+
+  test('只有特别篇标记时不拿标签或裸集号当作剧名，原始上级目录可提供标题', () {
+    for (final paths in [
+      <String>[],
+      [r'D:\剧集\三体\Specials\01.mkv'],
+    ]) {
+      final plan = policy.build(
+        TmdbScrapeSubject(
+          stableKey: 'special',
+          titleCandidates: const ['OVA 01', '01.mkv', 'SP', 'S00E01 访谈'],
+          sourceNames: paths,
+          seasonNumbers: const {0},
+        ),
+        const TmdbScrapeOptions.defaults(),
+      );
+      expect(plan.mediaTypes, [TmdbMediaType.tv]);
+      expect(plan.queries, paths.isEmpty ? <String>[] : ['三体']);
+    }
+  });
+
+  test('独立电影完整片名包含 OVA 或 Special 时保留原查询', () {
+    const subject = TmdbScrapeSubject(
+      stableKey: 'standalone',
+      titleCandidates: ['Re Zero OVA Memory Snow 2018', 'Special Delivery'],
+      mediaEvidence: TmdbMediaEvidence.movie,
+    );
+    final plan = policy.build(subject, const TmdbScrapeOptions.defaults());
+    expect(plan.mediaTypes, [TmdbMediaType.movie]);
+    expect(plan.queries, ['Re Zero OVA Memory Snow', 'Special Delivery']);
+  });
+
+  test('未编号特别篇的多语言标题保留假名、韩文和片名内部斜杠', () {
+    const subject = TmdbScrapeSubject(
+      stableKey: 'special',
+      titleCandidates: ['ぼっち・ざ・ろっく！', '괴물', 'Fate/stay night'],
+      seasonNumbers: {0},
+      mediaEvidence: TmdbMediaEvidence.movie,
+    );
+    final plan = policy.build(subject, const TmdbScrapeOptions.defaults());
+    expect(plan.mediaTypes, [TmdbMediaType.tv]);
+    expect(plan.queries, subject.titleCandidates);
+  });
+
   test('统一清理季集和发布规格并去重标题候选', () {
     const subject = TmdbScrapeSubject(
       stableKey: 'same-work',

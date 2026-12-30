@@ -79,7 +79,12 @@ class TmdbClientContextRegistry {
 }
 
 class TmdbClient
-    implements ITmdbClient, ITmdbClientCapabilities, ITmdbImageCapabilities {
+    implements
+        ITmdbClient,
+        ITmdbClientCapabilities,
+        ITmdbSeasonCatalogCapabilities,
+        ITmdbEpisodeGroupCapabilities,
+        ITmdbImageCapabilities {
   final String apiKey;
   Dio _dio;
   final TmdbDioFactory? _dioFactory;
@@ -253,38 +258,149 @@ class TmdbClient
     if (cache != null) {
       return cache.getOrLoad<TmdbSeasonMetadata>(
         _seasonCacheKey(id, seasonNumber, language),
-        () => _seasonDetailsUncached(id, seasonNumber, language: language),
+        () => seasonCatalog(id, seasonNumber, language: language),
         kind: TmdbScrapeCacheKind.details,
       );
     }
-    return _seasonDetailsUncached(id, seasonNumber, language: language);
+    return seasonCatalog(id, seasonNumber, language: language);
   }
 
-  Future<TmdbSeasonMetadata> _seasonDetailsUncached(
+  @override
+  Future<TmdbSeasonMetadata> seasonCatalog(
     int id,
     int seasonNumber, {
-    required String language,
+    String language = 'zh-CN',
+    String? originalLanguage,
   }) async {
-    final primary = await _seasonDetailsForLanguage(
+    if (id <= 0 || seasonNumber < 0) {
+      throw ArgumentError('TMDB 剧目或季度号无效');
+    }
+    var season = await _seasonDetailsForLanguage(
       id,
       seasonNumber,
       language,
     );
-    if (language == 'en-US') return primary;
-    try {
-      final fallback = await _seasonDetailsForLanguage(
-        id,
-        seasonNumber,
-        'en-US',
-      );
-      return _mergeSeasons(
-        <TmdbSeasonMetadata>[primary],
-        <TmdbSeasonMetadata>[fallback],
-      ).single;
-    } on Object {
-      // 中文季度详情已经可用时，英文补充失败不能阻断刮削。
-      return primary;
+    final primaryLanguage = language.split('-').first.toLowerCase();
+    final original = originalLanguage?.trim().toLowerCase();
+    final fallbacks = [
+      if (primaryLanguage != 'en') 'en-US',
+      if (original != null &&
+          RegExp(r'^[a-z]{2}$').hasMatch(original) &&
+          original != primaryLanguage &&
+          original != 'en')
+        original,
+    ];
+    for (final fallbackLanguage in fallbacks) {
+      try {
+        final fallback = await _seasonDetailsForLanguage(
+          id,
+          seasonNumber,
+          fallbackLanguage,
+        );
+        season = _mergeSeasons([season], [fallback]).single;
+      } on Object {
+        // 辅助语言仅用于补全资料，保留主语言结果。
+      }
     }
+    return season;
+  }
+
+  @override
+  Future<List<TmdbEpisodeGroup>> episodeGroups(int seriesId) async {
+    final data = await _episodeGroupRequest('tv/$seriesId/episode_groups');
+    final results = data['results'];
+    if (_asInt(data['id']) != seriesId || results is! List) {
+      throw const FormatException('TMDB 分组目录与剧目不符');
+    }
+    final seen = <String>{};
+    return results
+        .whereType<Map<Object?, Object?>>()
+        .map(TmdbEpisodeGroup.fromJson)
+        .where((group) =>
+            group.id.isNotEmpty && group.type > 0 && seen.add(group.id))
+        .toList(growable: false);
+  }
+
+  @override
+  Future<TmdbEpisodeGroup> episodeGroupDetails(
+    int seriesId,
+    TmdbEpisodeGroup group,
+  ) async {
+    final data = await _episodeGroupRequest(
+      'tv/episode_group/${Uri.encodeComponent(group.id)}',
+    );
+    final groups = data['groups'];
+    if (_asString(data['id']) != group.id ||
+        (data['type'] != null && _asInt(data['type']) != group.type) ||
+        groups is! List) {
+      throw const FormatException('TMDB 分组详情与目录不符');
+    }
+    final entries = <TmdbEpisodeGroupEntry>[];
+    for (final section in groups.whereType<Map<Object?, Object?>>()) {
+      final episodes = section['episodes'];
+      if (episodes is! List) continue;
+      for (final episode in episodes.whereType<Map<Object?, Object?>>()) {
+        if (episode['show_id'] != null &&
+            _asInt(episode['show_id']) != seriesId) {
+          continue;
+        }
+        final entry = TmdbEpisodeGroupEntry.tryParse({
+          'episodeId': episode['id'],
+          'seasonNumber': episode['season_number'],
+          'episodeNumber': episode['episode_number'],
+          'groupOrder': section['order'],
+          'groupName': section['name'],
+          'order': episode['order'],
+        });
+        if (entry != null) entries.add(entry);
+      }
+    }
+    final episodeCount =
+        TmdbSeasonMetadata.parseNumber(data['episode_count']) ??
+            group.episodeCount;
+    final groupCount =
+        TmdbSeasonMetadata.parseNumber(data['group_count']) ?? group.groupCount;
+    if (entries.isEmpty ||
+        entries.length < (episodeCount ?? 0) ||
+        groups.length < (groupCount ?? 0)) {
+      throw const FormatException('TMDB 返回的分组剧集不完整');
+    }
+    return TmdbEpisodeGroup(
+      id: group.id,
+      name: _asString(data['name']) ?? group.name,
+      type: group.type,
+      episodeCount: episodeCount,
+      groupCount: groupCount,
+      entries: entries,
+    );
+  }
+
+  Future<Map<String, dynamic>> _episodeGroupRequest(String path) async {
+    _validateKey();
+    final response = await _withEndpointRecovery(
+      (dio, baseUrl) => dio.get<Map<String, dynamic>>(
+        '$baseUrl/$path',
+        queryParameters: _authenticationQuery,
+        options: _authenticationOptions,
+      ),
+    );
+    return response.data ?? const {};
+  }
+
+  List<String> _titleAliases(
+    String primary,
+    String other,
+    List<String> existing,
+    List<String> additional,
+  ) {
+    final resolved = _hasText(primary) ? primary : other;
+    return _mergeStrings(existing, [...additional, other])
+        .where((value) => value != resolved)
+        .toList(growable: false);
+  }
+
+  bool _conflictingIds(int primary, int fallback) {
+    return primary > 0 && fallback > 0 && primary != fallback;
   }
 
   @override
@@ -393,7 +509,9 @@ class TmdbClient
       return primary;
     }
     return primary.copyWith(
-      aliases: _mergeStrings(primary.aliases, fallback.aliases),
+      title: _hasText(primary.title) ? primary.title : fallback.title,
+      aliases: _titleAliases(
+          primary.title, fallback.title, primary.aliases, fallback.aliases),
       overview:
           _hasText(primary.overview) ? primary.overview : fallback.overview,
       posterUrl:
@@ -427,10 +545,13 @@ class TmdbClient
         options: _authenticationOptions,
       ),
     );
-    return _seasonFromJson(
-      response.data ?? const <String, dynamic>{},
-      fallbackSeasonNumber: seasonNumber,
-    );
+    final data = response.data;
+    if (data == null ||
+        TmdbSeasonMetadata.parseNumber(data['season_number']) != seasonNumber ||
+        data['episodes'] is! List) {
+      throw const FormatException('TMDB 返回的季度或逐集资料无效');
+    }
+    return _seasonFromJson(data, seriesId: id);
   }
 
   Future<TmdbMetadata> _detailsForLanguage(
@@ -450,7 +571,11 @@ class TmdbClient
         options: _authenticationOptions,
       ),
     );
-    return _fromJson(response.data ?? const {}, mediaType, language);
+    final data = response.data;
+    if (data == null || _asInt(data['id']) != id) {
+      throw const FormatException('TMDB 详情与所选作品不符');
+    }
+    return _fromJson(data, mediaType, language);
   }
 
   TmdbMetadata _fromJson(
@@ -467,6 +592,7 @@ class TmdbClient
       originalTitle: _asString(json[mediaType == TmdbMediaType.movie
           ? 'original_title'
           : 'original_name']),
+      originalLanguage: _asString(json['original_language']),
       overview: _asString(json['overview']),
       releaseDate: _asString(json[mediaType == TmdbMediaType.movie
           ? 'release_date'
@@ -553,9 +679,12 @@ class TmdbClient
     final seasons = rawSeasons
         .whereType<Map<Object?, Object?>>()
         .map(
-          (value) => _seasonFromJson(Map<String, dynamic>.from(value)),
+          (value) => _seasonFromJson(
+            Map<String, dynamic>.from(value),
+            seriesId: _asInt(json['id']),
+          ),
         )
-        .where((value) => value.seasonNumber > 0)
+        .where((value) => value.seasonNumber >= 0)
         .toList(growable: false)
       ..sort(
         (first, second) => first.seasonNumber.compareTo(second.seasonNumber),
@@ -565,16 +694,16 @@ class TmdbClient
 
   TmdbSeasonMetadata _seasonFromJson(
     Map<String, dynamic> json, {
-    int? fallbackSeasonNumber,
+    required int seriesId,
   }) {
-    final episodes = _episodesFromJson(json['episodes']);
-    final parsedSeasonNumber = _asInt(json['season_number']);
+    final seasonNumber =
+        TmdbSeasonMetadata.parseNumber(json['season_number']) ?? -1;
+    final episodes =
+        _episodesFromJson(json['episodes'], seriesId, seasonNumber);
     final parsedEpisodeCount = _asInt(json['episode_count']);
     return TmdbSeasonMetadata(
       id: _asInt(json['id']),
-      seasonNumber: parsedSeasonNumber > 0
-          ? parsedSeasonNumber
-          : fallbackSeasonNumber ?? parsedSeasonNumber,
+      seasonNumber: seasonNumber,
       name: _asString(json['name']) ?? '',
       episodeCount:
           parsedEpisodeCount > 0 ? parsedEpisodeCount : episodes.length,
@@ -585,16 +714,24 @@ class TmdbClient
     );
   }
 
-  List<TmdbEpisodeMetadata> _episodesFromJson(Object? value) {
+  List<TmdbEpisodeMetadata> _episodesFromJson(
+      Object? value, int seriesId, int seasonNumber) {
     if (value is! List) return const <TmdbEpisodeMetadata>[];
     final episodes = value
         .whereType<Map<Object?, Object?>>()
+        .where((raw) =>
+            (raw['show_id'] == null || _asInt(raw['show_id']) == seriesId) &&
+            (raw['season_number'] == null ||
+                TmdbSeasonMetadata.parseNumber(raw['season_number']) ==
+                    seasonNumber))
         .map((raw) {
           final json = Map<String, dynamic>.from(raw);
           return TmdbEpisodeMetadata(
             id: _asInt(json['id']),
             episodeNumber: _asInt(json['episode_number']),
             name: _asString(json['name']) ?? '',
+            runtime:
+                _asInt(json['runtime']) > 0 ? _asInt(json['runtime']) : null,
             overview: _asString(json['overview']),
             airDate: _asString(json['air_date']),
             stillUrl: _asString(json['still_path']),
@@ -622,8 +759,12 @@ class TmdbClient
         mergedByNumber[fallbackSeason.seasonNumber] = fallbackSeason;
         continue;
       }
+      if (_conflictingIds(season.id, fallbackSeason.id)) continue;
       mergedByNumber[fallbackSeason.seasonNumber] = season.copyWith(
+        id: season.id > 0 ? season.id : fallbackSeason.id,
         name: _hasText(season.name) ? season.name : fallbackSeason.name,
+        aliases: _titleAliases(season.name, fallbackSeason.name, season.aliases,
+            fallbackSeason.aliases),
         episodeCount: season.episodeCount > 0
             ? season.episodeCount
             : fallbackSeason.episodeCount,
@@ -661,8 +802,13 @@ class TmdbClient
         mergedByNumber[fallbackEpisode.episodeNumber] = fallbackEpisode;
         continue;
       }
+      if (_conflictingIds(episode.id, fallbackEpisode.id)) continue;
       mergedByNumber[fallbackEpisode.episodeNumber] = episode.copyWith(
+        id: episode.id > 0 ? episode.id : fallbackEpisode.id,
         name: _hasText(episode.name) ? episode.name : fallbackEpisode.name,
+        aliases: _titleAliases(episode.name, fallbackEpisode.name,
+            episode.aliases, fallbackEpisode.aliases),
+        runtime: episode.runtime ?? fallbackEpisode.runtime,
         overview: _hasText(episode.overview)
             ? episode.overview
             : fallbackEpisode.overview,

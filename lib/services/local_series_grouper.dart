@@ -188,7 +188,7 @@ class LocalSeriesGrouper {
   int _seasonSortKey(LocalFileItem item) {
     if (item.episodeInfo == null) return 0;
     final season = item.episodeInfo?.seasonNumber;
-    return season == null || season <= 0 ? 999 : season;
+    return season == null || season < 0 ? 999 : season;
   }
 
   int _compareNaturalName(String left, String right) {
@@ -239,6 +239,7 @@ class LocalVideoGroup {
     final seriesName = info?.seriesName.trim();
     if (seriesName != null && seriesName.isNotEmpty) {
       final season = info?.seasonNumber;
+      if (season == 0) return '$seriesName 特别篇';
       if (season != null && season > 0) {
         return '$seriesName S${season.toString().padLeft(2, '0')}';
       }
@@ -607,6 +608,9 @@ class _CollectionDescriptor {
   ) {
     final season = item.episodeInfo?.seasonNumber ??
         _seasonFromText('${p.dirname(item.path)} $rawTitle ${item.name}');
+    if (season == 0) {
+      return const _CollectionDescriptor(key: 's0', label: '特别篇');
+    }
     final source = '$rawTitle ${p.basename(p.dirname(item.path))} ${item.name}';
     final type = _typeFromText(source);
     if (type != null) {

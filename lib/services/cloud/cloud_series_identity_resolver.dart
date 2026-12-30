@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_path_parser.dart';
+import 'package:kanyingyin/services/episode_name_parser.dart';
 import 'package:kanyingyin/services/local_video_file_types.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_episode_matcher.dart';
 import 'package:path/path.dart' as p;
 
 @immutable
@@ -29,6 +31,20 @@ class CloudSeriesIdentityResolver {
       : _mediaPathParser = mediaPathParser ?? CloudMediaPathParser();
 
   final CloudMediaPathParser _mediaPathParser;
+
+  static String numberingPattern(String remotePath) {
+    final path = normalizeRemotePath(remotePath);
+    final name = p.posix.basename(path);
+    final parsed = const EpisodeNameParser().parse(name);
+    final kind = parsed?.kind.name ??
+        (RegExp(r'^\d+$').hasMatch(p.posix.basenameWithoutExtension(name))
+            ? 'number'
+            : 'suffix');
+    final season = TmdbEpisodeMatcher.isSpecial(path)
+        ? 0
+        : parsed?.seasonNumber;
+    return '$kind|${season ?? 'unknown'}';
+  }
 
   CloudSeriesEpisodeIdentity? resolve({
     required String sourceId,

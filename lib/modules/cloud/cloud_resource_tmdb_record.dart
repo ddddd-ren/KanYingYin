@@ -39,6 +39,8 @@ class CloudResourceTmdbRecord {
     this.aliases = const <String>[],
     this.genres = const <String>[],
     this.originalTitle,
+    this.originalLanguage,
+    this.episodeGroups = const <TmdbEpisodeGroup>[],
     this.overview,
     this.rating,
     this.popularity,
@@ -82,6 +84,8 @@ class CloudResourceTmdbRecord {
       aliases: metadata.aliases,
       genres: metadata.genres,
       originalTitle: metadata.originalTitle,
+      originalLanguage: metadata.originalLanguage,
+      episodeGroups: metadata.episodeGroups,
       overview: metadata.overview,
       rating: metadata.rating,
       popularity: metadata.popularity,
@@ -196,6 +200,13 @@ class CloudResourceTmdbRecord {
       aliases: _asStringList(json['aliases']),
       genres: _asStringList(json['genres']),
       originalTitle: _asString(json['originalTitle']),
+      originalLanguage: _asString(json['originalLanguage']),
+      episodeGroups: json['episodeGroups'] is List
+          ? (json['episodeGroups'] as List)
+              .whereType<Map<Object?, Object?>>()
+              .map(TmdbEpisodeGroup.fromJson)
+              .toList(growable: false)
+          : const [],
       overview: _asString(json['overview']),
       rating: _asDouble(json['rating']),
       popularity: _asDouble(json['popularity']),
@@ -239,6 +250,8 @@ class CloudResourceTmdbRecord {
   final List<String> aliases;
   final List<String> genres;
   final String? originalTitle;
+  final String? originalLanguage;
+  final List<TmdbEpisodeGroup> episodeGroups;
   final String? overview;
   final double? rating;
   final double? popularity;
@@ -301,6 +314,8 @@ class CloudResourceTmdbRecord {
       aliases: aliases,
       genres: genres,
       originalTitle: originalTitle,
+      originalLanguage: originalLanguage,
+      episodeGroups: episodeGroups,
       overview: overview,
       releaseDate: releaseDate,
       rating: rating,
@@ -327,6 +342,7 @@ class CloudResourceTmdbRecord {
     TmdbImageOverride value, {
     bool clearPosterCachePath = false,
     List<TmdbSeasonMetadata>? seasons,
+    List<TmdbEpisodeGroup>? episodeGroups,
   }) {
     return CloudResourceTmdbRecord(
       sourceId: sourceId,
@@ -342,6 +358,8 @@ class CloudResourceTmdbRecord {
       aliases: aliases,
       genres: genres,
       originalTitle: originalTitle,
+      originalLanguage: originalLanguage,
+      episodeGroups: episodeGroups ?? this.episodeGroups,
       overview: overview,
       rating: rating,
       popularity: popularity,
@@ -386,6 +404,8 @@ class CloudResourceTmdbRecord {
       aliases: aliases,
       genres: genres,
       originalTitle: originalTitle,
+      originalLanguage: originalLanguage,
+      episodeGroups: episodeGroups,
       overview: overview,
       rating: rating,
       popularity: popularity,
@@ -424,6 +444,8 @@ class CloudResourceTmdbRecord {
       aliases: aliases,
       genres: genres,
       originalTitle: originalTitle,
+      originalLanguage: originalLanguage,
+      episodeGroups: episodeGroups,
       overview: overview,
       rating: rating,
       popularity: popularity,
@@ -456,6 +478,9 @@ class CloudResourceTmdbRecord {
       if (aliases.isNotEmpty) 'aliases': aliases,
       if (genres.isNotEmpty) 'genres': genres,
       if (originalTitle != null) 'originalTitle': originalTitle,
+      if (originalLanguage != null) 'originalLanguage': originalLanguage,
+      if (episodeGroups.isNotEmpty)
+        'episodeGroups': episodeGroups.map((group) => group.toJson()).toList(),
       if (overview != null) 'overview': overview,
       if (rating != null) 'rating': rating,
       if (popularity != null) 'popularity': popularity,
@@ -492,6 +517,8 @@ class CloudResourceTmdbRecord {
             _stringListsEqual(aliases, other.aliases) &&
             _stringListsEqual(genres, other.genres) &&
             originalTitle == other.originalTitle &&
+            originalLanguage == other.originalLanguage &&
+            _listsEqual(episodeGroups, other.episodeGroups) &&
             overview == other.overview &&
             rating == other.rating &&
             popularity == other.popularity &&
@@ -505,7 +532,7 @@ class CloudResourceTmdbRecord {
             tmdbMatchOrigin == other.tmdbMatchOrigin &&
             tmdbRuleVersion == other.tmdbRuleVersion &&
             matchConfidence == other.matchConfidence &&
-            _seasonListsEqual(seasons, other.seasons);
+            _listsEqual(seasons, other.seasons);
   }
 
   @override
@@ -523,6 +550,8 @@ class CloudResourceTmdbRecord {
         Object.hashAll(aliases),
         Object.hashAll(genres),
         originalTitle,
+        originalLanguage,
+        Object.hashAll(episodeGroups),
         overview,
         rating,
         popularity,
@@ -554,6 +583,8 @@ class CloudResourceTmdbRecord {
       aliases: aliases,
       genres: genres,
       originalTitle: originalTitle,
+      originalLanguage: originalLanguage,
+      episodeGroups: episodeGroups,
       overview: overview,
       rating: rating,
       popularity: popularity,
@@ -572,9 +603,9 @@ class CloudResourceTmdbRecord {
   }
 }
 
-bool _seasonListsEqual(
-  List<TmdbSeasonMetadata> first,
-  List<TmdbSeasonMetadata> second,
+bool _listsEqual<T>(
+  List<T> first,
+  List<T> second,
 ) {
   if (identical(first, second)) return true;
   if (first.length != second.length) return false;

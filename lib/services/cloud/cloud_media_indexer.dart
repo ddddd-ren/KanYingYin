@@ -14,6 +14,7 @@ import 'package:kanyingyin/repositories/cloud_episode_match_rule_repository.dart
 import 'package:kanyingyin/repositories/cloud_series_match_rule_repository.dart';
 import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
 import 'package:kanyingyin/services/cloud/cloud_background_work.dart';
+import 'package:kanyingyin/services/cloud/cloud_episode_binding.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_path_parser.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_tree_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
@@ -23,6 +24,7 @@ import 'package:kanyingyin/services/cloud/openlist_address.dart';
 import 'package:kanyingyin/services/local_episode_parser.dart';
 import 'package:kanyingyin/services/local_subtitle_matcher.dart';
 import 'package:kanyingyin/services/local_video_file_types.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_episode_matcher.dart';
 import 'package:kanyingyin/utils/logger.dart';
 import 'package:path/path.dart' as p;
 import 'package:synchronized/synchronized.dart';
@@ -481,9 +483,6 @@ class CloudMediaIndexer {
     };
     final excludedPaths = <String>{
       ...tree.ignored.map((entry) => _normalizePath(entry.remotePath)),
-      ...tree.conflicts.map(
-        (conflict) => _normalizePath(conflict.entry.remotePath),
-      ),
     };
     final previousByPath = {
       for (final item in previous.items) _normalizePath(item.remotePath): item
@@ -495,7 +494,7 @@ class CloudMediaIndexer {
       final pathMatch = _mediaPathParser.parse(entry.remotePath);
       if (pathMatch.hasSeasonConflict) {
         AppLogger().w(
-          '网盘剧集季号冲突，采用文件名季号：${entry.remotePath} '
+          '网盘剧集季号冲突，保留原名待确认：${entry.remotePath} '
           '文件名=${pathMatch.seasonNumber} '
           '文件夹=${pathMatch.folderSeasonNumber}',
         );
@@ -505,8 +504,14 @@ class CloudMediaIndexer {
       final subtitleRefs = subs == null ? const <CloudRemoteRef>[] : matchers.putIfAbsent(
         directory, () => CloudSubtitleMatcher(videosByDirectory[directory]!, subs, parser: _episodeParser),
       ).match(entry.remotePath);
-      final resolvedEpisode = episodesByPath[normalizedPath];
-      final standaloneWork = standaloneWorksByPath[normalizedPath];
+      // 分类目录里唯一的纯集号文件缺少作品身份，保留原文件入口和同名字幕。
+      final looseEpisode = pathMatch.seriesName == null &&
+          pathMatch.seasonNumber == null &&
+          pathMatch.episodeNumber != null &&
+          videosByDirectory[directory]!.length == 1 &&
+          CloudMediaPathParser.isGenericDirectory(p.posix.basename(directory));
+      final resolvedEpisode = looseEpisode ? null : episodesByPath[normalizedPath];
+      final standaloneWork = looseEpisode ? null : standaloneWorksByPath[normalizedPath];
       final sharedAnalysis = _mediaTreeResolver.nameAnalyzer.analyze(
         entry.name,
         isDirectory: false,
@@ -518,7 +523,9 @@ class CloudMediaIndexer {
       final episodeIdentity = resolvedEpisode?.episode;
       final hasEpisodeEvidence = episodeIdentity != null ||
           (pathMatch.isEpisode && !trustStandaloneWork);
-      final isSpecial = hasEpisodeEvidence && _isSpecial(entry.remotePath);
+      final isSpecial = episodeIdentity?.seasonNumber == 0 ||
+          pathMatch.seasonNumber == 0 ||
+          TmdbEpisodeMatcher.isSpecial(entry.remotePath);
       final standaloneReleaseTags =
           standaloneWork?.releaseTagsFor(entry) ?? const MediaReleaseTags();
       items[normalizedPath] = CloudMediaIndexItem(
@@ -527,20 +534,25 @@ class CloudMediaIndexer {
         remotePath: normalizedPath,
         name: entry.name,
         remoteName: entry.name,
-        displayName: episodeIdentity?.displayName ?? entry.name,
+        displayName: pathMatch.hasSeasonConflict
+            ? entry.name : episodeIdentity?.displayName ?? entry.name,
         workKey: resolvedWork?.workKey,
         workRootId: resolvedWork?.root.id,
         workRootPath: resolvedWork?.root.remotePath,
         size: entry.size,
         modifiedAt: entry.modifiedAt,
-        seriesName: isSpecial
-            ? _seriesName(entry.name, pathMatch.seriesName)
-            : resolvedWork?.displayTitle ??
-                _seriesName(entry.name, pathMatch.seriesName),
-        seasonNumber: episodeIdentity?.seasonNumber ??
-            (trustStandaloneWork ? null : pathMatch.seasonNumber),
-        episodeNumber: episodeIdentity?.episodeNumber ??
-            (trustStandaloneWork ? null : pathMatch.episodeNumber),
+        seriesName: resolvedWork?.displayTitle ??
+            _seriesName(entry.name, pathMatch.seriesName),
+        seasonNumber: isSpecial
+            ? 0
+            : episodeIdentity?.seasonNumber ??
+                (trustStandaloneWork ? null : pathMatch.seasonNumber),
+        episodeNumber: isSpecial
+            ? episodeIdentity?.episodeNumber
+            : episodeIdentity?.episodeNumber ??
+                (trustStandaloneWork || looseEpisode ? null : pathMatch.episodeNumber),
+        episodeMatchPending: pathMatch.hasSeasonConflict ||
+            (isSpecial && episodeIdentity?.episodeNumber == null),
         absoluteEpisodeNumber: resolvedWork?.usesAbsoluteNumbers == true
             ? episodeIdentity?.episodeNumber
             : null,
@@ -563,11 +575,23 @@ class CloudMediaIndexer {
           current.workKey != old.workKey) {
         continue;
       }
-      final keepSeason = current.absoluteEpisodeNumber != null &&
-          old.absoluteEpisodeNumber == current.absoluteEpisodeNumber;
-      items[path] = current.copyWith(
-        seasonNumber: keepSeason ? old.seasonNumber : null,
-        episodeNumber: keepSeason ? old.episodeNumber : null,
+      final keepSeason = old.manualEpisodeOverride ||
+          (current.workKey == old.workKey &&
+              old.absoluteEpisodeNumber == current.absoluteEpisodeNumber &&
+              (current.absoluteEpisodeNumber != null ||
+                  (old.tmdbId != null &&
+                      old.mediaType != CloudMediaType.movie)));
+      final base = keepSeason
+          ? current.withEpisodeMapping(
+              seasonNumber: old.seasonNumber,
+              episodeNumber: old.episodeNumber,
+              absoluteEpisodeNumber: old.absoluteEpisodeNumber,
+              keepOriginal: old.episodeNumber == null || old.episodeMatchPending,
+              manualEpisodeOverride: old.manualEpisodeOverride,
+              episodeMatchPending: old.episodeMatchPending,
+            )
+          : current;
+      items[path] = base.copyWith(
         displayName: keepSeason ? old.displayName : null,
         tmdbId: old.tmdbId,
         tmdbTitle: old.tmdbTitle,
@@ -586,6 +610,7 @@ class CloudMediaIndexer {
       final rulesByKey = {
         for (final rule in rules) rule.stableKey: rule,
       };
+      final byRule = <String, List<CloudMediaIndexItem>>{};
       for (final entry in videos) {
         final identity = _seriesIdentityResolver.resolve(
           sourceId: source.id,
@@ -596,7 +621,13 @@ class CloudMediaIndexer {
         final rule = identity == null ? null : rulesByKey[identity.stableKey];
         final path = _normalizePath(entry.remotePath);
         final item = items[path];
-        if (rule == null || item == null) continue;
+        if (rule == null ||
+            item == null ||
+            item.manualEpisodeOverride ||
+            item.tmdbId != null ||
+            !rule.accepts(entry.remotePath)) {
+          continue;
+        }
         final metadata = rule.metadata;
         if (item.absoluteEpisodeNumber != null) {
           final titles = episodesByPath[path]!
@@ -611,17 +642,14 @@ class CloudMediaIndexer {
             continue;
           }
         }
-        items[path] = item.replaceTmdb(
-          tmdbId: metadata.id,
-          tmdbTitle: metadata.title,
-          tmdbOriginalTitle: metadata.originalTitle,
-          tmdbOverview: metadata.overview,
-          tmdbRating: metadata.rating,
-          tmdbPosterUrl: metadata.posterUrl,
-          tmdbBackdropUrl: metadata.backdropUrl,
-          tmdbGenres: metadata.genres,
-          posterCachePath: rule.posterCachePath,
-        );
+        (byRule[rule.stableKey] ??= []).add(item);
+      }
+      for (final batch in byRule.entries) {
+        final rule = rulesByKey[batch.key]!;
+        for (final item in CloudEpisodeBinding.sync(
+            batch.value, rule.metadata, rule.posterCachePath)) {
+          items[item.remotePath] = item;
+        }
       }
     }
     var episodeRulesApplied = false;
@@ -638,13 +666,25 @@ class CloudMediaIndexer {
           remoteId: item.remoteId,
           remotePath: item.remotePath,
         )];
-        if (rule == null) continue;
+        if (rule == null ||
+            (previousByPath[entry.key]?.remoteId == item.remoteId &&
+                previousByPath[entry.key]?.tmdbId != null &&
+                previousByPath[entry.key]?.tmdbId != rule.tmdbId)) {
+          continue;
+        }
         episodeRulesApplied = true;
+        if (item.manualEpisodeOverride &&
+            item.tmdbId == rule.tmdbId &&
+            item.seasonNumber == rule.seasonNumber &&
+            item.episodeNumber == rule.episodeNumber) {
+          continue;
+        }
         items[entry.key] = item.withEpisodeMapping(
           seasonNumber: rule.seasonNumber,
           episodeNumber: rule.episodeNumber,
           keepOriginal: rule.mode == CloudEpisodeMatchMode.keepOriginal,
           tmdbId: rule.tmdbId,
+          manualEpisodeOverride: true,
         );
       }
     }
@@ -791,8 +831,6 @@ class CloudMediaIndexer {
     }
     return changes;
   }
-
-  static bool _isSpecial(String path) => CloudSubtitleMatcher.kindOf(path).isNotEmpty;
 
   static String _seriesName(String fileName, String? parsed) {
     final value = parsed?.trim().isNotEmpty == true

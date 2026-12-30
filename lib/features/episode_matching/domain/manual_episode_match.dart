@@ -5,20 +5,28 @@ final class ManualEpisodeMatchItem {
     required this.resourceId,
     required this.originalName,
     this.parentName,
+    this.originalPath,
+    this.seriesKey,
+    this.tmdbId,
     this.existingSeasonNumber,
     this.existingEpisodeNumber,
     this.automaticSeasonNumber,
     this.automaticEpisodeNumber,
+    this.absoluteEpisodeNumber,
     this.manualOverride = false,
   });
 
   final String resourceId;
   final String originalName;
   final String? parentName;
+  final String? originalPath;
+  final String? seriesKey;
+  final int? tmdbId;
   final int? existingSeasonNumber;
   final int? existingEpisodeNumber;
   final int? automaticSeasonNumber;
   final int? automaticEpisodeNumber;
+  final int? absoluteEpisodeNumber;
   final bool manualOverride;
 }
 
@@ -90,7 +98,7 @@ List<String> validateManualEpisodeAssignments({
 
     final seasonNumber = assignment.seasonNumber;
     final episodeNumber = assignment.episodeNumber;
-    if (seasonNumber != selectedSeasonNumber) {
+    if (seasonNumber != selectedSeasonNumber || selectedSeasonNumber < 0) {
       errors.add('$resourceId 的季度不是当前选择的第 $selectedSeasonNumber 季');
     }
     if (episodeNumber == null ||

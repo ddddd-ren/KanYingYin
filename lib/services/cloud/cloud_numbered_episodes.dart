@@ -36,7 +36,7 @@ class CloudNumberedEpisodes {
 
   CloudMediaIndexItem map(CloudMediaIndexItem item) {
     final number = item.absoluteEpisodeNumber;
-    if (number == null) return item;
+    if (number == null || item.manualEpisodeOverride) return item;
     final mapped = position(number);
     if (mapped == null ||
         (item.seasonNumber == mapped.$1 && item.episodeNumber == mapped.$2)) {
@@ -48,7 +48,10 @@ class CloudNumberedEpisodes {
   }
 
   static bool _canRepair(CloudMediaIndexItem item) {
-    if (item.absoluteEpisodeNumber != null ||
+    if (item.manualEpisodeOverride ||
+        item.tmdbId != null ||
+        item.episodeMatchPending ||
+        item.absoluteEpisodeNumber != null ||
         CloudWorkIdentity.hasAbsoluteNumbers(item.workKey)) {
       return false;
     }

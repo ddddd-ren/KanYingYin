@@ -43,6 +43,9 @@ class LocalMediaIndexMetadataRefresher {
 
     final parsedInfo =
         item.manualOverride ? null : _episodeParser.parse(item.path);
+    final preserveMapping = item.manualOverride ||
+        item.episodeMatchPending ||
+        item.hasTmdbEpisodeTitle;
     final subtitlePath = await _subtitleMatcher.findForVideo(item.path);
     return LocalMediaIndexItem(
       path: item.path,
@@ -60,9 +63,9 @@ class LocalMediaIndexMetadataRefresher {
           ? _manualSeriesNameFor(item)
           : _autoSeriesNameFor(item, parsedInfo?.seriesName),
       seasonNumber:
-          item.manualOverride ? item.seasonNumber : parsedInfo?.seasonNumber,
+          preserveMapping ? item.seasonNumber : parsedInfo?.seasonNumber,
       episodeNumber:
-          item.manualOverride ? item.episodeNumber : parsedInfo?.episodeNumber,
+          preserveMapping ? item.episodeNumber : parsedInfo?.episodeNumber,
       episodeTitle:
           item.manualOverride ? item.episodeTitle : parsedInfo?.episodeTitle,
       releaseGroup:
@@ -71,7 +74,9 @@ class LocalMediaIndexMetadataRefresher {
           item.manualOverride ? item.resolution : parsedInfo?.resolution,
       source: item.manualOverride ? item.source : parsedInfo?.source,
       codec: item.manualOverride ? item.codec : parsedInfo?.codec,
+      originalNames: item.originalNames,
       tmdb: item.tmdb,
+      tmdbIdentity: item.tmdbIdentity,
       titleLocked: item.titleLocked,
       posterLocked: item.posterLocked,
       overviewLocked: item.overviewLocked,
@@ -79,6 +84,7 @@ class LocalMediaIndexMetadataRefresher {
       tmdbMatchOrigin: item.tmdbMatchOrigin,
       tmdbRuleVersion: item.tmdbRuleVersion,
       manualOverride: item.manualOverride,
+      episodeMatchPending: item.episodeMatchPending,
       pathFingerprint: item.pathFingerprint,
       derivedMetadataVersion: LocalMediaIndexItem.currentDerivedMetadataVersion,
       indexedAt: indexedAt ?? item.indexedAt,

@@ -8,6 +8,33 @@ import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_client.dart';
 
 void main() {
+  test('特别篇仅有编号时 AI 不能自动确认，同名电影建议也要遵守原始季集证据', () async {
+    final client = _RecordingClient({
+      '三体|movie': [_metadata(id: 1, title: '三体')],
+      '三体|tv': [_metadata(id: 2, title: '三体', type: TmdbMediaType.tv)],
+    });
+    final engine = TmdbScrapeEngine(
+      client: client,
+      identify: (_) async => const TmdbVisionSuggestion(
+        title: '三体',
+        confidence: 1,
+        mediaType: 'movie',
+      ),
+    );
+    final outcome = await engine.search(
+      const TmdbScrapeSubject(
+        stableKey: 'special',
+        titleCandidates: ['OVA 01'],
+        sourceNames: ['Specials', 'OVA 01.mkv'],
+        mediaEvidence: TmdbMediaEvidence.movie,
+      ),
+      const TmdbScrapeOptions.defaults(),
+    );
+    expect(outcome.ranked.best?.metadata.id, 2);
+    expect(outcome.ranked.shouldAutoMatch, isFalse);
+    expect(client.calls, ['三体|tv']);
+  });
+
   test('AI 服务异常保留已有候选，无候选时上报失败以允许重试', () async {
     for (final hasCandidates in [false, true]) {
       final engine = TmdbScrapeEngine(
@@ -224,7 +251,7 @@ void main() {
     expect(client.aliasCalls, <int>[1, 2]);
   });
 
-  test('只为实际季度补充逐集详情并在失败时保留摘要', () async {
+  test('补充逐集详情并在失败时保留摘要', () async {
     final client = _SeasonClient();
     final metadata = _metadata(
       id: 9,

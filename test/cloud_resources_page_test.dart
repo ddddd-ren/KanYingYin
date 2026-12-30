@@ -3662,6 +3662,15 @@ class _ManualTmdbCoordinator extends CloudResourceTmdbCoordinator {
   }
 
   @override
+  Future<CloudResourceTmdbOutcome> scrapeWithPropagation(
+    CloudResourceTmdbTarget target, {
+    TmdbScrapeOptions? options,
+    List<CloudResourceTmdbTarget> propagationCandidates =
+        const <CloudResourceTmdbTarget>[],
+  }) =>
+      scrape(target, options: options);
+
+  @override
   Future<CloudResourceTmdbOutcome> rematch(
     CloudResourceTmdbTarget target, {
     TmdbScrapeOptions? options,

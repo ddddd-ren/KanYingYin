@@ -59,11 +59,24 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
   }) async {
     final coordinator = _workTmdbCoordinator;
     if (coordinator == null) throw StateError('作品级 TMDB 刮削服务不可用');
-    final initialNumberedMatch =
-        group.usesAbsoluteNumbers && group.workRecord?.metadata == null;
-    final seasonNumber =
-        wholeWork || initialNumberedMatch ? null : group.seasonNumber;
-    final works = worksForGroup(group);
+    final works = worksForGroup(group).toList();
+    final initialMatch = group.workRecord?.metadata == null &&
+        (group.usesAbsoluteNumbers || works.every((work) => work.seasons.length <= 1));
+    final seasonNumber = wholeWork || initialMatch ? null : group.seasonNumber;
+    if (wholeWork && group.workRecord?.metadata != null) {
+      final current = group.workRecord!.metadata!;
+      final selectedKeys = works.map((work) => work.workKey).toSet();
+      for (final work in _works) {
+        final record = workTmdbRecords[work.workKey];
+        if (record?.status == CloudWorkTmdbStatus.matched &&
+            record?.sourceId == group.workRecord!.sourceId &&
+            record?.metadata?.id == current.id &&
+            record?.metadata?.mediaType == current.mediaType &&
+            selectedKeys.add(work.workKey)) {
+          works.add(work);
+        }
+      }
+    }
     if (seasonNumber != null) {
       final metadata = group.workRecord?.metadata;
       if (metadata != null &&
@@ -175,7 +188,18 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
           for (final entry in _indexedItems.entries)
             if (entry.value.workKey?.isNotEmpty != true) entry.key,
         };
-        unawaited(coordinator.restoreFiles(keys).catchError((Object error) {
+        final loose = loadedEntries.where((entry) => keys.contains(cloudResourceTmdbKey(
+          sourceId: source.id, remoteId: entry.id, remotePath: entry.remotePath,
+        ))).toList(growable: false);
+        final restore = loose.isEmpty ? coordinator.restoreFiles(keys)
+            : coordinator.loadAndSchedule(CloudResourceDirectoryContext(
+                source: source,
+                directory: CloudRemoteRef(id: 'library:${source.id}', path: '/'),
+                entries: loose,
+                isConfiguredRoot: true,
+                indexedItemsByKey: {for (final key in keys) key: _indexedItems[key]!},
+              ));
+        unawaited(restore.catchError((Object error) {
           AppLogger().w('零散视频匹配记录读取失败', error: error);
         }));
       }
@@ -264,49 +288,44 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
             record.metadata != null)
           record.workKey: record,
     };
-    final numbering = <String, CloudNumberedEpisodes>{};
-    for (final entry in _indexedItems.entries) {
-      var item = entry.value;
-      // 连号合集的同一目录可能对应两部剧，旧的单片或目录资料不能覆盖整剧匹配。
-      final resourceRecord = CloudWorkIdentity.hasAbsoluteNumbers(item.workKey)
-          ? null
-          : exactResourceRecords[_resourceKeyForItem(item)] ??
-              _directoryRecordFor(item, directoryResourceRecords);
-      if (resourceRecord != null) {
-        item = item.replaceTmdb(
-          tmdbId: resourceRecord.tmdbId!,
-          tmdbTitle: resourceRecord.title!.trim(),
-          tmdbOriginalTitle: resourceRecord.originalTitle,
-          tmdbOverview: resourceRecord.overview,
-          tmdbRating: resourceRecord.rating,
-          tmdbPosterUrl: resourceRecord.posterUrl,
-          tmdbBackdropUrl: resourceRecord.backdropUrl,
-          tmdbGenres: resourceRecord.genres,
-          posterCachePath: resourceRecord.posterCachePath,
-        );
+    final indexed = CloudEpisodeBinding.syncWorks(
+      _indexedItems.values.toList(growable: false), workRecords,
+    );
+    final resources = <({String key, bool rematch}), List<CloudMediaIndexItem>>{};
+    final records = <String, CloudResourceTmdbRecord>{};
+    for (final item in indexed) {
+      final key = _resourceKeyForItem(item);
+      _indexedItems[key] = item;
+      if (item.workKey?.isNotEmpty == true) continue;
+      final exact = exactResourceRecords[key];
+      final record = exact ?? _directoryRecordFor(item, directoryResourceRecords);
+      if (record == null) continue;
+      final rematch = item.tmdbId != null && item.tmdbId != record.tmdbId;
+      if (rematch &&
+          (item.manualEpisodeOverride ||
+              exact == null ||
+              item.mediaType != CloudMediaType.movie)) {
+        continue;
       }
-      final workRecord =
-          item.workKey == null ? null : workRecords[item.workKey!];
-      final metadata = workRecord?.metadata;
-      if (metadata != null) {
-        if (item.absoluteEpisodeNumber != null) {
-          item = numbering
-              .putIfAbsent(item.workKey!, () => CloudNumberedEpisodes(metadata))
-              .map(item);
-        }
-        item = item.replaceTmdb(
-          tmdbId: metadata.id,
-          tmdbTitle: metadata.title,
-          tmdbOriginalTitle: metadata.originalTitle,
-          tmdbOverview: metadata.overview,
-          tmdbRating: metadata.rating,
-          tmdbPosterUrl: metadata.posterUrl,
-          tmdbBackdropUrl: metadata.backdropUrl,
-          tmdbGenres: metadata.genres,
-          posterCachePath: workRecord!.posterCachePath,
-        );
+      final batchKey = '${record.mediaType}|${record.tmdbId}|${record.posterCachePath}';
+      final previous = records[batchKey];
+      if (previous == null || record.episodeGroups.length > previous.episodeGroups.length ||
+          (record.episodeGroups.length == previous.episodeGroups.length &&
+              record.seasons.expand((s) => s.episodes).length >
+                  previous.seasons.expand((s) => s.episodes).length)) {
+        records[batchKey] = record;
       }
-      _indexedItems[entry.key] = item;
+      // 精确匹配的单片可更换作品，其余文件仍需保留已经确认的季集。
+      (resources[(key: batchKey, rematch: rematch)] ??= []).add(item);
+    }
+    for (final batch in resources.entries) {
+      final record = records[batch.key.key]!;
+      final metadata = record.toMetadata(matchConfidence: record.matchConfidence ?? 1);
+      if (metadata == null) continue;
+      for (final item in CloudEpisodeBinding.sync(batch.value, metadata,
+          record.posterCachePath, preserveExisting: !batch.key.rematch)) {
+        _indexedItems[_resourceKeyForItem(item)] = item;
+      }
     }
   }
 

@@ -6,6 +6,7 @@ import 'package:kanyingyin/features/settings/presentation/settings_presentation.
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_api_key_provider.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_catalog_cache.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_credential_manager.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_client.dart';
@@ -20,6 +21,8 @@ class TmdbSettingsPage extends StatefulWidget {
     this.visionCredentials,
     this.visionOnly = false,
     this.onVisionSettingsSaved,
+    this.onOpenEpisodeRepair,
+    this.clientRegistry,
   });
 
   final TmdbCredentialManager credentialManager;
@@ -28,6 +31,8 @@ class TmdbSettingsPage extends StatefulWidget {
   final TmdbVisionModelCredentialStore? visionCredentials;
   final bool visionOnly;
   final Future<void> Function()? onVisionSettingsSaved;
+  final VoidCallback? onOpenEpisodeRepair;
+  final TmdbClientContextRegistry? clientRegistry;
 
   @override
   State<TmdbSettingsPage> createState() => _TmdbSettingsPageState();
@@ -218,10 +223,17 @@ class _TmdbSettingsPageState extends State<TmdbSettingsPage> {
   }
 
   Future<void> _clearMetadataCache() async {
-    await _settings.delete('tmdbMetadataCache');
+    var message = 'TMDB 元数据缓存已清理';
+    try {
+      widget.clientRegistry?.clear();
+      await TmdbCatalogCache.clearApplication();
+      await _settings.delete('tmdbMetadataCache');
+    } on Object {
+      message = '部分 TMDB 缓存清理失败，请重试';
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('TMDB 元数据缓存已清理')),
+      SnackBar(content: Text(message)),
     );
   }
 
@@ -370,6 +382,14 @@ class _TmdbSettingsPageState extends State<TmdbSettingsPage> {
                   () => _options = _options.copyWith(fetchBackdrop: value)),
             ),
             const Divider(height: 32),
+            if (widget.onOpenEpisodeRepair != null)
+              KSettingsTile<void>.navigation(
+                key: const ValueKey<String>('tmdb-episode-repair'),
+                leading: const Icon(Icons.playlist_add_check_outlined),
+                title: const Text('重新分析剧集归属'),
+                description: const Text('按作品、目录或整个媒体库预览季集调整'),
+                onPressed: (_) => widget.onOpenEpisodeRepair!(),
+              ),
             KSettingsTile<void>.navigation(
               key: const ValueKey<String>('tmdb-test-connection'),
               leading: const Icon(Icons.network_check_outlined),

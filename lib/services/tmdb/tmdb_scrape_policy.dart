@@ -42,15 +42,28 @@ class TmdbScrapePolicy {
   ) {
     final queries = <String>[];
     var year = subject.year;
+    final special = subject.hasSpecialEvidence;
     final sourceCandidates = <String>[
       if (subject.manualSearchTitle?.trim().isNotEmpty == true)
         subject.manualSearchTitle!.trim(),
       ...subject.titleCandidates,
+      if (special)
+        for (final source in subject.sourceNames)
+          if (TmdbScrapeSubject.titleBeforeSpecial(source) case final title?)
+            if (title.isNotEmpty) title,
     ];
     for (final candidate in sourceCandidates) {
       year ??= _extractYear(candidate);
-      final cleaned = _cleanTitle(candidate, subject: subject);
+      final manual = candidate == subject.manualSearchTitle?.trim();
+      final cleaned =
+          _cleanTitle(candidate, subject: subject, special: special && !manual);
       if (cleaned.isEmpty) continue;
+      if (!manual &&
+          special &&
+          (TmdbScrapeSubject.isEpisodeLabel(cleaned) ||
+              RegExp(r'^\d{1,3}$').hasMatch(cleaned))) {
+        continue;
+      }
       if (queries.any(
           (current) => _normalizeQuery(current) == _normalizeQuery(cleaned))) {
         continue;
@@ -68,7 +81,7 @@ class TmdbScrapePolicy {
   String _normalizeQuery(String value) => value
       .trim()
       .toLowerCase()
-      .replaceAll(RegExp(r'[^a-z0-9\u4e00-\u9fff]'), '');
+      .replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
 
   List<TmdbMediaType> _mediaTypes(
     TmdbScrapeSubject subject,
@@ -78,8 +91,7 @@ class TmdbScrapePolicy {
       TmdbMediaTypeMode.movie => const <TmdbMediaType>[TmdbMediaType.movie],
       TmdbMediaTypeMode.tv => const <TmdbMediaType>[TmdbMediaType.tv],
       TmdbMediaTypeMode.auto
-          when subject.seasonNumbers.isNotEmpty ||
-              subject.episodeNumbers.isNotEmpty ||
+          when subject.hasEpisodeEvidence ||
               subject.mediaEvidence == TmdbMediaEvidence.tv =>
         const <TmdbMediaType>[TmdbMediaType.tv],
       TmdbMediaTypeMode.auto
@@ -100,9 +112,23 @@ class TmdbScrapePolicy {
   String _cleanTitle(
     String value, {
     required TmdbScrapeSubject subject,
+    required bool special,
   }) {
-    var cleaned = _cleaner
-        .clean(value)
+    final source = _cleaner.clean(value);
+    final titleOrPath = special
+        ? TmdbScrapeSubject.titleBeforeSpecial(source) ?? source
+        : source;
+    final title = special &&
+            (titleOrPath.contains('\\') ||
+                titleOrPath.startsWith('/') ||
+                titleOrPath.endsWith('/'))
+        ? titleOrPath
+                .split(RegExp(r'[\\/]'))
+                .where((part) => part.isNotEmpty)
+                .lastOrNull ??
+            ''
+        : titleOrPath;
+    var cleaned = title
         .replaceAll(_seasonEpisodePattern, ' ')
         .replaceAll(_chineseSeasonPattern, ' ')
         .replaceAll(_englishSeasonPattern, ' ')
@@ -131,7 +157,7 @@ class TmdbScrapePolicy {
         subject.episodeNumbers.isNotEmpty;
     if (!isTv || subject.seasonNumbers.length != 1) return value;
     final season = subject.seasonNumbers.single;
-    if (season <= 0 || season > 99) return value;
+    if (season < 0 || season > 99) return value;
     final suffix = RegExp(r'\s+0?' + season.toString() + r'$');
     final stripped = value.replaceFirst(suffix, '').trim();
     return stripped.isEmpty ? value : stripped;

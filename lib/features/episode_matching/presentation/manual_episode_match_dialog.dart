@@ -36,7 +36,7 @@ final class _ManualEpisodeMatchDialogState<TResult>
   void initState() {
     super.initState();
     widget.controller.addListener(_refresh);
-    unawaited(_initialize());
+    unawaited(_loadCatalog());
   }
 
   @override
@@ -45,9 +45,14 @@ final class _ManualEpisodeMatchDialogState<TResult>
     super.dispose();
   }
 
-  Future<void> _initialize() async {
+  Future<void> _loadCatalog([int? season]) async {
     try {
-      await widget.controller.initialize();
+      _saveError = null;
+      if (season == null) {
+        await widget.controller.initialize();
+      } else {
+        await widget.controller.selectSeason(season);
+      }
     } on Object {
       // 控制器已经保存可展示的错误文本。
     }
@@ -153,38 +158,45 @@ final class _ManualEpisodeMatchDialogState<TResult>
         children: <Widget>[
           const Text('季度'),
           const SizedBox(width: 12),
-          SizedBox(
-            width: 220,
-            child: DropdownButtonFormField<int>(
-              key: ValueKey<int?>(controller.selectedSeasonNumber),
-              initialValue: controller.selectedSeasonNumber,
-              isExpanded: true,
-              decoration: const InputDecoration(
-                isDense: true,
-                border: OutlineInputBorder(),
-              ),
-              hint: const Text('选择季度'),
-              items: controller.availableSeasons
-                  .map(
-                    (season) => DropdownMenuItem<int>(
-                      value: season.seasonNumber,
-                      child: Text(
-                        season.name.trim().isEmpty
-                            ? '第 ${season.seasonNumber} 季'
-                            : season.name,
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 220),
+              child: DropdownButtonFormField<int>(
+                key: ValueKey((
+                  controller.selectedSeasonNumber,
+                  controller.operationError
+                )),
+                initialValue: controller.selectedSeasonNumber,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+                hint: const Text('选择季度'),
+                items: controller.availableSeasons
+                    .map(
+                      (season) => DropdownMenuItem<int>(
+                        value: season.seasonNumber,
+                        child: Text(
+                          season.seasonNumber == 0
+                              ? '特别篇（第 0 季）'
+                              : season.name.trim().isEmpty
+                                  ? '第 ${season.seasonNumber} 季'
+                                  : season.name,
+                        ),
                       ),
-                    ),
-                  )
-                  .toList(growable: false),
-              onChanged: controller.loadingDetails ||
-                      controller.loadingSeason ||
-                      _saving
-                  ? null
-                  : (value) {
-                      if (value != null) {
-                        unawaited(controller.selectSeason(value));
-                      }
-                    },
+                    )
+                    .toList(growable: false),
+                onChanged: controller.loadingDetails ||
+                        controller.loadingSeason ||
+                        _saving
+                    ? null
+                    : (value) {
+                        if (value != null) {
+                          unawaited(_loadCatalog(value));
+                        }
+                      },
+              ),
             ),
           ),
           if (controller.loadingDetails || controller.loadingSeason) ...[
@@ -240,6 +252,26 @@ final class _ManualEpisodeMatchDialogState<TResult>
     ManualEpisodeMatchItem item,
   ) {
     final controller = widget.controller;
+    final title =
+        Text(item.originalName, maxLines: 2, overflow: TextOverflow.ellipsis);
+    final dropdown = _episodeDropdown(controller, item);
+    return LayoutBuilder(builder: (context, constraints) {
+      if (constraints.maxWidth < 500) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [title, const SizedBox(height: 6), dropdown],
+        );
+      }
+      return Row(children: [
+        Expanded(child: title),
+        const SizedBox(width: 16),
+        SizedBox(width: 330, child: dropdown),
+      ]);
+    });
+  }
+
+  Widget _episodeDropdown(
+      ManualEpisodeMatchController controller, ManualEpisodeMatchItem item) {
     final assignment = controller.assignmentFor(item.resourceId);
     final selected = switch (assignment?.mode) {
       ManualEpisodeAssignmentMode.mapped =>
@@ -248,67 +280,59 @@ final class _ManualEpisodeMatchDialogState<TResult>
       ManualEpisodeAssignmentMode.restoreAutomatic => 'restore',
       null => null,
     };
-    return Row(
-      children: <Widget>[
-        Expanded(
-          child: Text(
-            item.originalName,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
-        const SizedBox(width: 16),
-        SizedBox(
-          width: 330,
-          child: DropdownButtonFormField<String>(
-            key: ValueKey<String>(
-              '${item.resourceId}:${controller.selectedSeasonNumber}:$selected',
+    return DropdownButtonFormField<String>(
+      key: ValueKey<String>(
+        '${item.resourceId}:${controller.selectedSeasonNumber}:$selected',
+      ),
+      initialValue: selected,
+      isExpanded: true,
+      decoration: const InputDecoration(
+        isDense: true,
+        border: OutlineInputBorder(),
+      ),
+      hint: Text(item.manualOverride && item.existingEpisodeNumber != null
+          ? '已指定第 ${item.existingSeasonNumber} 季第 ${item.existingEpisodeNumber} 集'
+          : '未匹配'),
+      items: <DropdownMenuItem<String>>[
+        for (final episode in controller.episodes)
+          DropdownMenuItem<String>(
+            value: 'episode:${episode.episodeNumber}',
+            child: Text(
+              '第 ${episode.episodeNumber} 集 ${episode.name}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
-            initialValue: selected,
-            isExpanded: true,
-            decoration: const InputDecoration(
-              isDense: true,
-              border: OutlineInputBorder(),
-            ),
-            hint: const Text('未匹配'),
-            items: <DropdownMenuItem<String>>[
-              for (final episode in controller.episodes)
-                DropdownMenuItem<String>(
-                  value: 'episode:${episode.episodeNumber}',
-                  child: Text(
-                    '第 ${episode.episodeNumber} 集 ${episode.name}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              const DropdownMenuItem<String>(
-                value: 'keep',
-                child: Text('保留原名'),
-              ),
-              const DropdownMenuItem<String>(
-                value: 'restore',
-                child: Text('恢复自动识别'),
-              ),
-            ],
-            onChanged: _saving
-                ? null
-                : (value) {
-                    if (value == null) {
-                      controller.clearAssignment(item.resourceId);
-                    } else if (value == 'keep') {
-                      controller.keepOriginal(item.resourceId);
-                    } else if (value == 'restore') {
-                      controller.restoreAutomatic(item.resourceId);
-                    } else {
-                      controller.assignEpisode(
-                        item.resourceId,
-                        int.parse(value.substring('episode:'.length)),
-                      );
-                    }
-                  },
           ),
+        const DropdownMenuItem<String>(
+          value: 'keep',
+          child: Text('保留原名'),
         ),
+        const DropdownMenuItem<String>(
+          value: 'restore',
+          child: Text('恢复自动识别'),
+        ),
+        if (assignment != null)
+          const DropdownMenuItem<String>(
+            value: 'clear',
+            child: Text('取消本次选择'),
+          ),
       ],
+      onChanged: _saving || controller.loadingSeason
+          ? null
+          : (value) {
+              if (value == null || value == 'clear') {
+                controller.clearAssignment(item.resourceId);
+              } else if (value == 'keep') {
+                controller.keepOriginal(item.resourceId);
+              } else if (value == 'restore') {
+                controller.restoreAutomatic(item.resourceId);
+              } else {
+                controller.assignEpisode(
+                  item.resourceId,
+                  int.parse(value.substring('episode:'.length)),
+                );
+              }
+            },
     );
   }
 

@@ -138,6 +138,35 @@ void main() {
     expect(LibraryEpisodeAudit.inspect(work(movie: true)).isSeries, isFalse);
   });
 
+  test('完整季表只检查已收录的季，旧首选版本仅沿用到对应季度', () async {
+    final first = work(episodes: [
+      episode(1)
+    ], seasons: const [
+      TmdbSeasonMetadata(id: 0, name: '特别篇', seasonNumber: 0, episodeCount: 3),
+      TmdbSeasonMetadata(id: 1, name: '第一季', seasonNumber: 1, episodeCount: 1),
+      TmdbSeasonMetadata(id: 2, name: '第二季', seasonNumber: 2, episodeCount: 12),
+    ]);
+    final other = work(source: 'other', episodes: [episode(1, season: 2)]);
+    final special = work(source: 'special', episodes: [episode(1, season: 0)]);
+    final sameSeason = work(local: true);
+    final versions = LibraryVersionIndex([first, other, special, sameSeason]);
+    expect(versions.optionsFor(first).map((version) => version.series),
+        [first, sameSeason]);
+    expect(versions.optionsFor(other), hasLength(1));
+    expect(versions.optionsFor(special), hasLength(1));
+    final audit = LibraryEpisodeAudit.inspect(first);
+    expect(audit.seasons.single.number, 1);
+    expect(audit.hasProblems, isFalse);
+    final store = LibraryManagementStore(TestSettings());
+    final oldKey = versions.optionsFor(sameSeason).first.key;
+    await store.prefer('tmdb:tv:7', oldKey);
+    expect(versions.preferredFor(first, store.preferred), oldKey);
+    expect(versions.preferredFor(other, store.preferred), isNull);
+    final current = versions.optionsFor(first).first.key;
+    await store.prefer(versions.scopeFor(first), current);
+    expect(versions.preferredFor(first, store.preferred), current);
+  });
+
   test('同集不同版本不会误报重复，共享补集不冒充当前版本的文件', () {
     final a = episode(1);
     final b = episode(1, id: 'b');

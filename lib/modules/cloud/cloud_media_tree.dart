@@ -16,8 +16,8 @@ class CloudEpisodeIdentity {
   final CloudFileEntry entry;
   final String remoteName;
   final String displayName;
-  final int seasonNumber;
-  final int episodeNumber;
+  final int? seasonNumber;
+  final int? episodeNumber;
   final MediaReleaseTags releaseTags;
 }
 
@@ -33,7 +33,7 @@ class CloudSeasonIdentity {
   });
 
   final String workKey;
-  final int seasonNumber;
+  final int? seasonNumber;
   final String displayName;
   final List<CloudFileEntry> remoteDirectories;
   final List<CloudEpisodeIdentity> episodes;

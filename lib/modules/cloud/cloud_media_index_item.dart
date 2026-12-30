@@ -5,7 +5,7 @@ import 'package:path/path.dart' as p;
 enum CloudMediaType { movie, series, episode, special, unknown }
 
 class CloudMediaIndexItem {
-  static const int currentRecognitionVersion = 14;
+  static const int currentRecognitionVersion = 16;
 
   const CloudMediaIndexItem({
     required this.sourceId,
@@ -23,6 +23,8 @@ class CloudMediaIndexItem {
     this.seasonNumber,
     this.episodeNumber,
     this.absoluteEpisodeNumber,
+    this.manualEpisodeOverride = false,
+    this.episodeMatchPending = false,
     this.mediaType = CloudMediaType.unknown,
     this.subtitlePaths = const <String>[],
     List<CloudRemoteRef> subtitleRefs = const <CloudRemoteRef>[],
@@ -58,6 +60,9 @@ class CloudMediaIndexItem {
 
   /// 连号剧在当前剧目内的原始顺序。人工指定季集时清空，避免再次自动分季。
   final int? absoluteEpisodeNumber;
+  /// 显式指定季集或保留原名的文件，自动刮削和重扫不能重排。
+  final bool manualEpisodeOverride;
+  final bool episodeMatchPending;
   final CloudMediaType mediaType;
   final List<String> subtitlePaths;
   final List<CloudRemoteRef> _subtitleRefs;
@@ -121,6 +126,8 @@ class CloudMediaIndexItem {
         seasonNumber: seasonNumber ?? this.seasonNumber,
         episodeNumber: episodeNumber ?? this.episodeNumber,
         absoluteEpisodeNumber: absoluteEpisodeNumber,
+        manualEpisodeOverride: manualEpisodeOverride,
+        episodeMatchPending: episodeMatchPending,
         mediaType: mediaType,
         subtitlePaths: subtitleRefs?.map((ref) => ref.path).toList() ?? subtitlePaths,
         subtitleRefs: subtitleRefs ?? this.subtitleRefs,
@@ -160,6 +167,11 @@ class CloudMediaIndexItem {
     required bool keepOriginal,
     int? absoluteEpisodeNumber,
     int? tmdbId,
+    String? workKey,
+    String? workRootId,
+    String? workRootPath,
+    bool manualEpisodeOverride = false,
+    bool episodeMatchPending = false,
   }) {
     final title = tmdbTitle?.trim().isNotEmpty == true
         ? tmdbTitle!.trim()
@@ -178,16 +190,20 @@ class CloudMediaIndexItem {
       name: name,
       remoteName: remoteName,
       displayName: virtualName,
-      workKey: workKey,
-      workRootId: workRootId,
-      workRootPath: workRootPath,
+      workKey: workKey ?? this.workKey,
+      workRootId: workRootId ?? this.workRootId,
+      workRootPath: workRootPath ?? this.workRootPath,
       size: size,
       modifiedAt: modifiedAt,
       seriesName: seriesName,
       seasonNumber: seasonNumber,
       episodeNumber: episodeNumber,
       absoluteEpisodeNumber: absoluteEpisodeNumber,
-      mediaType: CloudMediaType.episode,
+      manualEpisodeOverride: manualEpisodeOverride,
+      episodeMatchPending: episodeMatchPending,
+      mediaType: seasonNumber == 0
+          ? CloudMediaType.special
+          : CloudMediaType.episode,
       subtitlePaths: subtitlePaths,
       subtitleRefs: subtitleRefs,
       tmdbId: tmdbId ?? this.tmdbId,
@@ -231,6 +247,8 @@ class CloudMediaIndexItem {
         seasonNumber: seasonNumber,
         episodeNumber: episodeNumber,
         absoluteEpisodeNumber: absoluteEpisodeNumber,
+        manualEpisodeOverride: manualEpisodeOverride,
+        episodeMatchPending: episodeMatchPending,
         mediaType: mediaType,
         subtitlePaths: subtitlePaths,
         subtitleRefs: subtitleRefs,

@@ -22,11 +22,13 @@ class CloudTmdbSubjectBuilder {
 
     final seasons = work.seasons
         .map((season) => season.seasonNumber)
-        .where((number) => number > 0)
+        .nonNulls
+        .where((number) => number >= 0)
         .toSet();
     final episodes = work.seasons
         .expand((season) => season.episodes)
         .map((episode) => episode.episodeNumber)
+        .nonNulls
         .where((number) => number > 0)
         .toSet();
 
@@ -46,7 +48,7 @@ class CloudTmdbSubjectBuilder {
       year: work.seasons.map((season) => season.year).nonNulls.firstOrNull,
       seasonNumbers: seasons,
       episodeNumbers: episodes,
-      mediaEvidence: seasons.isNotEmpty || episodes.isNotEmpty
+      mediaEvidence: work.seasons.isNotEmpty
           ? TmdbMediaEvidence.tv
           : work.standaloneVideos.isNotEmpty
               ? TmdbMediaEvidence.movie
@@ -69,7 +71,7 @@ class CloudTmdbSubjectBuilder {
     final season = target.matchingSeasonNumber;
     final episode = target.matchingEpisodeNumber;
     final hasEpisodeEvidence =
-        (season != null && season > 0) || (episode != null && episode > 0);
+        (season != null && season >= 0) || (episode != null && episode > 0);
 
     return TmdbScrapeSubject(
       stableKey: target.stableKey,
@@ -81,7 +83,7 @@ class CloudTmdbSubjectBuilder {
       ],
       manualSearchTitle: target.customTitle,
       seasonNumbers:
-          season != null && season > 0 ? <int>{season} : const <int>{},
+          season != null && season >= 0 ? <int>{season} : const <int>{},
       episodeNumbers:
           episode != null && episode > 0 ? <int>{episode} : const <int>{},
       mediaEvidence: hasEpisodeEvidence

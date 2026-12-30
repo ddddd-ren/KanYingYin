@@ -278,8 +278,9 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
                       (title) => titles.contains(_normalizeTitle(title))) ??
                   false);
         }
-        if (record.workRootId == work.root.id || recordRoot == workRoot) {
-          return true;
+        if (recordRoot == workRoot ||
+            (work.root.id.isNotEmpty && record.workRootId == work.root.id)) {
+          return _workTitlesOverlap(work, record);
         }
         if (expectedMediaType != TmdbMediaType.tv) return false;
         if (existingRoot != null && recordRoot == existingRoot) return true;
@@ -751,7 +752,7 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
         work,
         candidate,
         existingSeasons:
-            work.seasons.map((season) => season.seasonNumber).toSet(),
+            work.seasons.map((season) => season.seasonNumber).nonNulls.toSet(),
         options: options ?? _optionsProvider(),
       );
       _records[work.workKey] = outcome.record;
@@ -768,22 +769,35 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
     if (works.every((work) => _records.containsKey(work.workKey))) return [];
     final legacy = await _legacyRepository.getBySource(sourceId);
     final migrations = <CloudWorkTmdbRecord>[];
+    final roots = <String, int>{};
+    for (final work in works) {
+      final path = _normalizePath(work.root.remotePath);
+      roots[path] = (roots[path] ?? 0) + 1;
+    }
     for (final work in works) {
       if (_records.containsKey(work.workKey)) continue;
       final rootPath = _normalizePath(work.root.remotePath);
-      final prefix = rootPath == '/' ? '/' : '$rootPath/';
+      final files = {
+        for (final entry in [
+          ...work.standaloneVideos,
+          for (final season in work.seasons)
+            for (final episode in season.episodes) episode.entry,
+        ]) (_normalizePath(entry.remotePath), entry.id),
+      };
       final scoped = legacy.where((record) {
         final path = _normalizePath(record.remotePath);
-        if (work.usesAbsoluteNumbers) {
-          return record.mediaType == TmdbMediaType.tv &&
-              work.titleCandidates
-                  .map(_normalizeTitle)
-                  .contains(_normalizeTitle(record.title)) &&
-              work.seasons
-                  .expand((s) => s.episodes)
-                  .any((e) => _normalizePath(e.entry.remotePath) == path);
+        if (record.resourceKind == CloudResourceKind.directory) {
+          return roots[rootPath] == 1 &&
+              !work.usesAbsoluteNumbers &&
+              (path == rootPath ||
+                  work.seasons.expand((season) => season.remoteDirectories)
+                      .any((directory) => _normalizePath(directory.remotePath) == path));
         }
-        return path == rootPath || path.startsWith(prefix);
+        if (!files.contains((path, record.remoteId))) return false;
+        return !work.usesAbsoluteNumbers ||
+            (record.mediaType == TmdbMediaType.tv &&
+                work.titleCandidates.map(_normalizeTitle)
+                    .contains(_normalizeTitle(record.title)));
       }).toList(growable: false);
       if (scoped.isEmpty) continue;
       final matched = scoped
@@ -873,6 +887,10 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
           ? record.title!.trim()
           : fallbackTitle,
       originalTitle: record.originalTitle,
+      originalLanguage: record.originalLanguage,
+      aliases: record.aliases,
+      episodeGroups: record.episodeGroups,
+      genres: record.genres,
       overview: record.overview,
       releaseDate: record.releaseDate,
       rating: record.rating,

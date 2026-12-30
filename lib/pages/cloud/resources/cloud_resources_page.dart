@@ -856,7 +856,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     final seasons = owner
         .worksForGroup(group)
         .expand((work) => work.seasons.map((season) => season.seasonNumber))
-        .where((number) => number > 0)
+        .nonNulls
+        .where((number) => number >= 0)
         .toSet()
         .toList()
       ..sort();

@@ -655,10 +655,12 @@ class _LibrarySheetContentState extends State<LibrarySheetContent> {
       ),
     );
     if (options == null || !context.mounted) return;
+    final itemIds = series.episodes.map((episode) => episode.id).toSet();
     final result = await widget.controller.scrapeSeriesWithTmdb(
       series.title,
       force: force,
       options: options,
+      itemIds: itemIds,
     );
     if (!context.mounted) return;
     if (result.status == TmdbScrapeStatus.matched) {
@@ -693,11 +695,14 @@ class _LibrarySheetContentState extends State<LibrarySheetContent> {
       series.title,
       selected,
       options: options,
+      itemIds: itemIds,
     );
     if (!context.mounted) return;
     messenger.showSnackBar(SnackBar(
       content: Text(selectedResult.status != TmdbScrapeStatus.matched
-          ? '保存匹配结果失败'
+          ? selectedResult.status == TmdbScrapeStatus.pending
+              ? '作品和文件集数不符，请核对后重新选择'
+              : '保存匹配结果失败'
           : selectedResult.posterDownloadFailures > 0
               ? '已使用所选 TMDB 信息，部分封面下载失败'
               : '已使用所选 TMDB 信息'),

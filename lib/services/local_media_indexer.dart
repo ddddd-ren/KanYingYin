@@ -1058,9 +1058,9 @@ class LocalMediaIndexer
     LocalMediaIndexItem previous,
   ) {
     if (previous.manualOverride) return true;
-    final currentEpisode =
+    final currentEpisode = current.seasonNumber == 0 ||
         (current.seasonNumber ?? 0) > 0 && (current.episodeNumber ?? 0) > 0;
-    final previousEpisode =
+    final previousEpisode = previous.seasonNumber == 0 ||
         (previous.seasonNumber ?? 0) > 0 && (previous.episodeNumber ?? 0) > 0;
     if (currentEpisode != previousEpisode ||
         _normalizeSeries(current.seriesName) !=
@@ -1113,6 +1113,7 @@ class LocalMediaIndexer
       tmdbMatchOrigin: previous.tmdbMatchOrigin,
       tmdbRuleVersion: previous.tmdbRuleVersion,
       manualOverride: previous.manualOverride,
+      episodeMatchPending: previous.episodeMatchPending,
     );
   }
 

@@ -1,10 +1,10 @@
 import 'dart:convert';
-import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_tree.dart';
 import 'package:kanyingyin/modules/cloud/cloud_work_tmdb_record.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 import 'package:kanyingyin/repositories/cloud_work_tmdb_repository.dart';
+import 'package:kanyingyin/services/cloud/cloud_episode_binding.dart';
 import 'package:kanyingyin/services/cloud/cloud_poster_cache.dart';
 import 'package:kanyingyin/services/cloud/cloud_numbered_episodes.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_search.dart';
@@ -211,17 +211,22 @@ class CloudWorkTmdbService {
       }
       checkCurrent(await _repository.get(work.workKey));
     }
-    final selected = await _select(
-      work,
-      best.metadata.copyWith(matchConfidence: best.score),
-      details: details,
-      existingSeasons:
-          work.seasons.map((season) => season.seasonNumber).toSet(),
-      options: options,
-      origin: TmdbMatchOrigin.automatic,
-      existing: existing,
-      checkCurrent: checkCurrent,
-    );
+    final CloudWorkTmdbSelectionOutcome selected;
+    try {
+      selected = await _select(
+        work,
+        best.metadata.copyWith(matchConfidence: best.score),
+        details: details,
+        existingSeasons:
+            work.seasons.map((season) => season.seasonNumber).nonNulls.toSet(),
+        options: options,
+        origin: TmdbMatchOrigin.automatic,
+        existing: existing,
+        checkCurrent: checkCurrent,
+      );
+    } on CloudEpisodeCatalogConflict {
+      return CloudWorkTmdbOutcome(candidates: candidates);
+    }
     return CloudWorkTmdbOutcome(
       candidates: candidates,
       selected: selected.record,
@@ -249,7 +254,7 @@ class CloudWorkTmdbService {
     required int seasonNumber,
     required TmdbScrapeOptions options,
   }) async {
-    if (seasonNumber <= 0 || candidate.mediaType != TmdbMediaType.tv) {
+    if (seasonNumber < 0 || candidate.mediaType != TmdbMediaType.tv) {
       throw CloudWorkTmdbIdentityChangeException();
     }
     final previous = await _repository.get(work.workKey);
@@ -274,10 +279,7 @@ class CloudWorkTmdbService {
         fetched.mediaType != candidate.mediaType) {
       throw StateError('TMDB 返回的剧目与当前选择不一致');
     }
-    final mapping = _singleSeasonNumberMapping(work, fetched);
-    final tmdbSeasonNumber = mapping?.localSeasonNumber == seasonNumber
-        ? mapping!.tmdbSeasonNumber
-        : seasonNumber;
+    final tmdbSeasonNumber = seasonNumber;
     final client = _client;
     final fetchedSeason = client is ITmdbClientCapabilities
         ? await (client as ITmdbClientCapabilities).seasonDetails(
@@ -292,13 +294,10 @@ class CloudWorkTmdbService {
     }
     final normalized =
         fetched.copyWith(seasons: <TmdbSeasonMetadata>[fetchedSeason]);
-    final seasonal = mapping?.localSeasonNumber == seasonNumber
-        ? _remapSeasonNumber(normalized, mapping!)
-        : normalized;
     var season = const TmdbMetadataMergePolicy()
         .merge(
           existing: previous?.metadata,
-          fetched: seasonal,
+          fetched: normalized,
           options: options,
           matchConfidence: 1,
           existingSeasons: <int>{seasonNumber},
@@ -349,14 +348,17 @@ class CloudWorkTmdbService {
     var updatedIndexItems = 0;
     var indexSynced = true;
     try {
-      updatedIndexItems = await _indexRepository.updateMatching(
+      updatedIndexItems = await _indexRepository.updateMatchingBatch(
         work.sourceId,
         (item) =>
-            item.workKey == work.workKey && item.seasonNumber == seasonNumber,
-        (item) => _replaceMetadata(
-          item.withEffectiveWorkTitle(record.metadata!.title),
+            item.workKey == work.workKey &&
+            item.seasonNumber == seasonNumber &&
+            (item.tmdbId == null || item.tmdbId == record.metadata!.id),
+        (items) => CloudEpisodeBinding.sync(
+          items,
           record.metadata!,
           record.posterCachePath,
+          useWorkTitle: true,
         ),
       );
     } on Object {
@@ -391,40 +393,31 @@ class CloudWorkTmdbService {
           candidate.mediaType,
           language: options.language,
         );
-    final seasonNumberMapping = _singleSeasonNumberMapping(work, fetched);
-    final numbering =
-        work.usesAbsoluteNumbers ? CloudNumberedEpisodes(fetched) : null;
-    final numberedSeasons = numbering == null
-        ? null
-        : {
-            for (final number in subject.episodeNumbers)
-              if (numbering.position(number) case final position?) position.$1,
-          };
+    if (fetched.id != candidate.id || fetched.mediaType != candidate.mediaType) {
+      throw StateError('TMDB 返回的剧目与当前选择不一致');
+    }
     final hydrated = await _engine.hydrateSeasons(
       fetched,
-      seasonNumbers: numberedSeasons ??
-          (seasonNumberMapping == null
-              ? subject.seasonNumbers
-              : <int>[seasonNumberMapping.tmdbSeasonNumber]),
+      subject: subject,
       language: options.language,
     );
-    final normalizedHydrated = seasonNumberMapping == null
-        ? hydrated
-        : _remapSeasonNumber(hydrated, seasonNumberMapping);
-    final existingMetadata = seasonNumberMapping != null &&
-            subject.existingMetadata?.id == normalizedHydrated.id
-        ? _remapSeasonNumber(subject.existingMetadata!, seasonNumberMapping)
-        : subject.existingMetadata;
+    CloudEpisodeBinding.checkWorkCatalog(work, hydrated);
+    if (hydrated.mediaType == TmdbMediaType.tv &&
+        work.seasons.every((season) => season.episodes.isEmpty)) {
+      final items = await _indexRepository.getBySource(work.sourceId);
+      CloudEpisodeBinding.checkIndexedCatalog(
+          items.where((item) => item.workKey == work.workKey), hydrated);
+    }
     var metadata = const TmdbMetadataMergePolicy().merge(
-      existing: existingMetadata,
-      fetched: normalizedHydrated,
+      existing: subject.existingMetadata,
+      fetched: hydrated,
       options: options,
       locks: subject.fieldLocks,
       matchConfidence:
           origin == TmdbMatchOrigin.manual ? 1 : candidate.matchConfidence,
       // 作品记录需要保留完整季度资料，海报墙才能在跨目录归并后显示
       // 任意季度的 TMDB 海报；当前作品实际包含哪些季度由索引项决定。
-      existingSeasons: normalizedHydrated.mediaType == TmdbMediaType.tv
+      existingSeasons: hydrated.mediaType == TmdbMediaType.tv
           ? const <int>{}
           : existingSeasons,
     );
@@ -450,7 +443,7 @@ class CloudWorkTmdbService {
     }
 
     final actualSeasons = metadata.seasons
-        .where((season) => season.seasonNumber > 0)
+        .where((season) => season.seasonNumber >= 0)
         .toList(growable: false);
     if (_posterCache != null && options.fetchPoster) {
       final cachedSeasons = <TmdbSeasonMetadata>[];
@@ -508,6 +501,8 @@ class CloudWorkTmdbService {
         work,
         metadata,
         posterCachePath,
+        previousId: previous?.metadata?.id,
+        preserveExisting: origin != TmdbMatchOrigin.manual,
       );
     } on Object {
       indexSynced = false;
@@ -559,144 +554,38 @@ class CloudWorkTmdbService {
           entry.key: entry.value,
     };
     if (matched.isEmpty) return Future<int>.value(0);
-    final numbering = {
-      for (final record in matched.values)
-        if (CloudWorkIdentity.hasAbsoluteNumbers(record.workKey))
-          record.workKey: CloudNumberedEpisodes(record.metadata!),
-    };
-    return indexRepository.updateMatching(
+    return indexRepository.updateMatchingBatch(
       sourceId,
       (item) {
         final record = matched[item.workKey];
-        return record != null && (isCurrent == null || isCurrent(record));
+        return record != null &&
+            (item.tmdbId == null || item.tmdbId == record.metadata!.id) &&
+            (isCurrent == null || isCurrent(record));
       },
-      (item) {
-        final record = matched[item.workKey]!;
-        final metadata = record.metadata!;
-        return _replaceMetadata(
-          (numbering[item.workKey]?.map(item) ?? item)
-              .withEffectiveWorkTitle(metadata.title),
-          metadata,
-          record.posterCachePath,
-        );
-      },
+      (items) => CloudEpisodeBinding.syncWorks(items, matched),
     );
   }
 
   Future<int> _syncIndex(
     CloudWorkIdentity work,
     TmdbMetadata metadata,
-    String? posterCachePath,
-  ) {
-    final numbering =
-        work.usesAbsoluteNumbers ? CloudNumberedEpisodes(metadata) : null;
-    return _indexRepository.updateMatching(
+    String? posterCachePath, {
+    required int? previousId,
+    required bool preserveExisting,
+  }) {
+    return _indexRepository.updateMatchingBatch(
       work.sourceId,
-      (item) => item.workKey == work.workKey,
-      (item) => _replaceMetadata(
-        (numbering?.map(item) ?? item).withEffectiveWorkTitle(metadata.title),
-        metadata,
-        posterCachePath,
-      ),
+      (item) => item.workKey == work.workKey &&
+          (item.tmdbId == null ||
+              item.tmdbId == metadata.id ||
+              (!preserveExisting && !item.manualEpisodeOverride &&
+                  item.tmdbId == previousId)),
+      (items) => CloudEpisodeBinding.sync(items, metadata, posterCachePath,
+          useWorkTitle: true, preserveExisting: preserveExisting),
     );
-  }
-
-  static CloudMediaIndexItem _replaceMetadata(
-    CloudMediaIndexItem item,
-    TmdbMetadata metadata,
-    String? posterCachePath,
-  ) {
-    return item.replaceTmdb(
-      tmdbId: metadata.id,
-      tmdbTitle: metadata.title,
-      tmdbOriginalTitle: metadata.originalTitle,
-      tmdbOverview: metadata.overview,
-      tmdbRating: metadata.rating,
-      tmdbPosterUrl: _posterPath(item, metadata),
-      tmdbBackdropUrl: metadata.imageOverride.backdrop ?? metadata.backdropUrl,
-      tmdbGenres: metadata.genres,
-      posterCachePath: posterCachePath,
-    );
-  }
-
-  static String? _posterPath(
-    CloudMediaIndexItem item,
-    TmdbMetadata metadata,
-  ) {
-    return metadata.imageOverride.seasonPosters[item.seasonNumber] ??
-        metadata.imageOverride.poster ??
-        metadata.posterUrl;
   }
 
   static String _imageUrl(String value) => value.startsWith('http')
       ? value
       : 'https://image.tmdb.org/t/p/w500$value';
-}
-
-_SeasonNumberMapping? _singleSeasonNumberMapping(
-  CloudWorkIdentity work,
-  TmdbMetadata metadata,
-) {
-  if (work.usesAbsoluteNumbers ||
-      metadata.mediaType != TmdbMediaType.tv ||
-      work.seasons.length != 1) {
-    return null;
-  }
-  final tmdbSeasons = metadata.seasons
-      .where((season) => season.seasonNumber > 0)
-      .toList(growable: false);
-  if (tmdbSeasons.length != 1) return null;
-
-  final localSeason = work.seasons.single;
-  final tmdbSeason = tmdbSeasons.single;
-  if (localSeason.seasonNumber <= 0 ||
-      localSeason.seasonNumber == tmdbSeason.seasonNumber) {
-    return null;
-  }
-  final localEpisodeCount = localSeason.episodes
-      .map((episode) => episode.episodeNumber)
-      .where((number) => number > 0)
-      .toSet()
-      .length;
-  if (localEpisodeCount == 0 ||
-      tmdbSeason.episodeCount <= 0 ||
-      localEpisodeCount != tmdbSeason.episodeCount) {
-    return null;
-  }
-  return _SeasonNumberMapping(
-    tmdbSeasonNumber: tmdbSeason.seasonNumber,
-    localSeasonNumber: localSeason.seasonNumber,
-  );
-}
-
-TmdbMetadata _remapSeasonNumber(
-  TmdbMetadata metadata,
-  _SeasonNumberMapping mapping,
-) {
-  return metadata.copyWith(
-    seasons: metadata.seasons.map((season) {
-      if (season.seasonNumber != mapping.tmdbSeasonNumber) return season;
-      return TmdbSeasonMetadata(
-        id: season.id,
-        seasonNumber: mapping.localSeasonNumber,
-        name: season.name,
-        episodeCount: season.episodeCount,
-        overview: season.overview,
-        airDate: season.airDate,
-        posterUrl: season.posterUrl,
-        posterCachePath: season.posterCachePath,
-        episodes: season.episodes,
-      );
-    }).toList(growable: false),
-  );
-}
-
-class _SeasonNumberMapping {
-  const _SeasonNumberMapping({
-    required this.tmdbSeasonNumber,
-    required this.localSeasonNumber,
-  });
-
-  final int tmdbSeasonNumber;
-  final int localSeasonNumber;
 }

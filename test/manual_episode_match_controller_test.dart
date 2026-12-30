@@ -1,9 +1,121 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/features/episode_matching/application/manual_episode_match_controller.dart';
 import 'package:kanyingyin/features/episode_matching/domain/manual_episode_match.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 
 void main() {
+  test('同剧单目录按特别篇标题和 OVA 编号预选，冲突身份不能自动带入', () async {
+    final show = _metadata(TmdbMediaType.tv).copyWith(seasons: [
+      _season(1),
+      const TmdbSeasonMetadata(
+        id: 8,
+        seasonNumber: 0,
+        name: '特别篇',
+        episodeCount: 2,
+        episodes: [
+          TmdbEpisodeMetadata(id: 81, episodeNumber: 1, name: '序幕'),
+          TmdbEpisodeMetadata(id: 82, episodeNumber: 2, name: '最终章'),
+        ],
+      ),
+    ]);
+    final controller = ManualEpisodeMatchController(
+      selectedSeries: show,
+      items: [
+        for (final (id, name, tmdbId) in [
+          ('a', '[OVA][01].mkv', null),
+          ('b', '[最终章].mkv', show.id),
+          ('c', 'S00E01.mkv', 12345),
+        ])
+          ManualEpisodeMatchItem(
+            resourceId: id,
+            originalName: name,
+            originalPath: '/动画/$name',
+            seriesKey: '动画',
+            tmdbId: tmdbId,
+          ),
+      ],
+      loadDetails: (_, __, ___) async => show,
+      loadSeason: (_, __, ___) async => throw StateError('不应重复拉取'),
+    );
+    await controller.initialize();
+    await controller.selectSeason(0);
+    expect(controller.assignments.map((a) => (a.resourceId, a.episodeNumber)),
+        [('a', 1), ('b', 2)]);
+    controller.dispose();
+  });
+
+  test('等待目录期间关闭，回调结束后不再通知已释放的界面', () async {
+    final request = Completer<TmdbMetadata>();
+    final show = _metadata(TmdbMediaType.tv);
+    final controller = ManualEpisodeMatchController(
+      selectedSeries: show,
+      items: const [],
+      loadDetails: (_, __, ___) => request.future,
+      loadSeason: (_, n, __) async => _season(n),
+    );
+    final loading = controller.initialize();
+    controller.dispose();
+    request.complete(show);
+    await expectLater(loading, completes);
+  });
+
+  test('第 0 季直接复用目录，点选和撤销只影响同目录同剧且未锁定的文件', () async {
+    final complete = _metadata(TmdbMediaType.tv).copyWith(seasons: [
+      _season(1).copyWith(),
+      const TmdbSeasonMetadata(
+        id: 8,
+        seasonNumber: 0,
+        name: '特别篇',
+        episodeCount: 2,
+        episodes: [
+          TmdbEpisodeMetadata(id: 81, episodeNumber: 1, name: '序幕'),
+          TmdbEpisodeMetadata(id: 82, episodeNumber: 2, name: '终幕'),
+        ],
+      ),
+    ]);
+    final controller = ManualEpisodeMatchController(
+      selectedSeries: complete,
+      items: [
+        for (final (id, dir, series, number) in [
+          ('first', 'A', '动画', 1),
+          ('second', 'A', '动画', 2),
+          ('elsewhere', 'B', '动画', 2),
+          ('other', 'A', '别剧', 2),
+          ('locked', 'A', '动画', 2),
+        ])
+          ManualEpisodeMatchItem(
+            resourceId: id,
+            originalName: '[OVA][0$number].mkv',
+            originalPath: '/$dir/[$id][OVA][0$number].mkv',
+            seriesKey: series,
+            manualOverride: id == 'locked',
+            existingSeasonNumber: 1,
+            existingEpisodeNumber: number,
+          ),
+      ],
+      loadDetails: (_, __, ___) async => complete,
+      loadSeason: (_, __, ___) async => throw StateError('不应重复拉取'),
+    );
+    await controller.initialize();
+    await controller.selectSeason(0);
+    expect(controller.canComplete, isFalse);
+    controller.assignEpisode('first', 1);
+    expect(
+        controller.assignments.map((a) => a.resourceId), ['first', 'second']);
+    expect(controller.assignmentFor('second')?.seasonNumber, 0);
+    expect(controller.assignmentFor('second')?.episodeNumber, 2);
+    controller.clearAssignment('first');
+    expect(controller.assignments, isEmpty);
+    controller.assignEpisode('first', 1);
+    controller.keepOriginal('second');
+    controller.clearAssignment('first');
+    expect(controller.assignments.single.mode,
+        ManualEpisodeAssignmentMode.keepOriginal);
+    controller.dispose();
+  });
+
   test('只接受电视剧候选且电影不会发起详情请求', () async {
     var detailsCalls = 0;
     final controller = ManualEpisodeMatchController(

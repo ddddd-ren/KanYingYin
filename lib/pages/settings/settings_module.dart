@@ -1,5 +1,8 @@
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_ai_search_assist.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
+import 'package:kanyingyin/features/episode_matching/application/episode_repair_service.dart';
+import 'package:kanyingyin/features/episode_matching/presentation/episode_repair_page.dart';
 import 'package:kanyingyin/modules/cloud/cloud_resource_tmdb_record.dart';
 import 'package:kanyingyin/modules/cloud/cloud_work_tmdb_record.dart';
 import 'package:kanyingyin/repositories/cloud_resource_tmdb_repository.dart';
@@ -160,6 +163,23 @@ class SettingsModule extends Module {
     );
     _child(
       r,
+      "/tmdb/episode-repair",
+      child: (_) => EpisodeRepairPage(
+        service: Modular.get<EpisodeRepairService>(),
+        onApplied: (result) async {
+          final local = Modular.get<LocalController>();
+          if (result.local > 0) local.reloadLocalLibraryIndex();
+          if (result.cloud > 0) {
+            await Future.wait([
+              local.reloadCloudLibraryIndex(throwOnFailure: true),
+              Modular.get<CloudResourcesController>().reloadSourcesAndSnapshot(),
+            ]);
+          }
+        },
+      ),
+    );
+    _child(
+      r,
       "/tmdb",
       child: (_) => TmdbSettingsPage(
         credentialManager: Modular.get<TmdbCredentialManager>(),
@@ -167,6 +187,8 @@ class SettingsModule extends Module {
         apiKeyProvider: Modular.get<TmdbApiKeyProvider>(),
         visionCredentials: Modular.get<TmdbVisionModelCredentials>(),
         onVisionSettingsSaved: _refreshAiMatching,
+        onOpenEpisodeRepair: () => Modular.to.pushNamed('/settings/tmdb/episode-repair'),
+        clientRegistry: Modular.get<TmdbClientContextRegistry>(),
       ),
     );
     _child(

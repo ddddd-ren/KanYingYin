@@ -358,7 +358,7 @@ void main() {
       );
     });
 
-    test('透明中字目录继承上级作品名并把纯数字视频归入第一季', () {
+    test('透明中字目录继承上级作品名并纯数字视频保留未知季', () {
       const workPath = '/影视/正确剧名';
       const contentPath = '$workPath/内嵌中字';
       final tree = resolver.resolve(
@@ -388,14 +388,14 @@ void main() {
       expect(work.displayTitle, '正确剧名');
       expect(work.standaloneVideos, isEmpty);
       expect(work.seasons, hasLength(1));
-      expect(work.seasons.single.seasonNumber, 1);
+      expect(work.seasons.single.seasonNumber, isNull);
       expect(
         work.seasons.single.episodes.map((episode) => episode.episodeNumber),
         <int>[1, 2, 3],
       );
       expect(
         work.seasons.single.episodes.first.displayName,
-        '正确剧名 S01E01.mp4',
+        '01.mp4',
       );
     });
 
@@ -421,13 +421,13 @@ void main() {
       final work = tree.works.single;
       expect(work.displayTitle, '正确剧名');
       expect(work.standaloneVideos, isEmpty);
-      expect(work.seasons.single.seasonNumber, 1);
+      expect(work.seasons.single.seasonNumber, isNull);
       expect(
         work.seasons.single.episodes.map((episode) => episode.displayName),
         <String>[
-          '正确剧名 S01E01.mkv',
-          '正确剧名 S01E02.mkv',
-          '正确剧名 S01E03.mkv',
+          '01.mkv',
+          '02.mkv',
+          '03.mkv',
         ],
       );
     });
@@ -487,7 +487,7 @@ void main() {
       final work = tree.works.single;
       expect(work.displayTitle, '正确剧名');
       expect(work.standaloneVideos, isEmpty);
-      expect(work.seasons.single.seasonNumber, 1);
+      expect(work.seasons.single.seasonNumber, isNull);
       expect(
         work.seasons.single.episodes.map((episode) => episode.episodeNumber),
         <int>[1, 2, 3],
@@ -881,7 +881,7 @@ void main() {
       expect(tree.works, hasLength(2));
       final series = tree.works.singleWhere((work) => work.seasons.isNotEmpty);
       expect(series.displayTitle, '最强阴阳师的异世界转生记');
-      expect(series.seasons.single.seasonNumber, 1);
+      expect(series.seasons.single.seasonNumber, isNull);
       expect(
         series.seasons.single.episodes.map((episode) => episode.episodeNumber),
         <int>[1, 9],

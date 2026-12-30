@@ -6,7 +6,8 @@ import 'package:kanyingyin/modules/cloud/cloud_media_tree.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/repositories/cloud_episode_match_rule_repository.dart';
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
-import 'package:kanyingyin/services/cloud/cloud_numbered_episodes.dart';
+import 'package:kanyingyin/services/cloud/cloud_episode_binding.dart';
+import 'package:kanyingyin/services/cloud/cloud_series_identity_resolver.dart';
 import 'package:kanyingyin/services/numbered_episode_name.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_episode_title_resolver.dart';
 import 'package:path/path.dart' as p;
@@ -42,12 +43,17 @@ final class CloudEpisodeMatchService {
       String sourceId, Map<String, CloudMediaIndexItem> byPath) async {
     for (final rule in await _ruleRepository.getBySource(sourceId)) {
       final item = byPath[rule.remotePath];
-      if (item == null || _ruleKey(item) != rule.stableKey) continue;
+      if (item == null ||
+          _ruleKey(item) != rule.stableKey ||
+          (item.tmdbId != null && item.tmdbId != rule.tmdbId)) {
+        continue;
+      }
       byPath[rule.remotePath] = item.withEpisodeMapping(
         seasonNumber: rule.seasonNumber,
         episodeNumber: rule.episodeNumber,
         keepOriginal: rule.mode == CloudEpisodeMatchMode.keepOriginal,
         tmdbId: rule.tmdbId,
+        manualEpisodeOverride: true,
       );
     }
   }
@@ -72,6 +78,10 @@ final class CloudEpisodeMatchService {
       final item = indexedByRemoteId[resourceId];
       if (item == null) throw StateError('网盘索引中不存在资源：$resourceId');
       final parentPath = p.posix.dirname(item.remotePath);
+      final rule = rulesByKey[_ruleKey(item)];
+      final series = item.workKey ??
+          CloudSeriesIdentityResolver.normalizeSeriesName(item.seriesName);
+      final pattern = CloudSeriesIdentityResolver.numberingPattern(item.remotePath);
       final automatic = _preMatcher.match(
         originalName: item.remoteName,
         parentName: p.posix.basename(parentPath),
@@ -83,16 +93,22 @@ final class CloudEpisodeMatchService {
         ManualEpisodeMatchItem(
           resourceId: item.remoteId,
           originalName: item.remoteName,
+          originalPath: item.remotePath,
+          seriesKey: series.isEmpty ? null : '$sourceId|$series|$pattern',
+          tmdbId: item.tmdbId,
           parentName: p.posix.basename(parentPath),
           existingSeasonNumber: item.seasonNumber,
           existingEpisodeNumber: item.episodeNumber,
+          absoluteEpisodeNumber: item.absoluteEpisodeNumber,
           automaticSeasonNumber: item.absoluteEpisodeNumber != null
               ? item.seasonNumber
               : automatic?.seasonNumber,
           automaticEpisodeNumber: item.absoluteEpisodeNumber != null
               ? item.episodeNumber
               : automatic?.episodeNumber,
-          manualOverride: rulesByKey.containsKey(_ruleKey(item)),
+          manualOverride: item.manualEpisodeOverride ||
+              (rule != null &&
+                  (item.tmdbId == null || item.tmdbId == rule.tmdbId)),
         ),
       );
     }
@@ -152,6 +168,9 @@ final class CloudEpisodeMatchService {
     final replacements = <CloudEpisodeMatchRule>[];
     for (final assignment in assignments) {
       final item = indexedByRemoteId[assignment.resourceId]!;
+      if (item.tmdbId != null && item.tmdbId != metadata.id) {
+        throw StateError('该文件的 TMDB 作品已变化，请重新选择剧集');
+      }
       targetKeys.add(_ruleKey(item));
       final replacement = _buildRule(
         item: item,
@@ -166,13 +185,17 @@ final class CloudEpisodeMatchService {
     );
 
     try {
-      final updatedCount = await _indexRepository.updateMatching(
+      final updatedCount = await _indexRepository.updateMatchingBatch(
         sourceId,
-        (item) => assignmentsById.containsKey(item.remoteId),
-        (item) => _applyAssignment(
-          item: item,
-          assignment: assignmentsById[item.remoteId]!,
-          metadata: metadata,
+        (item) => targetKeys.contains(_ruleKey(item)) &&
+            (item.tmdbId == null || item.tmdbId == metadata.id),
+        (items) => CloudEpisodeBinding.bind(
+          items.map((item) => _applyAssignment(
+            item: item,
+            assignment: assignmentsById[item.remoteId]!,
+            metadata: metadata,
+          )),
+          metadata,
         ),
       );
       return CloudEpisodeMatchSaveOutcome(
@@ -239,6 +262,7 @@ final class CloudEpisodeMatchService {
             episodeNumber: assignment.episodeNumber,
             keepOriginal: false,
             tmdbId: metadata.id,
+            manualEpisodeOverride: true,
           ),
           metadata,
         );
@@ -248,24 +272,12 @@ final class CloudEpisodeMatchService {
           episodeNumber: null,
           keepOriginal: true,
           tmdbId: metadata.id,
+          manualEpisodeOverride: true,
         );
       case ManualEpisodeAssignmentMode.restoreAutomatic:
-        if (CloudWorkIdentity.hasAbsoluteNumbers(enriched.workKey)) {
-          final number =
-              NumberedEpisodeName.parse(enriched.remoteName)?.seriesEpisode;
-          if (number != null) {
-            final position = CloudNumberedEpisodes(metadata).position(number);
-            return _withEpisodeTitle(
-              enriched.withEpisodeMapping(
-                seasonNumber: position?.$1 ?? 1,
-                episodeNumber: position?.$2 ?? number,
-                absoluteEpisodeNumber: number,
-                keepOriginal: false,
-              ),
-              metadata,
-            );
-          }
-        }
+        final absolute = CloudWorkIdentity.hasAbsoluteNumbers(enriched.workKey)
+            ? NumberedEpisodeName.parse(enriched.remoteName)?.seriesEpisode
+            : null;
         final parentPath = p.posix.dirname(enriched.remotePath);
         final automatic = _preMatcher.match(
           originalName: enriched.remoteName,
@@ -273,14 +285,12 @@ final class CloudEpisodeMatchService {
           grandParentName: p.posix.basename(p.posix.dirname(parentPath)),
           expectedSeriesName: enriched.seriesName,
         );
-        return _withEpisodeTitle(
-          enriched.withEpisodeMapping(
-            seasonNumber: automatic?.seasonNumber,
-            episodeNumber: automatic?.episodeNumber,
-            keepOriginal: automatic == null,
-            tmdbId: metadata.id,
-          ),
-          metadata,
+        return enriched.withEpisodeMapping(
+          seasonNumber: automatic?.seasonNumber,
+          episodeNumber: absolute ?? automatic?.episodeNumber,
+          absoluteEpisodeNumber: absolute,
+          keepOriginal: true,
+          tmdbId: metadata.id,
         );
     }
   }

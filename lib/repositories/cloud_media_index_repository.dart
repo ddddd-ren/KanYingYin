@@ -275,46 +275,64 @@ class CloudMediaIndexRepository {
     bool Function(CloudMediaIndexItem item) matches,
     CloudMediaIndexItem Function(CloudMediaIndexItem item) update,
   ) =>
+      updateMatchingBatch(sourceId, matches,
+          (items) => items.map(update).toList(growable: false));
+
+  /// 在同一把锁内按目录批量判断季集，提交时保留原始文件顺序与身份。
+  Future<int> updateMatchingBatch(
+    String sourceId,
+    bool Function(CloudMediaIndexItem item) matches,
+    List<CloudMediaIndexItem> Function(List<CloudMediaIndexItem> items) update,
+  ) =>
       _lock.synchronized(() async {
         final data = await _storage.read();
         final rawItems = data['items'];
         if (rawItems is! List) return 0;
-        var count = 0;
-        var changed = false;
-        final items = <Object?>[];
-        for (final raw in rawItems) {
-          if (raw is! Map) {
-            items.add(raw);
-            continue;
-          }
-          if (raw['sourceId'] != sourceId) {
-            items.add(raw);
-            continue;
-          }
+        final selected = <CloudMediaIndexItem>[];
+        final positions = <int>[];
+        final items = List<Object?>.of(rawItems);
+        for (var index = 0; index < items.length; index++) {
+          final raw = items[index];
+          if (raw is! Map || raw['sourceId'] != sourceId) continue;
+          final CloudMediaIndexItem item;
           try {
-            final item = _itemFromJson(Map<String, Object?>.from(raw));
-            if (item.sourceId == sourceId && matches(item)) {
-              final next = update(item);
-              final encoded = identical(next, item) ? null : _itemToJson(next);
-              if (encoded == null || _sameIndexValue(raw, encoded)) {
-                items.add(raw);
-              } else {
-                items.add(encoded);
-                changed = true;
-              }
-              count++;
-            } else {
-              items.add(raw);
-            }
+            item = _itemFromJson(Map<String, Object?>.from(raw));
           } on Object {
-            items.add(raw);
+            // 损坏的旧索引仍原样保留，业务判断和映射失败则整批取消。
+            continue;
+          }
+          if (matches(item)) {
+            selected.add(item);
+            positions.add(index);
+          }
+        }
+        if (selected.isEmpty) return 0;
+        final updated = update(List.unmodifiable(selected));
+        if (updated.length != selected.length) {
+          throw StateError('批量更新不能改变网盘索引条数');
+        }
+        var changed = false;
+        for (var i = 0; i < selected.length; i++) {
+          final item = selected[i];
+          final next = updated[i];
+          if (identical(next, item)) continue;
+          if (next.sourceId != sourceId ||
+              next.remoteId != item.remoteId ||
+              next.remotePath != item.remotePath) {
+            throw StateError('批量更新不能改变网盘文件身份');
+          }
+          final position = positions[i];
+          final encoded = _itemToJson(next);
+          if (!_sameIndexValue(items[position], encoded)) {
+            items[position] = encoded;
+            changed = true;
           }
         }
         // 调用方用命中数确认匹配成功。即使没有写入，也保留原返回语义。
         if (changed) {
           await _storage.write(<String, Object?>{...data, 'items': items});
         }
-        return count;
+        return selected.length;
       });
 
   // Hive 读出的嵌套列表和映射不保证与新对象同一实例。
@@ -361,6 +379,8 @@ class CloudMediaIndexRepository {
       episodeNumber:
           json['episodeNumber'] is int ? json['episodeNumber'] as int : null,
       absoluteEpisodeNumber: json['absoluteEpisodeNumber'] as int?,
+      manualEpisodeOverride: json['manualEpisodeOverride'] == true,
+      episodeMatchPending: json['episodeMatchPending'] == true,
       mediaType: CloudMediaType.values.firstWhere(
         (value) => value.name == json['mediaType'],
         orElse: () => CloudMediaType.unknown,
@@ -420,6 +440,8 @@ class CloudMediaIndexRepository {
         'episodeNumber': item.episodeNumber,
         if (item.absoluteEpisodeNumber != null)
           'absoluteEpisodeNumber': item.absoluteEpisodeNumber,
+        if (item.manualEpisodeOverride) 'manualEpisodeOverride': true,
+        if (item.episodeMatchPending) 'episodeMatchPending': true,
         'mediaType': item.mediaType.name,
         'subtitlePaths': item.subtitlePaths,
         'subtitleRefs':

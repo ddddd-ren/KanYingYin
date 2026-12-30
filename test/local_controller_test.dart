@@ -1801,6 +1801,7 @@ class _RecordingLocalTmdbScrapeService extends LocalTmdbScrapeService {
     required String apiKey,
     required String seriesName,
     TmdbMediaType? mediaType,
+    Set<String>? itemIds,
     bool force = false,
     TmdbScrapeOptions options = const TmdbScrapeOptions.defaults(),
   }) async {

@@ -3,6 +3,7 @@ import 'package:kanyingyin/features/episode_matching/domain/manual_episode_pre_m
 import 'package:kanyingyin/modules/local/local_media_index_item.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/repositories/local_media_index_repository.dart';
+import 'package:kanyingyin/services/tmdb/local_tmdb_episode_binding.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 import 'package:path/path.dart' as p;
 
@@ -15,6 +16,7 @@ final class LocalEpisodeMatchService {
 
   final ILocalMediaIndexRepository _repository;
   final ManualEpisodePreMatcher _preMatcher;
+  static const _binding = LocalTmdbEpisodeBinding();
 
   Future<void> save({
     required Iterable<String> resourceIds,
@@ -63,19 +65,48 @@ final class LocalEpisodeMatchService {
     );
     if (errors.isNotEmpty) throw StateError(errors.join('\n'));
 
-    final snapshot = <String, LocalMediaIndexItem>{
-      for (final item in requestedItems) item.id: item,
-    };
+    if (assignments.isEmpty) return;
+    final requestedIds = requestedItems.map((item) => item.id).toSet();
     final updates = <String, LocalMediaIndexItem>{};
+    final confirmed = metadata.copyWith(matchConfidence: 1);
+    final batch = LocalTmdbMetadataBatch(confirmed);
+    final anchors = <LocalMediaIndexItem>[];
+    final restore = <LocalMediaIndexItem>[];
     for (final assignment in assignments) {
       final item = indexedById[assignment.resourceId]!;
-      updates[item.id] = _applyAssignment(
+      final updated = _applyAssignment(
         item: item,
         assignment: assignment,
-        metadata: metadata,
+        metadata: batch.forItem(item),
         seriesNameOverride: seriesNameOverride,
       );
+      updates[item.id] = updated;
+      if (assignment.mode == ManualEpisodeAssignmentMode.mapped) {
+        anchors.add(updated);
+      } else if (assignment.mode ==
+          ManualEpisodeAssignmentMode.restoreAutomatic) {
+        restore.add(updated);
+      }
     }
+    if (restore.isNotEmpty) {
+      updates.addAll(_binding.apply(restore, confirmed));
+    }
+    // 对话框里未选择或已清空的行由用户控制，只向会话外的同季文件继承。
+    if (anchors.isNotEmpty) {
+      final inherited = _binding.inherit(
+        anchors: anchors,
+        siblings: indexedById.values,
+        metadata: confirmed,
+        matchOrigin: TmdbMatchOrigin.manual,
+        requireEpisodeMatch: true,
+      );
+      for (final entry in inherited.entries) {
+        if (!requestedIds.contains(entry.key)) updates[entry.key] = entry.value;
+      }
+    }
+    final snapshot = {
+      for (final id in updates.keys) id: indexedById[id]!,
+    };
     try {
       await _repository.patchItems(updates, originals: snapshot);
     } on Object catch (error, stackTrace) {

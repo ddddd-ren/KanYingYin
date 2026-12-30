@@ -1,7 +1,9 @@
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_catalog_cache.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client_capabilities.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_matcher.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_metadata_merge_policy.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_policy.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
@@ -28,16 +30,20 @@ class TmdbScrapeEngine {
     TmdbScrapePolicy policy = const TmdbScrapePolicy(),
     TmdbMatcher matcher = const TmdbMatcher(),
     TmdbScrapeCache? cache,
+    TmdbCatalogCache? catalogCache,
     this.identify,
   })  : _client = client,
         _policy = policy,
         _matcher = matcher,
-        _cache = cache ?? TmdbScrapeCache();
+        _cache = cache ?? TmdbScrapeCache() {
+    _catalog = catalogCache ?? TmdbCatalogCache.forRequests(_cache);
+  }
 
   final ITmdbClient _client;
   final TmdbScrapePolicy _policy;
   final TmdbMatcher _matcher;
   final TmdbScrapeCache _cache;
+  late final TmdbCatalogCache _catalog;
   final TmdbAiIdentify? identify;
 
   TmdbScrapeCache get cache => _cache;
@@ -55,72 +61,188 @@ class TmdbScrapeEngine {
     );
   }
 
-  /// 只为实际存在的季度补充逐集资料；详情失败时保留已有摘要。
+  /// 已选定剧目后按 TMDB 目录补全所有季度；目录缺失时才使用文件提供的季号。
   Future<TmdbMetadata> hydrateSeasons(
     TmdbMetadata metadata, {
     Iterable<int> seasonNumbers = const <int>[],
     TmdbScrapeSubject? subject,
-    String language = 'zh-CN',
+    String? language,
   }) async {
-    if (metadata.mediaType != TmdbMediaType.tv ||
-        _client is! ITmdbClientCapabilities) {
+    if (metadata.mediaType != TmdbMediaType.tv || metadata.id <= 0) {
       return metadata;
     }
-    final requested = <int>{
-      ...seasonNumbers.where((number) => number > 0),
-      ...?subject?.seasonNumbers.where((number) => number > 0),
+    final client = _client;
+    final batchGeneration = _catalog.generation;
+    final locale = language ?? metadata.language;
+    final summaries = <int, TmdbSeasonMetadata>{
+      for (final season in metadata.seasons)
+        if (season.seasonNumber >= 0) season.seasonNumber: season,
     };
-    if (requested.isEmpty) return metadata;
-    AppLogger().i(
-      'TMDB: 开始补抓季度详情 id=${metadata.id} seasons=${requested.toList()..sort()}',
+    final requested = summaries.isNotEmpty
+        ? summaries.keys.toList()
+        : <int>{
+            ...seasonNumbers.where((number) => number >= 0),
+            ...?subject?.seasonNumbers.where((number) => number >= 0),
+          }.toList();
+    requested.sort();
+    if (client is ITmdbClientCapabilities) {
+      await _forEachWithLimit(requested, 4, (number) async {
+        final summary = summaries[number];
+        try {
+          final fetched = await _loadSeason(
+            client as ITmdbClientCapabilities,
+            metadata,
+            number,
+            summary,
+            locale,
+            batchGeneration,
+          );
+          summaries[number] =
+              const TmdbMetadataMergePolicy().mergeSeason(fetched, summary);
+        } on Object catch (error) {
+          summaries[number] = summary?.copyWith(needsRetry: true) ??
+              TmdbSeasonMetadata(
+                id: 0,
+                seasonNumber: number,
+                name: '',
+                episodeCount: 0,
+                needsRetry: true,
+              );
+          AppLogger().w(
+            'TMDB: 季度详情失败 id=${metadata.id} season=$number '
+            'errorType=${error.runtimeType}，保留季度摘要',
+          );
+        }
+      });
+    }
+    final seasons = summaries.values.toList(growable: false)
+      ..sort((a, b) => a.seasonNumber.compareTo(b.seasonNumber));
+    final groups = client is ITmdbEpisodeGroupCapabilities
+        ? await _loadEpisodeGroups(client as ITmdbEpisodeGroupCapabilities,
+            metadata, locale, batchGeneration)
+        : metadata.episodeGroups;
+    return metadata.copyWith(seasons: seasons, episodeGroups: groups);
+  }
+
+  Future<TmdbSeasonMetadata> _loadSeason(
+    ITmdbClientCapabilities client,
+    TmdbMetadata metadata,
+    int number,
+    TmdbSeasonMetadata? summary,
+    String language,
+    int batchGeneration,
+  ) {
+    final seasonId = summary?.id ?? 0;
+    final expected = summary?.episodeCount ?? 0;
+    bool sameSeason(TmdbSeasonMetadata value) =>
+        value.seasonNumber == number &&
+        (seasonId <= 0 || value.id <= 0 || value.id == seasonId);
+    return _catalog.getOrLoad<TmdbSeasonMetadata>(
+      key: 'tv|${metadata.id}|$language|season|$number',
+      batchGeneration: batchGeneration,
+      revision:
+          '$seasonId|$expected|${summary?.airDate}|${metadata.originalLanguage}',
+      decode: TmdbSeasonMetadata.fromJson,
+      encode: (season) => season.toJson(),
+      cacheIf: (season) =>
+          sameSeason(season) &&
+          !season.needsRetry &&
+          season.episodes.length >= expected,
+      onFailure: (old) => sameSeason(old)
+          ? old.copyWith(
+              needsRetry: true, episodeCount: expected > 0 ? expected : null)
+          : null,
+      load: () async {
+        final season = client is ITmdbSeasonCatalogCapabilities
+            ? await (client as ITmdbSeasonCatalogCapabilities).seasonCatalog(
+                metadata.id,
+                number,
+                language: language,
+                originalLanguage: metadata.originalLanguage,
+              )
+            : await client.seasonDetails(metadata.id, number,
+                language: language);
+        if (!sameSeason(season)) throw const FormatException('TMDB 季度与目录不符');
+        final byNumber = <int, TmdbEpisodeMetadata>{
+          for (final episode in season.episodes)
+            if (episode.episodeNumber > 0) episode.episodeNumber: episode,
+        };
+        final episodes = byNumber.values.toList(growable: false)
+          ..sort((a, b) => a.episodeNumber.compareTo(b.episodeNumber));
+        final count =
+            season.episodeCount > expected ? season.episodeCount : expected;
+        return season.copyWith(
+          episodeCount: count > episodes.length ? count : episodes.length,
+          episodes: episodes,
+          needsRetry: season.needsRetry || episodes.length < count,
+        );
+      },
     );
-    final capabilities = _client as ITmdbClientCapabilities;
-    final existingByNumber = <int, TmdbSeasonMetadata>{
-      for (final season in metadata.seasons) season.seasonNumber: season,
+  }
+
+  Future<List<TmdbEpisodeGroup>> _loadEpisodeGroups(
+    ITmdbEpisodeGroupCapabilities client,
+    TmdbMetadata metadata,
+    String language,
+    int batchGeneration,
+  ) async {
+    final key = 'tv|${metadata.id}|$language|groups';
+    // 分组列表只跟随剧目摘要更新，补齐先前失败的季不影响其他分组。
+    final revision = metadata.seasons
+        .map((season) =>
+            '${season.seasonNumber}:${season.id}:${season.episodeCount}')
+        .join(',');
+    final existing = {
+      for (final group in metadata.episodeGroups) group.id: group
     };
-    final loaded = <int, TmdbSeasonMetadata>{};
-    await _forEachWithLimit(requested, 4, (seasonNumber) async {
+    final List<TmdbEpisodeGroup> groups;
+    try {
+      groups = await _catalog.getOrLoad<List<TmdbEpisodeGroup>>(
+        key: key,
+        revision: revision,
+        batchGeneration: batchGeneration,
+        load: () => client.episodeGroups(metadata.id),
+        decode: (json) => (json['groups'] as List)
+            .whereType<Map<Object?, Object?>>()
+            .map(TmdbEpisodeGroup.fromJson)
+            .toList(growable: false),
+        encode: (items) =>
+            {'groups': items.map((item) => item.toJson()).toList()},
+      );
+    } on Object {
+      return metadata.episodeGroups;
+    }
+    final loaded = <String, TmdbEpisodeGroup>{};
+    await _forEachWithLimit(groups, 4, (group) async {
+      if (group.episodeCount == 0 || group.groupCount == 0) return;
       try {
-        loaded[seasonNumber] = await _cache.getOrLoad<TmdbSeasonMetadata>(
-          _seasonCacheKey(metadata.id, seasonNumber, language),
-          () => capabilities.seasonDetails(
-            metadata.id,
-            seasonNumber,
-            language: language,
-          ),
-          kind: TmdbScrapeCacheKind.details,
+        loaded[group.id] = await _catalog.getOrLoad<TmdbEpisodeGroup>(
+          key: '$key|${group.id}',
+          batchGeneration: batchGeneration,
+          revision: '${group.type}|${group.episodeCount}|'
+              '${group.groupCount}|${group.name}',
+          load: () => client.episodeGroupDetails(metadata.id, group),
+          decode: TmdbEpisodeGroup.fromJson,
+          encode: (item) => item.toJson(),
+          cacheIf: (item) =>
+              item.id == group.id &&
+              item.type == group.type &&
+              item.entries.isNotEmpty &&
+              item.entries.length >= (group.episodeCount ?? 0),
         );
-        AppLogger().i(
-          'TMDB: 季度详情完成 id=${metadata.id} season=$seasonNumber '
-          'episodes=${loaded[seasonNumber]?.episodes.length ?? 0}',
-        );
-      } on Object catch (error) {
-        final summary = existingByNumber[seasonNumber];
-        if (summary != null) loaded[seasonNumber] = summary;
-        AppLogger().w(
-          'TMDB: 季度详情失败 id=${metadata.id} season=$seasonNumber '
-          'errorType=${error.runtimeType}，保留季度摘要',
-        );
+      } on Object {
+        // 某一套编排不可用时保留其他分组及标准季集资料，失败请求下次重试。
+        final previous = existing[group.id];
+        if (previous != null && previous.type == group.type) {
+          loaded[group.id] = previous;
+        }
       }
     });
-    if (loaded.isEmpty) return metadata;
-    final merged = <TmdbSeasonMetadata>[
-      ...metadata.seasons,
+    return [
+      for (final summary in groups)
+        if (loaded[summary.id] case final detail?)
+          if (detail.id == summary.id && detail.entries.isNotEmpty) detail,
     ];
-    for (final season in loaded.values) {
-      final index = merged.indexWhere(
-        (item) => item.seasonNumber == season.seasonNumber,
-      );
-      if (index < 0) {
-        merged.add(season);
-      } else {
-        merged[index] = _mergeSeasonDetails(merged[index], season);
-      }
-    }
-    merged.sort(
-      (first, second) => first.seasonNumber.compareTo(second.seasonNumber),
-    );
-    return metadata.copyWith(seasons: merged);
   }
 
   Future<TmdbScrapeSearchOutcome> search(
@@ -148,8 +270,7 @@ class TmdbScrapeEngine {
         queryTitle: query,
         queryYear: plan.year,
         expectedTypes: plan.mediaTypes.toSet(),
-        seasonEvidence: subject.seasonNumbers.isNotEmpty ||
-            subject.episodeNumbers.isNotEmpty,
+        seasonEvidence: subject.hasEpisodeEvidence,
         candidates: enriched,
         minimumScore: minimumScore ?? options.minimumScore,
         minimumLead: minimumLead ?? options.minimumLead,
@@ -226,11 +347,14 @@ class TmdbScrapeEngine {
       {double? minimumScore, double? minimumLead}) async {
     final suggestion = await identify!(subject);
     if (suggestion == null) return original;
-    final types = switch (suggestion.mediaType) {
-      'movie' => <TmdbMediaType>[TmdbMediaType.movie],
-      'tv' => <TmdbMediaType>[TmdbMediaType.tv],
-      _ => <TmdbMediaType>[TmdbMediaType.movie, TmdbMediaType.tv],
-    };
+    final allowed = _policy.build(subject, options).mediaTypes;
+    final types = allowed.length == 1
+        ? allowed
+        : switch (suggestion.mediaType) {
+            'movie' => <TmdbMediaType>[TmdbMediaType.movie],
+            'tv' => <TmdbMediaType>[TmdbMediaType.tv],
+            _ => <TmdbMediaType>[TmdbMediaType.movie, TmdbMediaType.tv],
+          };
     final found = await _searchCandidates(suggestion.title, types, options);
     final candidates = <String, TmdbMetadata>{
       for (final item in original.ranked.candidates)
@@ -246,7 +370,10 @@ class TmdbScrapeEngine {
               ? subject.titleCandidates
               : subject.sourceNames,
           year: subject.year,
-          seasonNumbers: subject.seasonNumbers,
+          seasonNumbers: {
+            ...subject.seasonNumbers,
+            if (subject.hasSpecialEvidence) 0,
+          },
           episodeNumbers: subject.episodeNumbers,
           mediaEvidence: subject.mediaEvidence,
         ),
@@ -257,8 +384,7 @@ class TmdbScrapeEngine {
           queryTitle: query,
           queryYear: evidence.year,
           expectedTypes: evidence.mediaTypes.toSet(),
-          seasonEvidence: subject.seasonNumbers.isNotEmpty ||
-              subject.episodeNumbers.isNotEmpty,
+          seasonEvidence: subject.hasEpisodeEvidence,
           candidates: candidates,
           minimumScore: minimumScore ?? options.minimumScore,
           minimumLead: minimumLead ?? options.minimumLead);
@@ -430,52 +556,6 @@ class TmdbScrapeEngine {
     await Future.wait(workers);
   }
 
-  TmdbSeasonMetadata _mergeSeasonDetails(
-    TmdbSeasonMetadata previous,
-    TmdbSeasonMetadata fetched,
-  ) {
-    final episodes = <int, TmdbEpisodeMetadata>{
-      for (final episode in previous.episodes) episode.episodeNumber: episode,
-    };
-    for (final episode in fetched.episodes) {
-      final old = episodes[episode.episodeNumber];
-      episodes[episode.episodeNumber] = old == null
-          ? episode
-          : episode.copyWith(
-              name: old.name.trim().isNotEmpty ? old.name : episode.name,
-              overview: old.overview?.trim().isNotEmpty == true
-                  ? old.overview
-                  : episode.overview,
-              airDate: old.airDate?.trim().isNotEmpty == true
-                  ? old.airDate
-                  : episode.airDate,
-              stillUrl: old.stillUrl?.trim().isNotEmpty == true
-                  ? old.stillUrl
-                  : episode.stillUrl,
-              rating: episode.rating ?? old.rating,
-            );
-    }
-    final orderedEpisodes = episodes.values.toList(growable: false)
-      ..sort(
-        (first, second) => first.episodeNumber.compareTo(second.episodeNumber),
-      );
-    return fetched.copyWith(
-      name: fetched.name.trim().isNotEmpty ? fetched.name : previous.name,
-      episodeCount: fetched.episodeCount > 0
-          ? fetched.episodeCount
-          : previous.episodeCount,
-      overview: fetched.overview?.trim().isNotEmpty == true
-          ? fetched.overview
-          : previous.overview,
-      airDate: fetched.airDate?.trim().isNotEmpty == true
-          ? fetched.airDate
-          : previous.airDate,
-      posterUrl: fetched.posterUrl ?? previous.posterUrl,
-      posterCachePath: previous.posterCachePath ?? fetched.posterCachePath,
-      episodes: orderedEpisodes,
-    );
-  }
-
   static String _searchCacheKey(
     String query,
     TmdbMediaType mediaType,
@@ -491,10 +571,6 @@ class TmdbScrapeEngine {
     String language,
   ) {
     return 'alias|${mediaType.name}|$language|$id';
-  }
-
-  static String _seasonCacheKey(int id, int seasonNumber, String language) {
-    return 'details|season|$language|$id|$seasonNumber';
   }
 
   static String _detailsCacheKey(

@@ -254,6 +254,7 @@ class LocalPlaybackRequestBuilder {
     final leftSeason = left.seasonNumber;
     final rightSeason = right.seasonNumber;
     if (leftSeason == rightSeason) return true;
+    if (leftSeason == 0 || rightSeason == 0) return false;
     if (allowMissingSeason && (leftSeason == null || rightSeason == null)) {
       return true;
     }

@@ -14,6 +14,30 @@ void main() {
       titleCandidates: ['旧显示标题'],
       sourceNames: ['原始目录', '原始片名.S01E01.mkv']);
 
+  test('模型区分未编号的特别篇和完全缺失的季号，保留原始文件名', () async {
+    final client = _Client();
+    final assist = TmdbAiSearchAssist(
+        config: () => config, readKey: () async => 'test', client: client);
+    client.result.complete(null);
+    await assist.identify(const TmdbScrapeSubject(
+      stableKey: 'work',
+      titleCandidates: ['作品'],
+      sourceNames: ['原始片名.mkv'],
+      seasonNumbers: {0},
+    ));
+    expect(client.names, ['原始片名.mkv']);
+    expect(client.info, contains('季：0'));
+    expect(client.info, contains('集：未知'));
+    expect(client.info, contains('特别篇'));
+    await assist.identify(const TmdbScrapeSubject(
+      stableKey: 'work',
+      titleCandidates: ['作品'],
+      sourceNames: ['原始片名.mkv'],
+    ));
+    expect(client.calls, 2);
+    expect(client.info, contains('季：未知'));
+  });
+
   test('原始资料识别合并并发请求，清除配置后丢弃旧响应', () async {
     final client = _Client();
     final assist = TmdbAiSearchAssist(
@@ -51,6 +75,7 @@ class _Client extends TmdbVisionModelClient {
   final result = Completer<TmdbVisionSuggestion?>();
   var calls = 0;
   List<String> names = [];
+  String? info;
 
   @override
   Future<TmdbVisionSuggestion?> identify({
@@ -65,6 +90,7 @@ class _Client extends TmdbVisionModelClient {
   }) {
     calls++;
     names = sourceNames;
+    info = seasonEpisodeInfo;
     if (!started.isCompleted) started.complete();
     return result.future;
   }

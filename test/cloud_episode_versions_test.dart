@@ -24,6 +24,7 @@ CloudMediaIndexItem episode(String id, int number,
         bool hdr = false,
         MediaReleaseTags? tags,
         int season = 1,
+        int? tmdbId = 42,
         String root = 'show',
         String sourceId = 'quark',
         String suffix = ''}) =>
@@ -38,6 +39,7 @@ CloudMediaIndexItem episode(String id, int number,
       size: 1024,
       modifiedAt: null,
       seriesName: '示例剧',
+      tmdbId: tmdbId,
       seasonNumber: season,
       episodeNumber: number,
       mediaType: CloudMediaType.episode,
@@ -57,7 +59,7 @@ CloudResourceMediaGroup group(List<CloudMediaIndexItem> items) =>
         .single;
 
 void main() {
-  test('不同目录版本分开且缺集共享所有候选，保留真实身份和稳定顺序', () {
+  test('不同目录版本分开且每个缺集只共享一个候选，保留真实身份和稳定顺序', () {
     final items = [
       episode('a1', 1),
       episode('a2', 2),
@@ -71,10 +73,10 @@ void main() {
     expect(result.versions, hasLength(2));
     final second = result.versions.last;
     final shared = second.videos.where((video) => video.isShared).toList();
-    expect(shared.map((video) => video.id), ['a2', 'a2-extra']);
+    expect(shared.map((video) => video.id), ['a2']);
     expect(shared.first.remotePath, items[1].remotePath);
     expect(shared.first.sharedFromVersionLabel, result.versions.first.label);
-    expect(second.videos.map((video) => video.episodeNumber), [1, 2, 2, 3]);
+    expect(second.videos.map((video) => video.episodeNumber), [1, 2, 3]);
     final reversed = group(items.reversed.toList());
     expect(reversed.versions.map((version) => version.key),
         result.versions.map((version) => version.key));
@@ -93,6 +95,19 @@ void main() {
         second.videos.map((video) => video.id));
     expect(request.targets.map((target) => target.remoteId),
         isNot(contains('a1')));
+  });
+
+  test('未确认同一 TMDB 作品或目录内容不相符时不跨版本补集', () {
+    for (final items in [
+      [episode('a1', 1, tmdbId: null), episode('a2', 2, tmdbId: null),
+        episode('b1', 1, directory: 'B', tmdbId: null)],
+      [episode('a1', 1, directory: '篇章甲'), episode('a2', 2, directory: '篇章甲'),
+        episode('b1', 1, directory: '篇章乙')],
+    ]) {
+      final result = group(items);
+      expect(result.versions, hasLength(2));
+      expect(result.versions.expand((v) => v.videos).where((v) => v.isShared), isEmpty);
+    }
   });
 
   test('同目录 HDR 与普通版本分开且未识别集号不共享', () {

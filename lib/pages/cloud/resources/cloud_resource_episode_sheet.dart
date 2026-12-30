@@ -237,10 +237,14 @@ class _CloudResourceEpisodeSheetState
     final seasonNumber = season.seasonNumber;
     final title = !group.isSeries
         ? '可选版本'
-        : seasonNumber == null
-            ? '未识别季度'
-            : '第 $seasonNumber 季';
+        : switch (seasonNumber) {
+            null => '未识别季度',
+            0 => '特别篇',
+            _ => '第 $seasonNumber 季',
+          };
     final hideOnlySeasonTitle = group.isSeries &&
+        seasonNumber != null &&
+        seasonNumber > 0 &&
         group.seasons.length == 1 &&
         group.displayName == group.seriesName;
     final metadata = season.metadata;
@@ -418,8 +422,9 @@ class _CloudResourceEpisodeSheetState
     required bool autofocus,
   }) {
     final hasIndexedEpisode = video.episodeNumber != null;
-    final parsed =
-        hasIndexedEpisode ? null : LocalEpisodeParser().parse(video.remotePath);
+    final parsed = hasIndexedEpisode || video.seasonNumber == 0
+        ? null
+        : LocalEpisodeParser().parse(video.remotePath);
     final episodeLabel = _episodeLabel(
       isSeries: group.isSeries,
       seasonNumber: hasIndexedEpisode
@@ -530,7 +535,7 @@ class _CloudResourceEpisodeSheetState
     required int index,
   }) {
     if (!isSeries) return '版本 ${index + 1}';
-    if (episodeNumber == null) return '第 ${index + 1} 集';
+    if (episodeNumber == null) return seasonNumber == 0 ? '特别篇 · 待确认' : '集号待确认';
     final episodeToken = episodeNumber.toString().padLeft(2, '0');
     if (seasonNumber == null) return 'E$episodeToken';
     return 'S${seasonNumber.toString().padLeft(2, '0')}E$episodeToken';

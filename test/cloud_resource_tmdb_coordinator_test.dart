@@ -357,11 +357,92 @@ void main() {
     );
     expect(outcome.indexSynced, isFalse);
 
-    await coordinator.loadAndSchedule(
+    final restartedService = _RetryTmdbService(repository);
+    final restartedCoordinator = CloudResourceTmdbCoordinator(
+      repository: repository,
+      serviceFactory: (_) => restartedService,
+      apiKeyProvider: () => 'key',
+      now: () => DateTime.utc(2026, 7, 19),
+    );
+    await restartedCoordinator.loadAndSchedule(
       _context(<CloudFileEntry>[
         _directory('folder-a', '/影视/A', 'A'),
       ]),
     );
+    expect(restartedService.syncCalls, 1);
+  });
+
+  test('再次加载时只重试索引元数据不一致的匹配', () async {
+    final repository = CloudResourceTmdbRepository(
+      storage: MemoryCloudResourceTmdbStorage(),
+    );
+    final syncedDirectory = _directory('synced', '/影视/已同步', '已同步');
+    final pendingDirectory = _directory('pending', '/影视/待同步', '待同步');
+    await repository.upsert(
+      _matchedResource(
+        syncedDirectory,
+        TmdbMatchOrigin.automatic,
+        currentTmdbRuleVersion,
+      ),
+    );
+    await repository.upsert(
+      _matchedResource(
+        pendingDirectory,
+        TmdbMatchOrigin.automatic,
+        currentTmdbRuleVersion,
+      ),
+    );
+    final syncedItem = CloudMediaIndexItem(
+      sourceId: 'source-a',
+      remoteId: 'synced-episode',
+      remotePath: '/影视/已同步/Show.S01E01.mkv',
+      name: 'Show.S01E01.mkv',
+      size: 1000,
+      modifiedAt: null,
+      seriesName: '已同步',
+      seasonNumber: 1,
+      episodeNumber: 1,
+      mediaType: CloudMediaType.episode,
+      tmdbId: 42,
+      tmdbTitle: '已同步',
+    );
+    final pendingItem = CloudMediaIndexItem(
+      sourceId: 'source-a',
+      remoteId: 'pending-episode',
+      remotePath: '/影视/待同步/Show.S01E01.mkv',
+      name: 'Show.S01E01.mkv',
+      size: 1000,
+      modifiedAt: null,
+      seriesName: '待同步',
+      seasonNumber: 1,
+      episodeNumber: 1,
+      mediaType: CloudMediaType.episode,
+    );
+    final service = _RetryTmdbService(repository);
+    final coordinator = CloudResourceTmdbCoordinator(
+      repository: repository,
+      serviceFactory: (_) => service,
+      apiKeyProvider: () => 'key',
+    );
+
+    await coordinator.loadAndSchedule(
+      _context(
+        <CloudFileEntry>[syncedDirectory, pendingDirectory],
+        indexedItemsByKey: <String, CloudMediaIndexItem>{
+          cloudResourceTmdbKey(
+            sourceId: syncedItem.sourceId,
+            remoteId: syncedItem.remoteId,
+            remotePath: syncedItem.remotePath,
+          ): syncedItem,
+          cloudResourceTmdbKey(
+            sourceId: pendingItem.sourceId,
+            remoteId: pendingItem.remoteId,
+            remotePath: pendingItem.remotePath,
+          ): pendingItem,
+        },
+      ),
+    );
+
     expect(service.syncCalls, 1);
   });
 
@@ -433,6 +514,83 @@ void main() {
     expect(outcome.seriesPropagation.eligible, isTrue);
     expect(outcome.seriesPropagation.propagatedCount, 1);
     expect(coordinator.records[second.stableKey]?.title, '回魂计');
+  });
+
+  test('后台自动刮削后传播到两个待匹配同目录分集', () async {
+    final fixture = await _AutoPropagationFixture.create();
+    final first = _video(
+      'episode-1',
+      '/影视/Show.S01E01.mkv',
+      'Show.S01E01.mkv',
+      size: 1000,
+    );
+    final second = _video(
+      'episode-2',
+      '/影视/Show.S01E02.mkv',
+      'Show.S01E02.mkv',
+      size: 1000,
+    );
+    final third = _video(
+      'episode-3',
+      '/影视/Show.S01E03.mkv',
+      'Show.S01E03.mkv',
+      size: 1000,
+    );
+    for (final entry in <CloudFileEntry>[second, third]) {
+      await fixture.repository.upsert(
+        CloudResourceTmdbRecord.unmatched(
+          sourceId: 'source-a',
+          remoteId: entry.id,
+          remotePath: entry.remotePath,
+          displayName: entry.name,
+          resourceKind: CloudResourceKind.standaloneVideo,
+          checkedAt: DateTime.utc(2026, 7, 19),
+          tmdbRuleVersion: currentTmdbRuleVersion,
+        ),
+      );
+    }
+
+    await fixture.coordinator.loadAndSchedule(
+      _context(<CloudFileEntry>[first, second, third]),
+    );
+
+    expect(
+      fixture.coordinator.records.values
+          .where((record) => record.status == CloudResourceTmdbStatus.matched)
+          .map((record) => record.remoteId)
+          .toSet(),
+      <String>{'episode-1', 'episode-2', 'episode-3'},
+    );
+  });
+
+  test('单资源自动刮削从索引补齐候选并传播到两个同目录分集', () async {
+    final fixture = await _AutoPropagationFixture.create();
+    final first = _video(
+      'episode-1',
+      '/影视/Show.S01E01.mkv',
+      'Show.S01E01.mkv',
+      size: 1000,
+    );
+    final firstTarget = CloudResourceTmdbTarget(
+      sourceId: 'source-a',
+      remote: CloudRemoteRef(id: first.id, path: first.remotePath),
+      displayName: first.name,
+      resourceKind: CloudResourceKind.standaloneVideo,
+      size: first.size,
+    );
+
+    final outcome = await fixture.coordinator.scrapeWithPropagation(
+      firstTarget,
+    );
+
+    expect(outcome.selected?.status, CloudResourceTmdbStatus.matched);
+    expect(
+      fixture.coordinator.records.values
+          .where((record) => record.status == CloudResourceTmdbStatus.matched)
+          .map((record) => record.remoteId)
+          .toSet(),
+      <String>{'episode-1', 'episode-2', 'episode-3'},
+    );
   });
 
   test('目录加载先应用系列规则并覆盖近期无结果缓存', () async {
@@ -722,3 +880,131 @@ class _RetryTmdbService extends CloudResourceTmdbService {
     return true;
   }
 }
+
+class _AutoPropagationFixture {
+  _AutoPropagationFixture({
+    required this.repository,
+    required this.coordinator,
+  });
+
+  final CloudResourceTmdbRepository repository;
+  final CloudResourceTmdbCoordinator coordinator;
+
+  static Future<_AutoPropagationFixture> create() async {
+    final repository = CloudResourceTmdbRepository(
+      storage: MemoryCloudResourceTmdbStorage(),
+    );
+    final indexRepository = CloudMediaIndexRepository(
+      storage: MemoryCloudMediaIndexStorage(),
+    );
+    final entries = <CloudFileEntry>[
+      _video(
+        'episode-1',
+        '/影视/Show.S01E01.mkv',
+        'Show.S01E01.mkv',
+        size: 1000,
+      ),
+      _video(
+        'episode-2',
+        '/影视/Show.S01E02.mkv',
+        'Show.S01E02.mkv',
+        size: 1000,
+      ),
+      _video(
+        'episode-3',
+        '/影视/Show.S01E03.mkv',
+        'Show.S01E03.mkv',
+        size: 1000,
+      ),
+    ];
+    await indexRepository.replaceSource(
+      'source-a',
+      <CloudMediaIndexItem>[
+        for (var index = 0; index < entries.length; index++)
+          CloudMediaIndexItem(
+            sourceId: 'source-a',
+            remoteId: entries[index].id,
+            remotePath: entries[index].remotePath,
+            name: entries[index].name,
+            size: entries[index].size,
+            modifiedAt: null,
+            seriesName: 'Show',
+            seasonNumber: 1,
+            episodeNumber: index + 1,
+            mediaType: CloudMediaType.episode,
+          ),
+      ],
+      const <String, String>{},
+      const <String, List<CloudFileEntry>>{},
+      const <String>['/影视'],
+    );
+    final seriesMatchService = CloudSeriesMatchService(
+      ruleRepository: CloudSeriesMatchRuleRepository(
+        storage: MemoryCloudSeriesMatchRuleStorage(),
+      ),
+      recordRepository: repository,
+      indexRepository: indexRepository,
+      minRecognizedVideoSizeBytesProvider: () => 100,
+      now: () => DateTime.utc(2026, 7, 19),
+    );
+    final service = _AutoSelectingTmdbService(repository, indexRepository);
+    final coordinator = CloudResourceTmdbCoordinator(
+      repository: repository,
+      serviceFactory: (_) => service,
+      apiKeyProvider: () => 'key',
+      seriesMatchService: seriesMatchService,
+      now: () => DateTime.utc(2026, 7, 19),
+    );
+    return _AutoPropagationFixture(
+      repository: repository,
+      coordinator: coordinator,
+    );
+  }
+}
+
+class _AutoSelectingTmdbService extends CloudResourceTmdbService {
+  _AutoSelectingTmdbService(
+    this.repository,
+    CloudMediaIndexRepository indexRepository,
+  ) : super(
+          repository: repository,
+          indexRepository: indexRepository,
+          client: _FakeTmdbClient(),
+          now: () => DateTime.utc(2026, 7, 19),
+        );
+
+  final CloudResourceTmdbRepository repository;
+
+  @override
+  Future<CloudResourceTmdbOutcome> match(
+    CloudResourceTmdbTarget target, {
+    bool Function()? isCurrent,
+    TmdbScrapeOptions options = const TmdbScrapeOptions.defaults(),
+  }) async {
+    final record = CloudResourceTmdbRecord.matched(
+      sourceId: target.sourceId,
+      remoteId: target.remote.id,
+      remotePath: target.remote.path,
+      displayName: target.displayName,
+      resourceKind: target.resourceKind,
+      metadata: _autoSeriesMetadata,
+      checkedAt: DateTime.utc(2026, 7, 19),
+      tmdbMatchOrigin: TmdbMatchOrigin.automatic,
+      tmdbRuleVersion: currentTmdbRuleVersion,
+    );
+    await repository.upsert(record);
+    return CloudResourceTmdbOutcome(
+      candidates: <TmdbMetadata>[_autoSeriesMetadata],
+      selected: record,
+    );
+  }
+}
+
+final _autoSeriesMetadata = TmdbMetadata(
+  id: 42,
+  mediaType: TmdbMediaType.tv,
+  title: '自动识别剧集',
+  language: 'zh-CN',
+  matchedAt: DateTime.utc(2026, 7, 19),
+  matchConfidence: 1,
+);

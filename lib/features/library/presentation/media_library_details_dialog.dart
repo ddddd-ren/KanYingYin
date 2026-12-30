@@ -141,7 +141,7 @@ class MediaLibraryDetailsDialog extends StatelessWidget {
     final seasons = resources
         .map((episode) => episode.seasonNumber)
         .whereType<int>()
-        .where((season) => season > 0)
+        .where((season) => season >= 0)
         .toSet()
         .toList(growable: false)
       ..sort();
@@ -174,7 +174,9 @@ class MediaLibraryDetailsDialog extends StatelessWidget {
                       _detail(
                         context,
                         '季度',
-                        seasons.map((season) => '第 $season 季').join(' · '),
+                        seasons
+                            .map((season) => season == 0 ? '特别篇' : '第 $season 季')
+                            .join(' · '),
                       ),
                     if (totalSize > 0)
                       _detail(
@@ -365,6 +367,7 @@ class MediaLibraryDetailsDialog extends StatelessWidget {
       return 'S${season.toString().padLeft(2, '0')}'
           'E${number.toString().padLeft(2, '0')}';
     }
+    if (season == 0) return '特别篇';
     if (season != null) return '第 $season 季';
     return '第 $number 集';
   }

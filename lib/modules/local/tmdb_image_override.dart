@@ -88,7 +88,7 @@ class TmdbImageOverride {
       for (final entry in seasonRaw.entries) {
         final season = int.tryParse(entry.key.toString());
         final path = entry.value?.toString().trim() ?? '';
-        if (season != null && season > 0 && path.isNotEmpty) {
+        if (season != null && season >= 0 && path.isNotEmpty) {
           seasons[season] = path;
         }
       }
@@ -124,8 +124,14 @@ class TmdbImageOverride {
   int get hashCode => Object.hash(
         poster,
         backdrop,
-        Object.hashAll(seasonPosters.entries),
-        Object.hashAll(episodeStills.entries),
+        Object.hashAllUnordered(
+          seasonPosters.entries
+              .map((entry) => Object.hash(entry.key, entry.value)),
+        ),
+        Object.hashAllUnordered(
+          episodeStills.entries
+              .map((entry) => Object.hash(entry.key, entry.value)),
+        ),
       );
 }
 

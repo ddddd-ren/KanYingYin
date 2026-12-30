@@ -29,16 +29,20 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
     if (selectedSeries.mediaType != TmdbMediaType.tv) {
       throw StateError('剧集匹配只支持 TMDB 电视剧');
     }
-    final client = _tmdbClientContextRegistry.contextFor(apiKey).client;
+    final context = _tmdbClientContextRegistry.contextFor(apiKey);
+    final client = context.client;
     if (client is! ITmdbClientCapabilities) {
       throw StateError('当前 TMDB 客户端不支持季度详情');
     }
     final capabilities = client as ITmdbClientCapabilities;
+    final engine = TmdbScrapeEngine(client: client, cache: context.cache);
     return ManualEpisodeMatchController(
       selectedSeries: selectedSeries,
       items: await manualEpisodeItemsForGroup(group),
-      loadDetails: (id, mediaType, language) =>
-          client.details(id, mediaType, language: language),
+      loadDetails: (id, mediaType, language) async {
+        final details = await engine.details(id, mediaType, language: language);
+        return engine.hydrateSeasons(details, language: language);
+      },
       loadSeason: (id, seasonNumber, language) => capabilities.seasonDetails(
         id,
         seasonNumber,
@@ -64,15 +68,36 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
     );
     if (selectedSource?.id != source.id) return outcome;
 
+    final mapped = {
+      for (final assignment in assignments)
+        if (assignment.mode == ManualEpisodeAssignmentMode.mapped)
+          assignment.resourceId,
+    };
     final workCoordinator = _workTmdbCoordinator;
-    final works = _works
-        .where(
-          (work) => group.workKeys.contains(work.workKey),
-        )
-        .toList(growable: false);
+    // 卡片可能合并多个原始目录。只有整部作品的文件全部被明确选中时，才允许整部同步。
+    final works = _works.where((work) {
+      if (work.sourceId != source.id ||
+          !group.workKeys.contains(work.workKey)) {
+        return false;
+      }
+      final ids = {
+        for (final season in work.seasons)
+          for (final episode in season.episodes) episode.entry.id,
+        for (final video in work.standaloneVideos) video.id,
+      };
+      return ids.isNotEmpty && mapped.containsAll(ids);
+    }).toList(growable: false);
     try {
-      if (workCoordinator != null && works.isNotEmpty) {
+      if (outcome.indexSynced && workCoordinator != null && works.isNotEmpty) {
         for (final work in works) {
+          if (selectedSource?.id != source.id) return outcome;
+          final existing =
+              workCoordinator.recordsByWorkKey[work.workKey]?.metadata;
+          if (existing != null &&
+              (existing.id != metadata.id ||
+                  existing.mediaType != metadata.mediaType)) {
+            continue;
+          }
           await workCoordinator.selectCandidate(
             _workForManualEpisodeSelection(
               work,
@@ -85,9 +110,13 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
             ),
           );
         }
-      } else if (_tmdbCoordinator != null) {
+      } else if (outcome.indexSynced &&
+          _tmdbCoordinator != null &&
+          group.videos.length == 1 &&
+          mapped.contains(group.videos.single.id) &&
+          !_works.any((work) => group.workKeys.contains(work.workKey))) {
         await _tmdbCoordinator.select(
-          tmdbTargetFor(group.anchor),
+          tmdbTargetFor(group.videos.single),
           metadata,
           options: tmdbScrapeOptions.copyWith(
             mediaTypeMode: TmdbMediaTypeMode.tv,

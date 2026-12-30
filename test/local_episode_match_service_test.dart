@@ -111,6 +111,69 @@ void main() {
     expect(updatedById[sibling.id]!.tmdb, isNull);
   });
 
+  test('人工确认一集后只推及同目录同剧同季的可核实文件，跳过手动与已取消项', () async {
+    final anchor = _item(r'D:\Library\Show\01.mkv');
+    final next = _item(r'D:\Library\Show\02.mkv');
+    final cleared = _item(r'D:\Library\Show\EP02.mkv');
+    final manual = _item(r'D:\Library\Show\02-copy.mkv', manualOverride: true);
+    final others = [
+      cleared,
+      manual,
+      _item(r'D:\Library\Show\OVA02.mkv'),
+      _item(r'D:\Library\Show\03.mkv'),
+      _item(r'D:\Library\Show\未编号.mkv'),
+      _item(r'D:\Library\Show\Other.EP02.mkv').copyWith(seriesName: 'Other'),
+      _item(r'D:\Library\Show\第二版\02.mkv'),
+    ];
+    await repository.saveForSource(r'D:\Library', [anchor, next, ...others]);
+
+    await service.save(
+      resourceIds: [anchor.id, cleared.id],
+      assignments: [
+        ManualEpisodeAssignment.mapped(
+          resourceId: anchor.id,
+          seasonNumber: 1,
+          episodeNumber: 1,
+        ),
+      ],
+      metadata: _metadata(),
+      selectedSeasonNumber: 1,
+    );
+
+    final inherited = repository.getByPath(next.path)!;
+    expect(inherited.displayTitle, '异世界悠闲农家 S01E02 第一位村民');
+    expect(inherited.manualOverride, isFalse);
+    expect(inherited.path, next.path);
+    for (final untouched in others) {
+      expect(repository.getByPath(untouched.path)!.toJson(), untouched.toJson(),
+          reason: untouched.name);
+    }
+  });
+
+  test('同目录出现其他 TMDB 身份时只写入人工确认的目标', () async {
+    final anchor = _item(r'D:\Library\Show\01.mkv');
+    final next = _item(r'D:\Library\Show\02.mkv');
+    final foreign = _item(r'D:\Library\Show\03.mkv').copyWith(
+      tmdbIdentity: 'tv:17',
+    );
+    await repository.saveForSource(r'D:\Library', [anchor, next, foreign]);
+    await service.save(
+      resourceIds: [anchor.id],
+      assignments: [
+        ManualEpisodeAssignment.mapped(
+          resourceId: anchor.id,
+          seasonNumber: 1,
+          episodeNumber: 1,
+        ),
+      ],
+      metadata: _metadata(),
+      selectedSeasonNumber: 1,
+    );
+    expect(repository.getByPath(anchor.path)?.manualOverride, isTrue);
+    expect(repository.getByPath(next.path)?.tmdb, isNull);
+    expect(repository.getByPath(foreign.path)?.tmdbIdentity, 'tv:17');
+  });
+
   test('显式清空季集字段可以 JSON 往返', () {
     final cleared = _item(
       r'D:\Library\Show\Show.S01E01.mkv',

@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_scrape_engine.dart';
 
 void main() {
   test('分页搜索保留页码、总页数和候选热度字段', () async {
@@ -44,7 +45,10 @@ void main() {
     final season = await client.seasonDetails(42, 1);
 
     expect(season.seasonNumber, 1);
+    expect(season.aliases, ['Season 1']);
     expect(season.episodes.single.name, '第一个故事');
+    expect(season.episodes.single.aliases, ['The First Story']);
+    expect(season.episodes.single.runtime, 42);
     expect(season.episodes.single.episodeNumber, 1);
     expect(season.episodes.single.overview, 'English episode overview');
     expect(season.episodes.single.stillUrl, '/episode-1-en.jpg');
@@ -128,22 +132,164 @@ void main() {
     expect(adapter.hosts, <String>['api.themoviedb.org']);
   });
 
-  test('电视剧详情合并中英文类型、季度和季度海报', () async {
+  test('电视剧详情保留特别篇，过滤未知季号并合并多语言季度资料', () async {
     final adapter = _SeasonDetailsAdapter();
     final dio = Dio()..httpClientAdapter = adapter;
     final client = TmdbClient(apiKey: 'key', dio: dio);
 
     final metadata = await client.details(42, TmdbMediaType.tv);
 
-    expect(metadata.seasons.map((item) => item.seasonNumber), <int>[1, 2, 3]);
-    expect(metadata.seasons.first.name, '第 1 季');
-    expect(metadata.seasons.first.episodeCount, 8);
-    expect(metadata.seasons.first.posterUrl, '/season-1-zh.jpg');
-    expect(metadata.seasons[1].posterUrl, '/season-2-en.jpg');
+    expect(metadata.aliases, ['The Show']);
+    expect(metadata.seasons.map((item) => item.seasonNumber), [0, 1, 2, 3]);
+    expect(metadata.seasons.first.name, '特别篇');
+    expect(metadata.seasons[1].name, '第 1 季');
+    expect(metadata.seasons[1].aliases, ['Season 1']);
+    expect(metadata.seasons[1].episodeCount, 8);
+    expect(metadata.seasons[1].posterUrl, '/season-1-zh.jpg');
+    expect(metadata.seasons[2].posterUrl, '/season-2-en.jpg');
     expect(metadata.seasons.last.posterUrl, '/season-3-en.jpg');
     expect(metadata.genres, const <String>['动画', '科幻', 'Drama']);
+    expect(metadata.originalLanguage, 'ja');
+  });
+
+  test('季度原名使用原语言补充，集号相同但 ID 不同的译名隔离', () async {
+    final adapter = _HostAdapter((request) {
+      final language = request.queryParameters['language'];
+      final episodeId = language == 'en-US' ? 900 : 101;
+      return _jsonResponse('''{
+        "id":100,"season_number":0,"name":"$language",
+        "episodes":[
+          {"id":$episodeId,"episode_number":1,"name":"$language 标题"},
+          {"id":201,"season_number":2,"episode_number":2,"name":"其他季"},
+          {"id":301,"show_id":43,"episode_number":3,"name":"其他作品"}
+        ]
+      }''');
+    });
+    final client = TmdbClient(
+      apiKey: 'key',
+      dio: Dio()..httpClientAdapter = adapter,
+    );
+    final season = await client.seasonCatalog(42, 0, originalLanguage: 'ja');
+    expect(season.seasonNumber, 0);
+    expect(season.aliases, ['en-US', 'ja']);
+    expect(season.episodes.single.aliases, ['ja 标题']);
+    expect(season.episodes.single.id, 101);
+  });
+
+  test('季度详情缺失、非法或与请求不符的季号均不能写入特别篇', () async {
+    for (final number in ['null', '-1', '0.5', '"无"', '1']) {
+      final adapter = _HostAdapter((_) =>
+          _jsonResponse('{"id":100,"season_number":$number,"episodes":[]}'));
+      final client = TmdbClient(
+        apiKey: 'key',
+        dio: Dio()..httpClientAdapter = adapter,
+      );
+      await expectLater(client.seasonDetails(42, 0), throwsFormatException);
+    }
+  });
+
+  test('分组详情保留标准坐标、原始组号与组内顺序，忽略其他剧目和缺失坐标', () async {
+    final paths = <String>[];
+    final adapter = _HostAdapter((request) {
+      paths.add(request.uri.path);
+      if (request.uri.path.endsWith('/episode_groups')) {
+        return _jsonResponse('''{
+          "id":42,"results":[{"id":"groupA","type":2,"name":"绝对集号"}]
+        }''');
+      }
+      return _jsonResponse('''{
+        "id":"groupA","type":2,
+        "groups":[{"order":1,"name":"全部","episodes":[
+          {"id":502,"show_id":42,"season_number":0,"episode_number":2,"order":0},
+          {"id":510,"show_id":43,"season_number":1,"episode_number":1,"order":1},
+          {"id":515,"show_id":42,"episode_number":3,"order":2},
+          {"id":517,"show_id":42,"season_number":1,"episode_number":4}
+        ]}]
+      }''');
+    });
+    final client = TmdbClient(
+      apiKey: 'key',
+      dio: Dio()..httpClientAdapter = adapter,
+    );
+    final groups = await client.episodeGroups(42);
+    final group = await client.episodeGroupDetails(42, groups.single);
+    expect(paths, ['/3/tv/42/episode_groups', '/3/tv/episode_group/groupA']);
+    expect(group.name, '绝对集号');
+    expect(group.type, 2);
     expect(
-        metadata.seasons.map((item) => item.seasonNumber), isNot(contains(0)));
+        group.entries.single,
+        const TmdbEpisodeGroupEntry(
+          episodeId: 502,
+          seasonNumber: 0,
+          episodeNumber: 2,
+          groupOrder: 1,
+          groupName: '全部',
+          order: 0,
+        ));
+  });
+
+  test('无季摘要时补齐失败季和残缺分组，保留已成功的多语言季和分组请求', () async {
+    final calls = <String, int>{};
+    final adapter = _HostAdapter((request) {
+      final path = request.uri.path;
+      final turn = calls.update(path, (value) => value + 1, ifAbsent: () => 1);
+      if (path == '/3/tv/42') {
+        return _jsonResponse('{"id":42,"name":"测试剧","original_language":"ja"}');
+      }
+      if (path.contains('/season/')) {
+        final number = int.parse(request.uri.pathSegments.last);
+        if (number == 2 && turn == 1) return _jsonResponse('{}');
+        final language = request.queryParameters['language'];
+        return _jsonResponse('''{
+          "id":${10 + number},"season_number":$number,"episodes":[
+            {"id":${100 + number},"show_id":42,"season_number":$number,
+              "episode_number":1,"name":"$language"}
+          ]
+        }''');
+      }
+      if (path == '/3/tv/42/episode_groups') {
+        return _jsonResponse('''{"id":42,"results":[
+          {"id":"absolute","type":2,"episode_count":1,"group_count":1},
+          {"id":"dvd","type":3,"episode_count":2,"group_count":1}
+        ]}''');
+      }
+      final id = request.uri.pathSegments.last;
+      final dvd = id == 'dvd';
+      final second = dvd && turn > 1
+          ? ',{"id":102,"show_id":42,"season_number":2,"episode_number":1,"order":1}'
+          : '';
+      return _jsonResponse('''{
+        "id":"$id","type":${dvd ? 3 : 2},
+        "episode_count":${dvd ? 2 : 1},"group_count":1,
+        "groups":[{"name":"全部","order":1,"episodes":[
+          {"id":101,"show_id":42,"season_number":1,"episode_number":1,"order":0}
+          $second
+        ]}]
+      }''');
+    });
+    final engine = TmdbScrapeEngine(
+      client:
+          TmdbClient(apiKey: 'key', dio: Dio()..httpClientAdapter = adapter),
+    );
+    final show = await engine.details(42, TmdbMediaType.tv);
+    final partial = await engine.hydrateSeasons(show, seasonNumbers: [1, 2]);
+    expect(partial.seasons.last.needsRetry, isTrue);
+    expect(partial.episodeGroups.single.id, 'absolute');
+    final full = await engine.hydrateSeasons(show, seasonNumbers: [1, 2]);
+    expect(full.seasons.last.needsRetry, isFalse);
+    expect(full.seasons.last.episodes.single.aliases, ['en-US', 'ja']);
+    expect(full.episodeGroups.last.entries.last.episodeId, 102);
+    final saved = TmdbMetadata.fromJson(full.toJson());
+    expect(saved.seasons, full.seasons);
+    expect(saved.episodeGroups, full.episodeGroups);
+    expect(calls, {
+      '/3/tv/42': 2,
+      '/3/tv/42/season/1': 3,
+      '/3/tv/42/season/2': 4,
+      '/3/tv/42/episode_groups': 1,
+      '/3/tv/episode_group/absolute': 1,
+      '/3/tv/episode_group/dvd': 2,
+    });
   });
 
   test('首次连接失败后恢复代理并使用新 Dio 重试一次', () async {
@@ -380,6 +526,14 @@ class _QueueAdapter implements HttpClientAdapter {
 
 typedef _HostResponder = ResponseBody Function(RequestOptions options);
 
+ResponseBody _jsonResponse(String body) => ResponseBody.fromString(
+      body,
+      200,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+      },
+    );
+
 class _HostAdapter implements HttpClientAdapter {
   _HostAdapter(this.responder);
 
@@ -475,6 +629,7 @@ class _SeasonDetailsAdapter implements HttpClientAdapter {
           {
             "id": 42,
             "name": "弥留之国的爱丽丝",
+            "original_language": "ja",
             "overview": "中文简介",
             "poster_path": "/show-zh.jpg",
             "backdrop_path": "/show-backdrop-zh.jpg",
@@ -484,6 +639,11 @@ class _SeasonDetailsAdapter implements HttpClientAdapter {
               {"id": 999, "name": "动画"}
             ],
             "seasons": [
+              {"id":801,"name":"未知"},
+              {"id":802,"season_number":null},
+              {"id":803,"season_number":"未知"},
+              {"id":804,"season_number":-1},
+              {"id":805,"season_number":0.5},
               {
                 "id": 1,
                 "season_number": 0,
@@ -578,6 +738,7 @@ class _CapabilitiesAdapter implements HttpClientAdapter {
                   "id": 101,
                   "episode_number": 1,
                   "name": "The First Story",
+                  "runtime": 42,
                   "overview": "English episode overview",
                   "air_date": "2023-01-15",
                   "still_path": "/episode-1-en.jpg",

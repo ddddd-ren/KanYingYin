@@ -168,14 +168,18 @@ class CloudResourceCollectionGrouper {
       );
       // 部分旧索引或零散剧集没有作品键。将它们按真实来源交给文件分组，避免被作品视图漏掉。
       final loose = <String, List<CloudFileEntry>>{};
+      final looseItems = <String, CloudMediaIndexItem>{};
       for (final item in items) {
         if (item.workKey?.isNotEmpty == true || item.sourceId.trim().isEmpty) {
           continue;
         }
+        looseItems[cloudResourceTmdbKey(
+          sourceId: item.sourceId, remoteId: item.remoteId, remotePath: item.remotePath,
+        )] = item;
         (loose[item.sourceId] ??= []).add(CloudFileEntry(
           id: item.remoteId,
           remotePath: item.remotePath,
-          name: item.name,
+          name: item.episodeMatchPending ? item.remoteName : item.displayName,
           size: item.size,
           modifiedAt: item.modifiedAt,
           isDirectory: false,
@@ -201,6 +205,7 @@ class CloudResourceCollectionGrouper {
             minSizeBytes: minSizeBytes,
             query: query,
             workGroupKeys: workGroupKeys,
+            indexedItems: looseItems,
           ).groups,
       ]);
     }
@@ -223,6 +228,7 @@ class CloudResourceCollectionGrouper {
     required int minSizeBytes,
     required String query,
     Set<String> workGroupKeys = const {},
+    Map<String, CloudMediaIndexItem> indexedItems = const {},
   }) {
     final candidates = <_CloudResourceCandidate>[];
     for (final entry in entries) {
@@ -239,17 +245,25 @@ class CloudResourceCollectionGrouper {
         remoteId: entry.id,
         remotePath: entry.remotePath,
       );
+      final indexed = indexedItems[resourceKey];
+      final record = records[resourceKey];
+      final preserveName = indexed?.episodeMatchPending == true ||
+          (indexed?.manualEpisodeOverride == true && indexed?.episodeNumber == null);
       candidates.add(
         _CloudResourceCandidate(
           entry: entry,
           resourceKey: resourceKey,
-          identity: _identityResolver.resolve(
+          indexed: indexed,
+          preserveName: preserveName,
+          identity: preserveName ? null : _identityResolver.resolve(
             sourceId: legacySourceId,
             remotePath: entry.remotePath,
             size: entry.size,
             minSizeBytes: minSizeBytes,
           ),
-          record: records[resourceKey],
+          record: indexed?.tmdbId == null || indexed?.tmdbId == record?.tmdbId
+              ? record
+              : null,
         ),
       );
     }
@@ -265,7 +279,7 @@ class CloudResourceCollectionGrouper {
       recordsByGroupKey[candidate.scopedKey(groupKey)] = record!;
       if (identity != null && record.mediaType == TmdbMediaType.tv) {
         tmdbKeysBySeries.putIfAbsent(
-            (identity.normalizedSeriesName, candidate.season),
+            (identity.stableKey, candidate.season),
             () => <String>{}).add(groupKey);
       }
     }
@@ -274,12 +288,16 @@ class CloudResourceCollectionGrouper {
     for (final candidate in candidates) {
       final identity = candidate.identity;
       var stableKey = _matchedGroupKey(legacySourceId, candidate.record);
+      if (stableKey == null && candidate.indexed?.tmdbId != null) {
+        final type = candidate.indexed?.mediaType == CloudMediaType.movie ? 'movie' : 'tv';
+        stableKey = '$legacySourceId|tmdb|$type|${candidate.indexed!.tmdbId}';
+      }
       if (stableKey == null && identity != null) {
         final matchedKeys =
-            tmdbKeysBySeries[(identity.normalizedSeriesName, candidate.season)];
+            tmdbKeysBySeries[(identity.stableKey, candidate.season)];
         stableKey = matchedKeys?.length == 1
             ? matchedKeys!.single
-            : '$legacySourceId|series|${identity.normalizedSeriesName}';
+            : '$legacySourceId|series|${identity.parentPath}|${identity.normalizedSeriesName}';
       }
       stableKey ??= candidate.resourceKey;
       final scopedKey = candidate.scopedKey(stableKey);
@@ -292,13 +310,22 @@ class CloudResourceCollectionGrouper {
           stableKey: resolvedStableKey,
           seriesName: identity?.seriesName.trim().isNotEmpty == true
               ? identity!.seriesName.trim()
-              : p.basenameWithoutExtension(candidate.entry.name),
+              : candidate.indexed?.seriesName ?? p.basenameWithoutExtension(candidate.entry.name),
           isSeries: identity != null ||
+              candidate.indexed?.mediaType == CloudMediaType.episode ||
+              candidate.indexed?.mediaType == CloudMediaType.special ||
+              candidate.entry.seasonNumber != null ||
               candidate.entry.episodeNumber != null ||
               candidate.record?.mediaType == TmdbMediaType.tv ||
               inheritedRecord?.mediaType == TmdbMediaType.tv,
         ),
       );
+      final key = _entryKey(candidate.entry);
+      if (candidate.preserveName) builder.preserveNames.add(key);
+      final id = candidate.record?.tmdbId ?? candidate.indexed?.tmdbId;
+      if (id != null && !candidate.preserveName) {
+        builder.sharingIdentities[key] = '$legacySourceId|$id|${candidate.season}|${_contentDirectory(p.posix.dirname(candidate.entry.remotePath))}';
+      }
       builder
         ..videos.add(candidate.entry)
         ..identities[_entryKey(candidate.entry)] = identity
@@ -336,7 +363,8 @@ class CloudResourceCollectionGrouper {
       var item = repairs[raw.remotePath] ?? raw;
       final workKey = item.workKey;
       if (workKey == null || workKey.isEmpty) continue;
-      if (item.absoluteEpisodeNumber != null) {
+      if (item.absoluteEpisodeNumber != null && item.tmdbId == null &&
+          !item.episodeMatchPending) {
         final record = recordsByWorkKey[workKey];
         final metadata = record?.metadata;
         if (record?.status == CloudWorkTmdbStatus.matched && metadata != null) {
@@ -358,184 +386,100 @@ class CloudResourceCollectionGrouper {
         () => _syntheticWork(entry.value),
       );
     }
-    final matchedKeysByTitle = <(String, String, int), Set<String>>{};
-    for (final work in uniqueWorks.values) {
-      final record = recordsByWorkKey[work.workKey];
-      final matchedKey =
-          _workGroupingPolicy.matchedGroupKey(work.sourceId, record);
-      if (matchedKey == null) continue;
-      final numbers = itemsByWorkKey[work.workKey]
-          ?.map(CloudMediaGroupingMetadata.seasonNumber)
-          .nonNulls
-          .toSet();
-      for (final title in _workTitleAliases(work, record)) {
-        for (final number in numbers ?? const <int>{}) {
-          matchedKeysByTitle.putIfAbsent(
-              (work.sourceId, title, number), () => <String>{}).add(matchedKey);
-        }
-      }
-    }
     final aggregates = <String, _CloudWorkAggregate>{};
+    final regularSeasons = <String, Set<int>>{};
     for (final work in uniqueWorks.values) {
-      final workItems = itemsByWorkKey[work.workKey];
-      if (workItems == null || workItems.isEmpty) continue;
-      final record = recordsByWorkKey[work.workKey];
-      var aggregateKey =
-          _workGroupingPolicy.matchedGroupKey(work.sourceId, record);
-      final effectiveSeasonNumbers = workItems
-          .map(CloudMediaGroupingMetadata.seasonNumber)
-          .whereType<int>()
-          .toSet();
-      if (aggregateKey == null &&
-          effectiveSeasonNumbers.length == 1 &&
-          record == null) {
-        final inheritedKeys = <String>{};
-        for (final title in _workTitleAliases(work, record)) {
-          inheritedKeys.addAll(matchedKeysByTitle[(
-                work.sourceId,
-                title,
-                effectiveSeasonNumbers.single
-              )] ??
-              const <String>{});
+      final current = recordsByWorkKey[work.workKey];
+      for (final item in itemsByWorkKey[work.workKey] ?? const <CloudMediaIndexItem>[]) {
+        final record = current?.sourceId == item.sourceId &&
+                (item.tmdbId == null || current?.metadata?.id == item.tmdbId)
+            ? current
+            : null;
+        final season = CloudMediaGroupingMetadata.seasonNumber(item);
+        final isSeries = season != null || item.mediaType == CloudMediaType.episode ||
+            item.mediaType == CloudMediaType.series ||
+            record?.metadata?.mediaType == TmdbMediaType.tv;
+        final identity = _workGroupingPolicy.matchedGroupKey(work.sourceId, record) ??
+            (item.tmdbId == null ? work.workKey :
+              '${item.sourceId}|tmdb|${isSeries ? 'tv' : 'movie'}|${item.tmdbId}');
+        // 未确认季度的不同篇章常从 01 重新编号，单独保留原始目录。
+        final key = !isSeries ? identity : season == null
+            ? '$identity|season:unknown|${p.posix.dirname(item.remotePath)}'
+            : '$identity|season:$season';
+        if (season != null && season > 0) {
+          (regularSeasons[identity] ??= {}).add(season);
         }
-        if (inheritedKeys.length == 1) {
-          aggregateKey = inheritedKeys.single;
+        final aggregate = aggregates.putIfAbsent(key, () => _CloudWorkAggregate(
+          key: key, identity: identity, season: season, isSeries: isSeries,
+        ));
+        if (aggregate.works.isEmpty || aggregate.works.last.workKey != work.workKey) {
+          aggregate.works.add(work);
+          if (record != null) aggregate.records.add(record);
         }
+        aggregate.items.add(item);
       }
-      final resolvedAggregateKey = aggregateKey ?? work.workKey;
-      final aggregate = aggregates.putIfAbsent(
-        resolvedAggregateKey,
-        () => _CloudWorkAggregate(key: resolvedAggregateKey),
-      );
-      aggregate.works.add(work);
-      aggregate.items.addAll(workItems);
-      if (record != null) aggregate.records.add(record);
     }
-
     final groups = <CloudResourceMediaGroup>[];
     for (final aggregate in aggregates.values) {
       final representative = _representativeWork(aggregate, recordsByWorkKey);
-      final record = _mergeWorkRecords(
-        representative,
-        aggregate.records,
-        aggregate.items,
-      );
+      final seasonItems = aggregate.items;
+      final record = _mergeWorkRecords(representative, aggregate.records, seasonItems);
       final title = record?.effectiveTitle(representative.displayTitle) ??
-          representative.displayTitle;
-      final workKeys = aggregate.works.map((work) => work.workKey).toList(
-            growable: false,
-          );
-      final seasonNumbers = aggregate.items
-          .map(CloudMediaGroupingMetadata.seasonNumber)
-          .whereType<int>()
-          .where((season) => season > 0)
-          .toSet()
-          .toList(growable: false)
-        ..sort();
-      if (seasonNumbers.isEmpty) {
-        final videos = _virtualEntries(
-          aggregate.items,
-          labelMovieVariants: true,
-          metadata: record?.metadata,
-          seriesTitle: title,
-        );
-        if (videos.isEmpty) continue;
-        final group = CloudResourceMediaGroup(
-          stableKey: aggregate.key,
-          workKey: representative.workKey,
-          workKeys: workKeys,
-          displayName: title,
-          seriesName: title,
-          isSeries: false,
-          videos: videos,
-          seasons: const <CloudResourceSeasonGroup>[],
-          record: null,
-          workRecord: record,
-          isWorkScoped: true,
-        );
-        if (_matchesWork(group, aggregate.works, aggregate.items, query)) {
-          groups.add(group);
-        }
-        continue;
-      }
-
-      final declaredSeasonNumbers = aggregate.works
-          .expand((work) => work.seasons.map((season) => season.seasonNumber))
-          .where((season) => season > 0)
-          .toSet();
-      final matchedSeasonNumbers = record?.metadata?.seasons
-              .map((season) => season.seasonNumber)
-              .where((season) => season > 0)
-              .toSet() ??
-          const <int>{};
-      final effectiveSeasonNumbers = seasonNumbers.toSet();
-      final declaredSeasonsMatch =
-          declaredSeasonNumbers.length == effectiveSeasonNumbers.length &&
-              declaredSeasonNumbers.containsAll(effectiveSeasonNumbers);
-      final displaySeasonNumbers = declaredSeasonNumbers.isEmpty
-          ? effectiveSeasonNumbers
-          : declaredSeasonsMatch || matchedSeasonNumbers.isEmpty
-              ? declaredSeasonNumbers
-              : matchedSeasonNumbers;
-      final omitOnlyFirstSeasonSuffix =
-          displaySeasonNumbers.length == 1 && displaySeasonNumbers.single == 1;
-      for (final seasonNumber in seasonNumbers) {
-        final seasonItems = aggregate.items
-            .where(
-              (item) =>
-                  CloudMediaGroupingMetadata.seasonNumber(item) == seasonNumber,
-            )
-            .toList(growable: false);
-        if (seasonItems.isEmpty) continue;
-        final seasonMetadata = _seasonMetadata(record, seasonNumber);
-        final videos = _virtualEntries(
-          seasonItems,
-          metadata: record?.metadata,
-          seriesTitle: title,
-        );
-        final origins = <String, String>{
-          for (final item in seasonItems)
-            '${item.remoteId}|${item.remotePath}':
-                '${item.sourceId}|${item.workRootId ?? item.workRootPath ?? item.workKey}',
-        };
-        final directories = <String, String>{
-          for (final item in seasonItems)
-            '${item.remoteId}|${item.remotePath}': _versionDirectory(item),
-        };
-        final versions = _buildEpisodeVersions(
-          videos,
-          originFor: (video) => origins[_entryKey(video)]!,
-          directoryFor: (video) => directories[_entryKey(video)]!,
-        );
-        final seasonGroup = CloudResourceSeasonGroup(
-          seasonNumber: seasonNumber,
-          videos: videos,
-          uniqueEpisodeCount: _uniqueEpisodeCount(seasonItems),
-          metadata: seasonMetadata,
-          versions: versions,
-        );
-        final group = CloudResourceMediaGroup(
-          stableKey: '${aggregate.key}|season:$seasonNumber',
-          workKey: representative.workKey,
-          workKeys: workKeys,
-          displayName:
-              omitOnlyFirstSeasonSuffix ? title : '$title 第 $seasonNumber 季',
-          seriesName: title,
-          isSeries: true,
-          seasonNumber: seasonNumber,
-          videos: videos,
-          seasons: <CloudResourceSeasonGroup>[seasonGroup],
-          record: null,
-          uniqueEpisodeCount: seasonGroup.uniqueEpisodeCount,
-          workRecord: record,
-          seasonMetadata: seasonMetadata,
-          isWorkScoped: true,
-          versions: versions,
-        );
-        if (_matchesWork(group, aggregate.works, seasonItems, query)) {
-          groups.add(group);
-        }
-      }
+          seasonItems.first.tmdbTitle ?? representative.displayTitle;
+      final seasonNumber = aggregate.season;
+      final seasonMetadata = seasonNumber == null ? null : _seasonMetadata(record, seasonNumber);
+      final videos = _virtualEntries(
+        seasonItems,
+        labelMovieVariants: !aggregate.isSeries,
+        metadata: record?.metadata,
+        seriesTitle: title,
+      );
+      final indexed = {for (final item in seasonItems) '${item.remoteId}|${item.remotePath}': item};
+      final versions = seasonNumber == null ? const <CloudResourceVersionGroup>[] : _buildEpisodeVersions(
+        videos,
+        originFor: (video) {
+          final item = indexed[_entryKey(video)]!;
+          return '${item.sourceId}|${item.workRootId ?? item.workRootPath ?? item.workKey}';
+        },
+        directoryFor: (video) => _versionDirectory(indexed[_entryKey(video)]!),
+        sharingIdentity: (video) {
+          final item = indexed[_entryKey(video)]!;
+          if (item.episodeMatchPending) return null;
+          final id = item.tmdbId ?? record?.metadata?.id;
+          if (id == null || id <= 0) return null;
+          return '${item.sourceId}|$id|$seasonNumber|${_contentDirectory(_versionDirectory(item))}';
+        },
+      );
+      final count = _uniqueEpisodeCount(seasonItems);
+      final onlyFirst = seasonNumber == 1 &&
+          regularSeasons[aggregate.identity]?.length == 1 &&
+          !aggregate.works.any((work) => work.seasons.where((season) =>
+              (season.seasonNumber ?? 0) > 0).length > 1);
+      final group = CloudResourceMediaGroup(
+        stableKey: aggregate.key,
+        workKey: representative.workKey,
+        workKeys: aggregate.works.map((work) => work.workKey).toList(growable: false),
+        displayName: !aggregate.isSeries || onlyFirst ? title : switch (seasonNumber) {
+          null => '$title 待确认',
+          0 => '$title 特别篇',
+          _ => '$title 第 $seasonNumber 季',
+        },
+        seriesName: title,
+        isSeries: aggregate.isSeries,
+        seasonNumber: seasonNumber,
+        videos: videos,
+        seasons: [if (aggregate.isSeries) CloudResourceSeasonGroup(
+          seasonNumber: seasonNumber, videos: videos, uniqueEpisodeCount: count,
+          metadata: seasonMetadata, versions: versions,
+        )],
+        record: null,
+        uniqueEpisodeCount: count,
+        workRecord: record,
+        seasonMetadata: seasonMetadata,
+        isWorkScoped: true,
+        versions: versions,
+      );
+      if (_matchesWork(group, aggregate.works, seasonItems, query)) groups.add(group);
     }
     groups.sort((first, second) {
       final title = first.seriesName.toLowerCase().compareTo(
@@ -584,7 +528,7 @@ class CloudResourceCollectionGrouper {
         if (normalized.isNotEmpty) titleCandidates.add(normalized);
       }
       final season = item.seasonNumber;
-      if (season != null && season > 0) seasonNumbers.add(season);
+      if (season != null && season >= 0) seasonNumbers.add(season);
     }
     final sortedSeasons = seasonNumbers.toList()..sort();
     return CloudWorkIdentity(
@@ -637,7 +581,7 @@ class CloudResourceCollectionGrouper {
     final duplicateCounts = <int, int>{};
     for (final item in sorted) {
       final episode = item.episodeNumber;
-      if (episode != null) {
+      if (!item.episodeMatchPending && item.seasonNumber != null && episode != null) {
         duplicateCounts[episode] = (duplicateCounts[episode] ?? 0) + 1;
       }
     }
@@ -651,7 +595,7 @@ class CloudResourceCollectionGrouper {
       );
       final episode = item.episodeNumber;
       String? variantLabel;
-      if (episode != null && (duplicateCounts[episode] ?? 0) > 1) {
+      if (!item.episodeMatchPending && episode != null && (duplicateCounts[episode] ?? 0) > 1) {
         final index = (duplicateIndexes[episode] ?? 0) + 1;
         duplicateIndexes[episode] = index;
         final summary = _releaseSummary(item);
@@ -687,7 +631,11 @@ class CloudResourceCollectionGrouper {
     TmdbMetadata? metadata, {
     required String seriesTitle,
   }) {
+    if (item.episodeMatchPending || (item.manualEpisodeOverride && item.episodeNumber == null)) {
+      return item.remoteName;
+    }
     final episode = item.episodeNumber;
+    if (item.seasonNumber == null && episode != null) return item.remoteName;
     final effectiveTitle = seriesTitle.trim();
     final title = effectiveTitle.isNotEmpty
         ? effectiveTitle
@@ -743,9 +691,9 @@ class CloudResourceCollectionGrouper {
   }
 
   int _uniqueEpisodeCount(List<CloudMediaIndexItem> items) {
-    final episodeNumbers =
-        items.map((item) => item.episodeNumber).whereType<int>().toSet();
-    return episodeNumbers.isEmpty ? items.length : episodeNumbers.length;
+    final known = items.where((item) => !item.episodeMatchPending &&
+        item.episodeNumber != null);
+    return known.map((item) => item.episodeNumber).toSet().length + items.length - known.length;
   }
 
   TmdbSeasonMetadata? _seasonMetadata(
@@ -827,21 +775,6 @@ class CloudResourceCollectionGrouper {
       return first;
     });
   }
-
-  Set<String> _workTitleAliases(
-    CloudWorkIdentity work,
-    CloudWorkTmdbRecord? record,
-  ) =>
-      _workGroupingPolicy.titleAliases(
-        candidates: <String?>[
-          ...work.titleCandidates,
-          work.displayTitle,
-          work.remoteName,
-          record?.metadata?.title,
-          record?.metadata?.originalTitle,
-        ],
-        seasonNumbers: work.seasons.map((season) => season.seasonNumber),
-      );
 
   CloudWorkTmdbRecord? _mergeWorkRecords(
     CloudWorkIdentity representative,
@@ -986,18 +919,18 @@ class CloudResourceCollectionGrouper {
       byNumber[episode.episodeNumber] = previous == null
           ? episode
           : episode.copyWith(
-              name: previous.name.trim().isNotEmpty
-                  ? previous.name
-                  : episode.name,
-              overview: previous.overview?.trim().isNotEmpty == true
-                  ? previous.overview
-                  : episode.overview,
-              airDate: previous.airDate?.trim().isNotEmpty == true
-                  ? previous.airDate
-                  : episode.airDate,
-              stillUrl: previous.stillUrl?.trim().isNotEmpty == true
-                  ? previous.stillUrl
-                  : episode.stillUrl,
+              name: episode.name.trim().isNotEmpty
+                  ? episode.name
+                  : previous.name,
+              overview: episode.overview?.trim().isNotEmpty == true
+                  ? episode.overview
+                  : previous.overview,
+              airDate: episode.airDate?.trim().isNotEmpty == true
+                  ? episode.airDate
+                  : previous.airDate,
+              stillUrl: episode.stillUrl?.trim().isNotEmpty == true
+                  ? episode.stillUrl
+                  : previous.stillUrl,
               rating: episode.rating ?? previous.rating,
             );
     }
@@ -1021,9 +954,12 @@ List<String> _normalizedWorkKeys(String primary, List<String>? values) {
 }
 
 class _CloudWorkAggregate {
-  _CloudWorkAggregate({required this.key});
+  _CloudWorkAggregate({required this.key, required this.identity, required this.season, required this.isSeries});
 
   final String key;
+  final String identity;
+  final int? season;
+  final bool isSeries;
   final List<CloudWorkIdentity> works = <CloudWorkIdentity>[];
   final List<CloudMediaIndexItem> items = <CloudMediaIndexItem>[];
   final List<CloudWorkTmdbRecord> records = <CloudWorkTmdbRecord>[];
@@ -1035,22 +971,30 @@ class _CloudResourceCandidate {
     required this.resourceKey,
     required this.identity,
     required this.record,
+    required this.indexed,
+    required this.preserveName,
   });
 
   final CloudFileEntry entry;
   final String resourceKey;
   final CloudSeriesEpisodeIdentity? identity;
   final CloudResourceTmdbRecord? record;
+  final CloudMediaIndexItem? indexed;
+  final bool preserveName;
 
   int? get season => entry.seasonNumber ?? identity?.seasonNumber;
   String scopedKey(String base) {
     if (identity == null &&
         record?.mediaType != TmdbMediaType.tv &&
+        indexed?.mediaType != CloudMediaType.episode &&
+        indexed?.mediaType != CloudMediaType.special &&
+        entry.seasonNumber == null &&
         entry.episodeNumber == null) {
       return base;
     }
     // 保留旧版第一季的收藏、分类与观看记录键。
-    return season == 1 ? base : '$base|season:${season ?? 'unknown'}';
+    if (season == null) return '$base|season:unknown|${p.posix.dirname(entry.remotePath)}';
+    return season == 1 ? base : '$base|season:$season';
   }
 }
 
@@ -1065,6 +1009,8 @@ class _CloudResourceMediaGroupBuilder {
   final String seriesName;
   final bool isSeries;
   final List<CloudFileEntry> videos = <CloudFileEntry>[];
+  final preserveNames = <String>{};
+  final sharingIdentities = <String, String>{};
   final Map<String, CloudSeriesEpisodeIdentity?> identities =
       <String, CloudSeriesEpisodeIdentity?>{};
   CloudResourceTmdbRecord? record;
@@ -1107,19 +1053,26 @@ class _CloudResourceMediaGroupBuilder {
     return CloudResourceMediaGroup(
       stableKey: stableKey,
       seriesName: seriesName,
-      displayName: number != null && number > 1 ? '$title 第 $number 季' : title,
+      displayName: switch (number) {
+        0 => '$title 特别篇',
+        null when isSeries => '$title 待确认',
+        final value? when value > 1 => '$title 第 $value 季',
+        _ => title,
+      },
       isSeries: isSeries,
       seasonNumber: number,
       seasonMetadata: season?.metadata,
       uniqueEpisodeCount: season?.uniqueEpisodeCount,
       videos: videos,
       seasons: [if (season != null) season],
+      versions: season?.versions,
       record: record,
     );
   }
 
   // 仅补充展示名与解析出的季集号，播放、字幕和刮削仍以原始路径定位。
   CloudFileEntry _withTmdbEpisodeTitle(CloudFileEntry entry) {
+    if (preserveNames.contains(_entryKey(entry))) return entry;
     final identity = identities[_entryKey(entry)];
     final seasonNumber = entry.seasonNumber ?? identity?.seasonNumber;
     final episodeNumber = entry.episodeNumber ?? identity?.episodeNumber;
@@ -1193,7 +1146,8 @@ class _CloudResourceMediaGroupBuilder {
       metadata: metadata,
       versions: number == null
           ? const []
-          : _buildEpisodeVersions(videos, originFor: (_) => stableKey),
+          : _buildEpisodeVersions(videos, originFor: (_) => stableKey,
+              sharingIdentity: (video) => sharingIdentities[_entryKey(video)]),
     );
   }
 
@@ -1233,6 +1187,7 @@ List<CloudResourceVersionGroup> _buildEpisodeVersions(
   List<CloudFileEntry> videos, {
   required String Function(CloudFileEntry) originFor,
   String Function(CloudFileEntry)? directoryFor,
+  required String? Function(CloudFileEntry) sharingIdentity,
 }) {
   final roots = <String, List<CloudFileEntry>>{};
   final specsByEntry = {
@@ -1332,15 +1287,29 @@ List<CloudResourceVersionGroup> _buildEpisodeVersions(
         key: key,
         label: labels[key]!,
         videos: () {
-          final ownNumbers =
-              buckets[key]!.map((video) => video.episodeNumber).toSet();
+          final ownNumbers = buckets[key]!.map((video) => video.episodeNumber).toSet();
+          final identity = buckets[key]!.map(sharingIdentity).toSet().singleOrNull;
+          final shared = <int, (String, CloudFileEntry)>{};
+          if (identity != null) {
+            for (final owner in keys) {
+              if (owner == key) continue;
+              for (final video in buckets[owner]!) {
+                final number = video.episodeNumber;
+                if (number == null || number <= 0 || ownNumbers.contains(number) ||
+                    sharingIdentity(video) != identity) {
+                  continue;
+                }
+                final previous = shared[number];
+                if (previous == null || video.remotePath.compareTo(previous.$2.remotePath) < 0 ||
+                    (video.remotePath == previous.$2.remotePath && video.id.compareTo(previous.$2.id) < 0)) {
+                  shared[number] = (owner, video);
+                }
+              }
+            }
+          }
+          final selected = [for (final video in buckets[key]!) (key, video), ...shared.values];
           final entries = <CloudFileEntry>[
-            for (final owner in keys)
-              for (final video in buckets[owner]!)
-                if (owner == key ||
-                    (video.episodeNumber != null &&
-                        video.episodeNumber! > 0 &&
-                        !ownNumbers.contains(video.episodeNumber)))
+            for (final (owner, video) in selected)
                   CloudFileEntry(
                     id: video.id,
                     remotePath: video.remotePath,
@@ -1411,6 +1380,14 @@ List<String> _versionSpecs(CloudFileEntry video) {
     normalizeList(
         tags.subtitles.isNotEmpty ? tags.subtitles : originalTags.subtitles),
   ];
+}
+
+String _contentDirectory(String path) {
+  final name = p.posix.basename(path);
+  // 只忽略可识别的版本标记，保留篇章名，避免把各自从第一集开始的目录互补。
+  return const MediaNameAnalyzer().cleanReleaseTokens(name)
+      .replaceAll(RegExp(r'^(?:[a-z]|版本[ ._-]*[a-z0-9]+|s\d+|season[ ._-]*\d+|第[零〇一二三四五六七八九十\d]+季)$', caseSensitive: false), '')
+      .trim().toLowerCase();
 }
 
 String _versionDirectory(CloudMediaIndexItem item) {

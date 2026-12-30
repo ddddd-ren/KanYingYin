@@ -97,6 +97,19 @@ class LibraryVersionIndex {
             jsonEncode([series.sourceKind.name, series.sourceId, series.key]),
       );
 
+  String? preferredFor(
+      MediaLibrarySeries series, String? Function(String) read) {
+    final scope = scopeFor(series);
+    final current = read(scope);
+    if (current != null || !scope.startsWith('tmdb:tv:')) return current;
+    // 旧版按整部剧保存偏好，仅在当前季确实包含该版本时沿用。
+    final legacy = read('tmdb:tv:${series.tmdbMetadata!.id}');
+    if (legacy == null) return null;
+    return optionsFor(series).any((option) => option.key == legacy)
+        ? legacy
+        : null;
+  }
+
   static String? trustedIdentity(MediaLibrarySeries series) {
     final metadata = series.tmdbMetadata;
     if (metadata == null ||
@@ -115,7 +128,16 @@ class LibraryVersionIndex {
         return null;
       }
     }
-    return 'tmdb:${metadata.mediaType.name}:${metadata.id}';
+    final identity = 'tmdb:${metadata.mediaType.name}:${metadata.id}';
+    if (metadata.mediaType != TmdbMediaType.tv) return identity;
+    final seasons = <int>{};
+    for (final episode in series.episodes) {
+      final season = episode.seasonNumber;
+      if (season == null || season < 0) return null;
+      seasons.add(season);
+    }
+    if (seasons.isEmpty) return null;
+    return '$identity:seasons:${(seasons.toList()..sort()).join(',')}';
   }
 
   List<LibraryVersion> optionsFor(MediaLibrarySeries original) {
@@ -156,9 +178,13 @@ class LibraryVersionIndex {
       final seen = <(int, int), String>{};
       final groups = <String, List<MediaLibraryEpisode>>{};
       var hasVariants = false;
+      final multipleSeasons = episodes.any(
+        (episode) => episode.seasonNumber != episodes.first.seasonNumber,
+      );
       for (final episode in episodes) {
         final local = episode.localItem;
         final profile = jsonEncode([
+          if (multipleSeasons) episode.seasonNumber,
           local?.parentPath,
           local?.releaseGroup,
           local?.resolution,
@@ -167,7 +193,7 @@ class LibraryVersionIndex {
         groups.putIfAbsent(profile, () => []).add(episode);
         final season = episode.seasonNumber;
         final number = episode.episodeNumber;
-        if (season == null || number == null || season <= 0 || number <= 0) {
+        if (season == null || number == null || season < 0 || number <= 0) {
           continue;
         }
         if (seen.putIfAbsent((season, number), () => profile) != profile) {

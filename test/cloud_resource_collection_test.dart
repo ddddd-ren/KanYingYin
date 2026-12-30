@@ -807,7 +807,7 @@ void main() {
     );
   });
 
-  test('作品级手动匹配后按 TMDB 身份合并不同目录季度并使用各自海报', () {
+  test('作品级手动匹配按 TMDB 身份和季号分组并使用各自海报', () {
     final first = _workIdentity(
       seasonNumbers: const <int>[1],
       workId: 'work-s1',
@@ -883,12 +883,8 @@ void main() {
       collection.groups.map((group) => group.seasonMetadata?.posterUrl),
       <String?>['/season-1.jpg', '/season-2.jpg'],
     );
-    expect(
-        collection.groups.first.workKeys,
-        containsAll(<String>[
-          first.workKey,
-          second.workKey,
-        ]));
+    expect(collection.groups.first.workKeys, [first.workKey]);
+    expect(collection.groups.last.workKeys, [second.workKey]);
     expect(
       collection.groups
           .expand((group) => group.videos)
@@ -961,7 +957,7 @@ void main() {
     );
   });
 
-  test('索引中没有作品身份的季度资源仍在网盘媒体库中继承唯一匹配作品', () {
+  test('未确认作品身份的同名资源不跨目录继承其他剧集的匹配结果', () {
     final matchedWork = _workIdentity(
       seasonNumbers: const <int>[2],
       workId: 'work-s2-matched',
@@ -1018,15 +1014,14 @@ void main() {
       query: '',
     );
 
-    expect(collection.groups, hasLength(1));
-    final group = collection.groups.single;
+    expect(collection.groups, hasLength(2));
+    final group = collection.groups.singleWhere((g) => g.workKey == matchedWork.workKey);
     expect(group.stableKey, 'quark|tmdb|tv|42|season:2');
-    expect(group.videos, hasLength(2));
+    expect(group.videos.single.id, matchedItem.remoteId);
     expect(group.seasonMetadata?.posterUrl, '/season-2.jpg');
-    expect(
-      group.workKeys,
-      containsAll(<String>[matchedWork.workKey, orphanItem.workKey!]),
-    );
+    final orphan = collection.groups.singleWhere((g) => g.workKey == orphanItem.workKey);
+    expect(orphan.workRecord, isNull);
+    expect(orphan.seasonMetadata, isNull);
   });
 
   test('标题带季度后缀时不共享其他季的刮削记录', () {

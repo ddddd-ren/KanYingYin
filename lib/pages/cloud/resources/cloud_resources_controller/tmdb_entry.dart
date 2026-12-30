@@ -59,19 +59,11 @@ mixin _CloudTmdbEntryMixin on _CloudResourcesControllerBase {
   }) async {
     final coordinator = _tmdbCoordinator;
     if (coordinator == null) throw StateError('TMDB 刮削服务不可用');
-    final propagationCandidates = entries
-        .where(
-          (candidate) =>
-              !candidate.isDirectory &&
-              LocalVideoFileTypes.isVideoPath(candidate.name),
-        )
-        .map(tmdbTargetFor)
-        .toList(growable: false);
     return coordinator.selectPrepared(
       tmdbTargetFor(entry),
       candidate,
       options: options,
-      propagationCandidates: propagationCandidates,
+      propagationCandidates: _tmdbPropagationCandidates(),
     );
   }
 
@@ -81,7 +73,11 @@ mixin _CloudTmdbEntryMixin on _CloudResourcesControllerBase {
   }) {
     final coordinator = _tmdbCoordinator;
     if (coordinator == null) throw StateError('TMDB 刮削服务不可用');
-    return coordinator.scrape(tmdbTargetFor(entry), options: options);
+    return coordinator.scrapeWithPropagation(
+      tmdbTargetFor(entry),
+      options: options,
+      propagationCandidates: _tmdbPropagationCandidates(),
+    );
   }
 
   Future<CloudResourceTmdbOutcome> rematchTmdb(
@@ -104,6 +100,7 @@ mixin _CloudTmdbEntryMixin on _CloudResourcesControllerBase {
       tmdbTargetFor(entry),
       candidate,
       options: options,
+      propagationCandidates: _tmdbPropagationCandidates(),
     );
   }
 
@@ -131,5 +128,15 @@ mixin _CloudTmdbEntryMixin on _CloudResourcesControllerBase {
       remoteId: entry.id,
       remotePath: entry.remotePath,
     )];
+  }
+
+  List<CloudResourceTmdbTarget> _tmdbPropagationCandidates() {
+    return entries
+        .where(
+          (entry) =>
+              !entry.isDirectory && LocalVideoFileTypes.isVideoPath(entry.name),
+        )
+        .map(tmdbTargetFor)
+        .toList(growable: false);
   }
 }

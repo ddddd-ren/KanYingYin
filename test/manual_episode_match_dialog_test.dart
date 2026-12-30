@@ -6,6 +6,56 @@ import 'package:kanyingyin/features/episode_matching/presentation/manual_episode
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 
 void main() {
+  testWidgets('窄屏切换第 0 季失败可以重试，错误在对话框内展示', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(380, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final base = _controller().metadata;
+    final show = base.copyWith(seasons: [
+      ...base.seasons,
+      const TmdbSeasonMetadata(
+        id: 2,
+        seasonNumber: 0,
+        name: '特别篇',
+        episodeCount: 1,
+      ),
+    ]);
+    var attempts = 0;
+    final controller = ManualEpisodeMatchController(
+      selectedSeries: show,
+      items: const [
+        ManualEpisodeMatchItem(
+          resourceId: '1',
+          originalName: 'Show.S00E01.mkv',
+          automaticSeasonNumber: 0,
+          automaticEpisodeNumber: 1,
+        ),
+      ],
+      loadDetails: (_, __, ___) async => show,
+      loadSeason: (_, n, __) async {
+        if (++attempts == 1) throw StateError('获取特别篇失败');
+        return show.seasons.last.copyWith(episodes: const [
+          TmdbEpisodeMetadata(id: 3, episodeNumber: 1, name: '特别篇标题'),
+        ]);
+      },
+    );
+    await tester.pumpWidget(MaterialApp(
+        home: ManualEpisodeMatchDialog<void>(
+      controller: controller,
+      onSave: (_, __, ___) async {},
+    )));
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.byType(DropdownButtonFormField<int>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('特别篇（第 0 季）').last);
+      await tester.pumpAndSettle();
+      if (i == 0) expect(find.textContaining('获取特别篇失败'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+    expect(find.textContaining('特别篇标题'), findsOneWidget);
+    expect(controller.canComplete, isTrue);
+  });
+
   testWidgets('显示原始视频和 TMDB 集名并批量完成', (tester) async {
     final controller = _controller();
     List<ManualEpisodeAssignment>? saved;

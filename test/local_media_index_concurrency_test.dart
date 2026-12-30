@@ -239,6 +239,37 @@ void main() {
     expect(repository.getAll(), isEmpty);
   });
 
+  test('等待详情时删除后重新导入完全相同的文件，旧刮削不能写入新来源', () async {
+    for (final single in [true, false]) {
+      final repository =
+          LocalMediaIndexRepository(storage: _Storage([_item('a')]));
+      final original = repository.getAll().single;
+      final client = _PausedTmdbClient();
+      final cache = _MetadataRepository();
+      final service = LocalTmdbScrapeService(
+        indexRepository: repository,
+        metadataRepository: cache,
+        clientFactory: (_) => client,
+      );
+      final scraping = single
+          ? service.selectItemCandidate(
+              apiKey: 'fixture', itemId: original.id, candidate: _metadata())
+          : service.selectCandidate(
+              apiKey: 'fixture',
+              seriesName: original.seriesName,
+              candidate: _metadata());
+      await client.started.future;
+      await repository.removeSourceLocation(original.sourceLocation);
+      await repository
+          .saveForSourceLocation(original.sourceLocation, [original]);
+      client.resume.complete();
+      final result = await scraping;
+      expect(result.status, TmdbScrapeStatus.pending);
+      expect(repository.getAll().single.tmdb, isNull);
+      expect(cache.values, isEmpty);
+    }
+  });
+
   test('扫描提交指纹可重复读取，移除来源清除兼容键', () async {
     final storage = _Storage([_item('a')]);
     final repository = LocalMediaIndexRepository(storage: storage);

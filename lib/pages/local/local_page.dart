@@ -987,6 +987,7 @@ class _LocalPageState extends State<LocalPage>
       originalName: group.title,
       paths: paths,
     );
+    final itemIds = paths.map(LocalMediaIndexItem.normalizePath).toSet();
     final result = await showDialog<TmdbScrapeResult>(
       context: context,
       builder: (_) => TmdbMatchDialog<TmdbScrapeResult>(
@@ -994,17 +995,23 @@ class _LocalPageState extends State<LocalPage>
         safetyText: '仅更新看影音中的资料，不会修改本地文件',
         draft: draft,
         initialOptions: localController.tmdbScrapeOptions,
-        onIdentify: () => localController.identifyLocalTmdb(seriesName),
+        onIdentify: () =>
+            localController.identifyLocalTmdb(seriesName, itemIds: itemIds),
         onSearch: (request) => localController.searchLocalTmdb(
           seriesName,
           request,
+          itemIds: itemIds,
         ),
         onApply: (candidate, options) async {
           final selected = await localController.selectTmdbCandidate(
             seriesName,
             candidate.metadata,
             options: options,
+            itemIds: itemIds,
           );
+          if (selected.status == TmdbScrapeStatus.pending) {
+            throw StateError('作品与当前文件不符，请核对后重新选择');
+          }
           if (selected.status != TmdbScrapeStatus.matched) {
             throw StateError('保存匹配结果失败');
           }

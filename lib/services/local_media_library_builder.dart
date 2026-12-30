@@ -122,6 +122,7 @@ class LocalMediaSeries {
 
   String get displayTitle {
     final season = seasonNumber;
+    if (season == 0) return '$title 特别篇';
     if (season != null && season > 0) {
       return '$title S${season.toString().padLeft(2, '0')}';
     }

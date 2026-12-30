@@ -310,9 +310,16 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     final seriesName = item.episodeInfo?.seriesName.trim();
     if (seriesName == null || seriesName.isEmpty) return null;
 
+    final indexed = _mediaIndexRepository.getByLocation(item.location);
+    if (indexed == null) return null;
+    final scope = LocalTmdbEpisodeBinding.scope(indexed);
     final result = await _tmdbScrapeService.scrapeSeries(
       apiKey: _tmdbApiKey,
       seriesName: seriesName,
+      itemIds: {
+        for (final entry in _mediaIndexRepository.getAll())
+          if (LocalTmdbEpisodeBinding.scope(entry) == scope) entry.id,
+      },
       options: tmdbScrapeOptions,
     );
     return _tmdbImageUrl(
@@ -1286,13 +1293,24 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     final items = localLibraryItems;
     if (items.isEmpty) return 0;
 
-    final unmatched = <String>{};
+    final groups = <(String, String, String), List<LocalMediaIndexItem>>{};
     for (final item in items) {
-      if (_tmdbCoordinator.needsScrape(item)) {
-        final name = item.seriesName.trim();
-        if (name.isNotEmpty) unmatched.add(name);
-      }
+      if (item.seriesName.trim().isEmpty) continue;
+      (groups[LocalTmdbEpisodeBinding.scope(item)] ??= []).add(item);
     }
+    // 先取得有编号正片的目录，再用已确认的剧集资料核对根目录中的无编号特别篇。
+    final unmatched = groups.values
+        .where((group) => group.any(_tmdbCoordinator.needsScrape))
+        .toList()
+      ..sort((a, b) {
+        final left = a.any((item) => item.episodeNumber != null);
+        final right = b.any((item) => item.episodeNumber != null);
+        return left == right
+            ? 0
+            : left
+                ? -1
+                : 1;
+      });
     if (unmatched.isEmpty) {
       if (_tmdbApiKey.isNotEmpty) {
         await _autoClassifyMatchedSeries();
@@ -1312,7 +1330,8 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     var matched = 0;
 
     try {
-      for (final seriesName in unmatched) {
+      for (final group in unmatched) {
+        final seriesName = group.first.seriesName.trim();
         tmdbScrapeCurrent++;
         tmdbScrapeProgress =
             '正在匹配 $seriesName ($tmdbScrapeCurrent/$tmdbScrapeTotal)';
@@ -1320,6 +1339,7 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
         final result = await _tmdbScrapeService.scrapeSeries(
           apiKey: _tmdbApiKey,
           seriesName: seriesName,
+          itemIds: group.map((item) => item.id).toSet(),
           options: tmdbScrapeOptions,
         );
         if (result.status == TmdbScrapeStatus.matched) matched++;
@@ -1353,25 +1373,29 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     String seriesName, {
     bool force = true,
     TmdbScrapeOptions? options,
+    Set<String>? itemIds,
   }) async {
     final result = await _tmdbScrapeService.scrapeSeries(
       apiKey: _tmdbApiKey,
       seriesName: seriesName,
+      itemIds: itemIds,
       force: force,
       options: options ?? tmdbScrapeOptions,
     );
     _reloadLocalLibraryIndexSafe();
-    await _tmdbScrapeService.classifyExistingSeries(seriesName: seriesName);
+    await _tmdbScrapeService.classifyExistingSeries(
+        seriesName: seriesName, itemIds: itemIds);
     return result;
   }
 
   Future<TmdbScrapeResult> selectTmdbCandidate(
       String seriesName, TmdbMetadata candidate,
-      {TmdbScrapeOptions? options}) async {
+      {TmdbScrapeOptions? options, Set<String>? itemIds}) async {
     final result = await _tmdbScrapeService.selectCandidate(
       apiKey: _tmdbApiKey,
       seriesName: seriesName,
       candidate: candidate,
+      itemIds: itemIds,
       options: options ?? tmdbScrapeOptions,
     );
     _reloadLocalLibraryIndexSafe();
@@ -1542,7 +1566,7 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     final seasons = items
         .map((item) => item.seasonNumber)
         .whereType<int>()
-        .where((value) => value > 0)
+        .where((value) => value >= 0)
         .toSet();
     final episodes = items
         .map((item) => item.episodeNumber)
@@ -1570,17 +1594,20 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
 
   Future<TmdbPreparedSearchOutcome> searchLocalTmdb(
     String seriesName,
-    TmdbPreparedSearchRequest request,
-  ) {
+    TmdbPreparedSearchRequest request, {
+    Set<String>? itemIds,
+  }) {
     return _tmdbScrapeService.searchPrepared(
       apiKey: _tmdbApiKey,
       seriesName: seriesName,
       request: request,
+      itemIds: itemIds,
     );
   }
 
-  Future<TmdbVisionSuggestion?> identifyLocalTmdb(String seriesName) =>
-      _tmdbScrapeService.identifySeries(seriesName);
+  Future<TmdbVisionSuggestion?> identifyLocalTmdb(String seriesName,
+          {Set<String>? itemIds}) =>
+      _tmdbScrapeService.identifySeries(seriesName, itemIds: itemIds);
 
   Future<TmdbPreparedSearchOutcome> searchLocalTmdbItem(
     String itemId,
@@ -1668,6 +1695,9 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       return ManualEpisodeMatchItem(
         resourceId: item.id,
         originalName: item.name,
+        originalPath: item.episodeSourcePath,
+        seriesKey: item.seriesName,
+        tmdbId: item.tmdb?.id,
         parentName: parentName,
         existingSeasonNumber: item.seasonNumber,
         existingEpisodeNumber: item.episodeNumber,
@@ -1685,7 +1715,12 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       selectedSeries: selectedSeries,
       items: matchItems,
       loadDetails: (id, mediaType, language) =>
-          client.details(id, mediaType, language: language),
+          _tmdbScrapeService.loadEpisodeCatalog(
+        apiKey: apiKey,
+        selected: selectedSeries,
+        language: language,
+        seasonNumbers: selectedItems.map((item) => item.seasonNumber).nonNulls,
+      ),
       loadSeason: (id, seasonNumber, language) => capabilities.seasonDetails(
         id,
         seasonNumber,
@@ -1727,7 +1762,7 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     final seasons = matches
         .map((item) => item.seasonNumber)
         .whereType<int>()
-        .where((value) => value > 0)
+        .where((value) => value >= 0)
         .toSet();
     final poster = const TmdbPosterPolicy().select(
       metadata,
@@ -1813,6 +1848,7 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       source: _emptyAsNull(source),
       codec: _emptyAsNull(codec),
       manualOverride: true,
+      episodeMatchPending: false,
       indexedAt: DateTime.now(),
     );
     await _mediaIndexRepository.patchItem(item, updated);

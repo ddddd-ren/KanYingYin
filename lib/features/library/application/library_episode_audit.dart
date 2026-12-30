@@ -84,9 +84,9 @@ class LibraryEpisodeAudit {
         if (season.seasonNumber > 0) season.seasonNumber: season,
     };
     final seasons = <LibrarySeasonAudit>[];
-    for (final number in {...groups.keys, ...expectedSeasons.keys}.toList()
-      ..sort()) {
-      final episodes = groups[number] ?? const <MediaLibraryEpisode>[];
+    // 作品资料含完整季表，缺集统计只检查媒体库已有文件的季度。
+    for (final number in groups.keys.toList()..sort()) {
+      final episodes = groups[number]!;
       final numbers = <int>{};
       final duplicates = <int>{};
       for (final episode in episodes) {

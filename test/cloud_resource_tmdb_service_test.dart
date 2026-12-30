@@ -105,6 +105,7 @@ void main() {
     final outcome = await service.match(target);
 
     expect(outcome.selected?.tmdbId, 42);
+    expect(outcome.indexSynced, isTrue);
     expect(outcome.selected?.title, '中文片名');
     expect(outcome.selected?.tmdbMatchOrigin, TmdbMatchOrigin.automatic);
     expect(outcome.selected?.tmdbRuleVersion, currentTmdbRuleVersion);

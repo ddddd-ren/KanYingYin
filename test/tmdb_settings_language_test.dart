@@ -76,6 +76,28 @@ void main() {
     expect(find.text('配置迁移'), findsNothing);
   });
 
+  testWidgets('TMDB 设置可以打开剧集归属预览', (tester) async {
+    final manager = await _memoryManager();
+    var opened = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: TmdbSettingsPage(
+        credentialManager: manager,
+        settings: TypedSettings(GStorage.setting),
+        onOpenEpisodeRepair: () => opened++,
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final tile = find.byKey(const ValueKey<String>('tmdb-episode-repair'));
+    await tester.scrollUntilVisible(tile, 300,
+        scrollable: find
+            .descendant(
+                of: find.byType(ListView), matching: find.byType(Scrollable))
+            .first);
+    await tester.tap(find.text('重新分析剧集归属'));
+    await tester.pumpAndSettle();
+    expect(opened, 1);
+  });
+
   testWidgets('AI 配置直达页显示模型设置且不显示 TMDB 密钥区', (tester) async {
     final manager = await _memoryManager();
     await tester.pumpWidget(
@@ -85,6 +107,7 @@ void main() {
           settings: TypedSettings(GStorage.setting),
           visionCredentials: MemoryTmdbVisionModelCredentials(),
           visionOnly: true,
+          onOpenEpisodeRepair: () {},
         ),
       ),
     );
@@ -94,6 +117,8 @@ void main() {
     expect(find.text('兼容接口地址'), findsOneWidget);
     expect(find.text('多模态模型名称'), findsOneWidget);
     expect(find.text('TMDB API Key'), findsNothing);
+    expect(find.byKey(const ValueKey<String>('tmdb-episode-repair')),
+        findsNothing);
     expect(find.byKey(const ValueKey<String>('tmdb-vision-test-connection')),
         findsOneWidget);
   });

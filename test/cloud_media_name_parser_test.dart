@@ -19,6 +19,53 @@ void main() {
     expect(draft.year, isNull);
   });
 
+  test('组合方括号名称使用剧名搜索并识别集数', () {
+    final cases = <({String name, String title, int episode})>[
+      (
+        name: '[DAY][轟轟戦隊ボウケンジャー][Task.9 折鶴の忍者]',
+        title: '轟轟戦隊ボウケンジャー',
+        episode: 9,
+      ),
+      (
+        name: '[ZIIT×DAY][獣拳戦隊ゲキレンジャー][修行その 09 ケナケナの女]',
+        title: '獣拳戦隊ゲキレンジャー',
+        episode: 9,
+      ),
+      (
+        name: '[DAY&DBD-Raws][爆竜戦隊アバレンジャー][第50話 アバレた数だけ]',
+        title: '爆竜戦隊アバレンジャー',
+        episode: 50,
+      ),
+      (
+        name: '[DAY][侍戦隊シンケンジャー][第四十幕 御大将出陣]',
+        title: '侍戦隊シンケンジャー',
+        episode: 40,
+      ),
+    ];
+
+    for (final item in cases) {
+      final draft = parser.parse(
+        originalName: item.name,
+        isDirectory: false,
+      );
+
+      expect(draft.searchTitle, item.title, reason: item.name);
+      expect(draft.mediaTypeMode, TmdbMediaTypeMode.tv, reason: item.name);
+      expect(draft.episodeNumber, item.episode, reason: item.name);
+    }
+  });
+
+  test('普通片名末尾数字不会按单集刮削', () {
+    final draft = parser.parse(
+      originalName: '电影 1.mkv',
+      isDirectory: false,
+    );
+
+    expect(draft.searchTitle, '电影 1');
+    expect(draft.mediaTypeMode, TmdbMediaTypeMode.auto);
+    expect(draft.episodeNumber, isNull);
+  });
+
   test('发布标签被清理且括号年份被结构化', () {
     final draft = parser.parse(
       originalName: '弥留之国的爱丽丝 (2020) 2160p WEB-DL x265 HDR 全8集',

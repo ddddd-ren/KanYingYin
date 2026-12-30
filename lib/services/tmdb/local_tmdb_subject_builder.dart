@@ -33,7 +33,7 @@ class LocalTmdbSubjectBuilder {
     final seasons = items
         .map((item) => item.seasonNumber)
         .whereType<int>()
-        .where((value) => value > 0)
+        .where((value) => value >= 0)
         .toSet();
     final episodes = items
         .map((item) => item.episodeNumber)

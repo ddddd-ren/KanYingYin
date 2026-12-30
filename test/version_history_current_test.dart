@@ -35,18 +35,20 @@ Future<void> _openVersionChangelogDialog(
 }
 
 void main() {
-  testWidgets('Windows 2.1.259 更新弹窗说明网盘自适应和实时过渡', (tester) async {
-    expect(AppVersion.current, '2.1.259');
+  testWidgets('Windows 2.1.261 更新弹窗说明剧集识别和单集归属', (tester) async {
+    expect(AppVersion.current, '2.1.261');
     final entries = versionHistoryForCurrent(AppVersion.current,
         platform: AppPlatformKind.windows);
     await _openVersionChangelogDialog(tester, versions: entries);
-    expect(find.text('v2.1.259  测试版  2026-12-30'), findsOneWidget);
+    expect(find.text('v2.1.261  测试版  2026-12-31'), findsOneWidget);
     for (final text in [
-      '合集、分季和分集',
-      '合并相同作品',
-      'OpenList',
-      '上下行网速',
-      '实时全屏过渡',
+      '完整季度资料',
+      '第 0 季',
+      'Task.9',
+      'その 09',
+      '第四十幕',
+      '同季度范围',
+      '不同作品资料',
       '原始视频和字幕'
     ]) {
       expect(find.textContaining(text), findsOneWidget);
@@ -296,8 +298,8 @@ void main() {
       platform: AppPlatformKind.android,
     );
     expect(entries, hasLength(1));
-    expect(entries.single.version, '2.1.259');
-    expect(entries.single.date, '2026-12-30');
+    expect(entries.single.version, '2.1.261');
+    expect(entries.single.date, '2026-12-31');
     expect(entries.single.isPrerelease, isTrue);
     final changes = entries.single.changes.join('\n');
     for (final text in ['仅同步', '不交付 Android 安装包', '原始视频']) {

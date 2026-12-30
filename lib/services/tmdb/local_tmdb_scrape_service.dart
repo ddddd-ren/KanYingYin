@@ -3,8 +3,10 @@ import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/repositories/local_media_index_repository.dart';
 import 'package:kanyingyin/repositories/tmdb_metadata_repository.dart';
 import 'package:kanyingyin/services/poster_service.dart';
+import 'package:kanyingyin/services/tmdb/local_tmdb_episode_binding.dart';
 import 'package:kanyingyin/services/tmdb/local_tmdb_subject_builder.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_episode_matcher.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_metadata_merge_policy.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_poster_policy.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_prepared_search.dart';
@@ -65,15 +67,23 @@ class LocalTmdbScrapeService {
   final Map<String, TmdbScrapeCache> _fallbackCaches =
       <String, TmdbScrapeCache>{};
 
+  List<LocalMediaIndexItem> _seriesItems(String name, Set<String>? itemIds) {
+    final key = name.trim().toLowerCase();
+    return indexRepository
+        .getAll()
+        .where((item) =>
+            itemIds?.contains(item.id) ??
+            (item.seriesName.trim().toLowerCase() == key))
+        .toList(growable: false);
+  }
+
   Future<void> classifyExistingSeries({
     required String seriesName,
+    Set<String>? itemIds,
   }) async {
     final normalizedKey = seriesName.trim().toLowerCase();
     if (normalizedKey.isEmpty || visionClassificationApply == null) return;
-    final items = indexRepository
-        .getAll()
-        .where((item) => item.seriesName.trim().toLowerCase() == normalizedKey)
-        .toList(growable: false);
+    final items = _seriesItems(seriesName, itemIds);
     if (items.isEmpty) return;
     final metadata =
         items.map((item) => item.tmdb).whereType<TmdbMetadata>().firstOrNull;
@@ -81,14 +91,12 @@ class LocalTmdbScrapeService {
     await _applyVisionClassification(seriesName, items, metadata);
   }
 
-  Future<TmdbVisionSuggestion?> identifySeries(String seriesName) async {
+  Future<TmdbVisionSuggestion?> identifySeries(String seriesName,
+      {Set<String>? itemIds}) async {
     final assist = visionSearchAssist;
     final normalizedKey = seriesName.trim().toLowerCase();
     if (assist == null || normalizedKey.isEmpty) return null;
-    final items = indexRepository
-        .getAll()
-        .where((item) => item.seriesName.trim().toLowerCase() == normalizedKey)
-        .toList(growable: false);
+    final items = _seriesItems(seriesName, itemIds);
     if (items.isEmpty) return null;
     return assist(seriesName, items);
   }
@@ -153,65 +161,65 @@ class LocalTmdbScrapeService {
     }
   }
 
+  static const _binding = LocalTmdbEpisodeBinding();
+
   Future<int> inheritMatchedSeriesMetadata() async {
-    final groups = <String, List<LocalMediaIndexItem>>{};
-    for (final item in indexRepository.getAll()) {
-      final key =
-          item.seriesName.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
-      if (key.isEmpty) continue;
-      (groups[key] ??= <LocalMediaIndexItem>[]).add(item);
+    final snapshot = indexRepository.getAll();
+    final groups = <(String, String, String), List<LocalMediaIndexItem>>{};
+    for (final item in snapshot) {
+      final key = LocalTmdbEpisodeBinding.scope(item);
+      if (key.$3.isEmpty) continue;
+      groups.putIfAbsent(key, () => []).add(item);
     }
 
     final updates = <String, LocalMediaIndexItem>{};
     for (final items in groups.values) {
       final matched = items
-          .where(
-            (item) =>
-                item.scrapeStatus == TmdbScrapeStatus.matched &&
-                item.tmdb != null &&
-                item.tmdb!.mediaType == TmdbMediaType.tv &&
-                item.effectiveTmdbIdentity != null,
-          )
-          .toList(growable: false);
-      if (matched.isEmpty) continue;
+          .where((item) =>
+              item.scrapeStatus == TmdbScrapeStatus.matched &&
+              item.tmdb?.mediaType == TmdbMediaType.tv &&
+              item.effectiveTmdbIdentity != null &&
+              !(item.manualOverride && item.episodeNumber == null))
+          .toList();
+      if (matched.isEmpty || matched.length == items.length) continue;
       final identities =
-          matched.map((item) => item.effectiveTmdbIdentity!).toSet();
+          items.map((item) => item.effectiveTmdbIdentity).nonNulls.toSet();
       final policies = matched
-          .map(
-            (item) => '${item.tmdbMatchOrigin.name}|'
-                '${item.titleLocked}|${item.posterLocked}|'
-                '${item.overviewLocked}',
-          )
+          .map((item) => (
+                item.tmdbMatchOrigin,
+                item.titleLocked,
+                item.posterLocked,
+                item.overviewLocked
+              ))
           .toSet();
       if (identities.length != 1 || policies.length != 1) continue;
-      final anchor = matched.reduce(
-        (first, second) =>
-            first.indexedAt.isAfter(second.indexedAt) ? first : second,
+      final anchor = matched.reduce((first, second) =>
+          first.tmdb!.matchedAt.isAfter(second.tmdb!.matchedAt)
+              ? first
+              : second);
+      final inherited = _binding.inherit(
+        anchors: matched,
+        siblings: items,
+        metadata: anchor.tmdb!,
+        matchOrigin: anchor.tmdbMatchOrigin,
       );
       for (final item in items) {
-        if (((item.seasonNumber ?? 0) <= 0 && (item.episodeNumber ?? 0) <= 0) ||
-            item.tmdb != null ||
-            item.manualOverride ||
-            _hasProtectedMatch(item)) {
-          continue;
-        }
-        updates[item.id] = item.copyWith(
-          tmdb: anchor.tmdb,
-          tmdbIdentity: anchor.effectiveTmdbIdentity,
-          scrapeStatus: TmdbScrapeStatus.matched,
-          tmdbMatchOrigin: anchor.tmdbMatchOrigin,
-          tmdbRuleVersion: anchor.tmdbRuleVersion,
+        final update = inherited[item.id];
+        if (update == null || item.tmdb != null) continue;
+        updates[item.id] = update.copyWith(
           titleLocked: anchor.titleLocked,
           posterLocked: anchor.posterLocked,
           overviewLocked: anchor.overviewLocked,
         );
       }
     }
-    await indexRepository.patchItems(updates, originals: {
-      for (final group in groups.values)
-        for (final item in group) item.id: item
-    });
-    return updates.length;
+    updates.addAll(_binding.namedSpecials(snapshot));
+    if (updates.isNotEmpty) {
+      return indexRepository.patchUnchangedItems(updates, originals: {
+        for (final item in snapshot) item.id: item,
+      });
+    }
+    return 0;
   }
 
   TmdbScrapeEngine _engineFor(ITmdbClient client, String apiKey) {
@@ -222,22 +230,34 @@ class LocalTmdbScrapeService {
     return TmdbScrapeEngine(client: client, cache: cache);
   }
 
+  Future<TmdbMetadata> loadEpisodeCatalog({
+    required String apiKey,
+    required TmdbMetadata selected,
+    required String language,
+    required Iterable<int> seasonNumbers,
+  }) {
+    final key = apiKey.trim();
+    if (key.isEmpty) throw StateError('请先在设置中填写 TMDB API Key');
+    return _loadMetadata(
+      _engineFor(clientFactory(key), key),
+      selected,
+      language,
+      1,
+      seasonNumbers,
+    );
+  }
+
   Future<TmdbPreparedSearchOutcome> searchPrepared({
     required String apiKey,
     required String seriesName,
     required TmdbPreparedSearchRequest request,
+    Set<String>? itemIds,
   }) async {
     final key = apiKey.trim();
     if (key.isEmpty) {
       throw StateError('请先在设置中填写 TMDB API Key');
     }
-    final normalizedSeries = seriesName.trim().toLowerCase();
-    final items = indexRepository
-        .getAll()
-        .where(
-          (item) => item.seriesName.trim().toLowerCase() == normalizedSeries,
-        )
-        .toList(growable: false);
+    final items = _seriesItems(seriesName, itemIds);
     if (items.isEmpty) {
       throw StateError('本地媒体索引中没有该作品');
     }
@@ -321,17 +341,16 @@ class LocalTmdbScrapeService {
     required String apiKey,
     required String seriesName,
     TmdbMediaType? mediaType,
+    Set<String>? itemIds,
     bool force = false,
     TmdbScrapeOptions options = const TmdbScrapeOptions.defaults(),
   }) async {
-    final normalizedKey = seriesName.trim().toLowerCase();
-    final seriesItems = indexRepository
-        .getAll()
-        .where((item) => item.seriesName.trim().toLowerCase() == normalizedKey)
-        .toList(growable: false);
+    final seriesItems = _seriesItems(seriesName, itemIds);
     if (apiKey.trim().isEmpty || seriesItems.isEmpty) {
       return const TmdbScrapeResult(status: TmdbScrapeStatus.none);
     }
+    final ambiguous = _ambiguousSelection(seriesItems, itemIds);
+    if (ambiguous != null) return ambiguous;
 
     final resolvedOptions = mediaType == null
         ? options
@@ -348,7 +367,8 @@ class LocalTmdbScrapeService {
       (item) =>
           item.scrapeStatus == TmdbScrapeStatus.matched && item.tmdb != null,
     );
-    final needsEpisodeHydration = seriesItems.any(_needsEpisodeHydration);
+    final needsEpisodeHydration =
+        seriesItems.any((item) => item.needsTmdbEpisodeHydration);
     final protected = subject.matchOrigin == TmdbMatchOrigin.manual ||
         subject.fieldLocks.title ||
         subject.fieldLocks.overview ||
@@ -358,12 +378,12 @@ class LocalTmdbScrapeService {
         !needsEpisodeHydration &&
         (subject.ruleVersion >= currentTmdbRuleVersion || protected)) {
       if (subject.ruleVersion < currentTmdbRuleVersion) {
-        for (final item in seriesItems) {
-          await indexRepository.patchItem(
-            item,
-            item.copyWith(tmdbRuleVersion: currentTmdbRuleVersion),
-          );
-        }
+        await indexRepository.patchItems({
+          for (final item in seriesItems)
+            item.id: item.copyWith(tmdbRuleVersion: currentTmdbRuleVersion),
+        }, originals: {
+          for (final item in seriesItems) item.id: item
+        });
       }
       final failures = await _downloadPosters(seriesItems, resolvedOptions);
       return TmdbScrapeResult(
@@ -377,6 +397,34 @@ class LocalTmdbScrapeService {
       final key = apiKey.trim();
       final client = clientFactory(key);
       final engine = _engineFor(client, key);
+      if (seriesItems.length == 1) {
+        final special =
+            await _tryNamedSpecial(engine, seriesItems.single, resolvedOptions);
+        if (special != null) return special;
+      }
+      if (!force && allMatched && needsEpisodeHydration) {
+        final byIdentity = <String, List<LocalMediaIndexItem>>{};
+        for (final item in seriesItems) {
+          final identity = item.effectiveTmdbIdentity;
+          if (identity == null) continue;
+          byIdentity.putIfAbsent(identity, () => []).add(item);
+        }
+        TmdbScrapeResult? result;
+        for (final group in byIdentity.values) {
+          if (!group.any((item) => item.needsTmdbEpisodeHydration)) continue;
+          final selected = group.first.tmdb!;
+          result = await _applySeries(
+            engine: engine,
+            seriesName: seriesName,
+            seriesItems: group,
+            selected: selected,
+            confidence: selected.matchConfidence,
+            options: resolvedOptions,
+            origin: TmdbMatchOrigin.automatic,
+          );
+        }
+        if (result != null) return result;
+      }
       final search = await _searchWithVisionAssist(
         engine: engine,
         subject: subject,
@@ -401,83 +449,15 @@ class LocalTmdbScrapeService {
         );
       }
 
-      final details = await engine.details(
-        best.metadata.id,
-        best.metadata.mediaType,
-        language: resolvedOptions.language,
-      );
-      final hydratedDetails = await engine.hydrateSeasons(
-        details,
-        seasonNumbers: subject.seasonNumbers,
-        language: resolvedOptions.language,
-      );
-      final merged = <TmdbMetadata>[];
-      final isolatedItemIds = <String>[];
-      for (final item in seriesItems) {
-        if (_isProtectedConflict(item, best.metadata)) {
-          isolatedItemIds.add(item.id);
-          if (!_hasProtectedMatch(item)) {
-            await indexRepository.patchItem(
-              item,
-              item.copyWith(
-                scrapeStatus: TmdbScrapeStatus.pending,
-                tmdbRuleVersion: currentTmdbRuleVersion,
-              ),
-            );
-          }
-          continue;
-        }
-        final metadata = mergePolicy.merge(
-          existing: item.tmdb,
-          fetched: hydratedDetails,
-          options: resolvedOptions,
-          locks: TmdbFieldLocks(
-            title: item.titleLocked,
-            overview: item.overviewLocked,
-            poster: item.posterLocked,
-          ),
-          matchConfidence: best.score,
-          // 本地索引按季度选海报，但保存的作品资料必须包含全部季度。
-          existingSeasons: hydratedDetails.mediaType == TmdbMediaType.tv
-              ? const <int>{}
-              : subject.seasonNumbers,
-        );
-        merged.add(metadata);
-        await indexRepository.patchItem(
-          item,
-          item.copyWith(
-            tmdb: metadata,
-            tmdbIdentity: _tmdbIdentity(metadata),
-            scrapeStatus: TmdbScrapeStatus.matched,
-            tmdbMatchOrigin: item.tmdbMatchOrigin == TmdbMatchOrigin.manual
-                ? TmdbMatchOrigin.manual
-                : TmdbMatchOrigin.automatic,
-            tmdbRuleVersion: currentTmdbRuleVersion,
-          ),
-        );
-      }
-      if (merged.isEmpty) {
-        return TmdbScrapeResult(
-          status: TmdbScrapeStatus.pending,
-          metadata: subject.existingMetadata,
-          candidates: candidates,
-          isolatedItemIds: isolatedItemIds,
-        );
-      }
-      await metadataRepository.save(normalizedKey, merged.first);
-      final failures = await _downloadPosters(
-        seriesItems
-            .where((item) => !isolatedItemIds.contains(item.id))
-            .toList(growable: false),
-        resolvedOptions,
-      );
-      await _applyVisionClassification(seriesName, seriesItems, merged.first);
-      return TmdbScrapeResult(
-        status: TmdbScrapeStatus.matched,
-        metadata: merged.first,
+      return await _applySeries(
+        engine: engine,
+        seriesName: seriesName,
+        seriesItems: seriesItems,
+        selected: best.metadata,
+        confidence: best.score,
+        options: resolvedOptions,
+        origin: TmdbMatchOrigin.automatic,
         candidates: candidates,
-        posterDownloadFailures: failures,
-        isolatedItemIds: isolatedItemIds,
       );
     } catch (error) {
       return TmdbScrapeResult(
@@ -515,6 +495,8 @@ class LocalTmdbScrapeService {
     try {
       final client = clientFactory(key);
       final engine = _engineFor(client, key);
+      final special = await _tryNamedSpecial(engine, item, resolvedOptions);
+      if (special != null) return special;
       final search = await _searchWithVisionAssist(
         engine: engine,
         subject: subject,
@@ -546,53 +528,14 @@ class LocalTmdbScrapeService {
           isolatedItemIds: <String>[item.id],
         );
       }
-      final details = await engine.details(
-        best.metadata.id,
-        best.metadata.mediaType,
-        language: resolvedOptions.language,
-      );
-      final hydrated = await engine.hydrateSeasons(
-        details,
-        seasonNumbers: <int>[
-          if ((item.seasonNumber ?? 0) > 0) item.seasonNumber!
-        ],
-        language: resolvedOptions.language,
-      );
-      final metadata = mergePolicy.merge(
-        existing: item.tmdb,
-        fetched: hydrated,
+      return await _applyItem(
+        engine: engine,
+        item: item,
+        selected: best.metadata,
+        confidence: best.score,
         options: resolvedOptions,
-        locks: TmdbFieldLocks(
-          title: item.titleLocked,
-          overview: item.overviewLocked,
-          poster: item.posterLocked,
-        ),
-        matchConfidence: best.score,
-        existingSeasons: hydrated.mediaType == TmdbMediaType.tv
-            ? const <int>{}
-            : subject.seasonNumbers,
-      );
-      final updated = item.copyWith(
-        tmdb: metadata,
-        tmdbIdentity: _tmdbIdentity(metadata),
-        scrapeStatus: TmdbScrapeStatus.matched,
-        tmdbMatchOrigin: TmdbMatchOrigin.automatic,
-        tmdbRuleVersion: currentTmdbRuleVersion,
-      );
-      await indexRepository.patchItem(item, updated);
-      await metadataRepository.save(
-          item.seriesName.trim().toLowerCase(), metadata);
-      final failures = await _downloadPosters(
-        <LocalMediaIndexItem>[updated],
-        resolvedOptions,
-      );
-      await _applyVisionClassification(
-          item.seriesName, <LocalMediaIndexItem>[updated], metadata);
-      return TmdbScrapeResult(
-        status: TmdbScrapeStatus.matched,
-        metadata: metadata,
+        origin: TmdbMatchOrigin.automatic,
         candidates: candidates,
-        posterDownloadFailures: failures,
       );
     } catch (error) {
       return TmdbScrapeResult(
@@ -624,57 +567,14 @@ class LocalTmdbScrapeService {
     try {
       final client = clientFactory(key);
       final engine = _engineFor(client, key);
-      final details = await engine.details(
-        candidate.id,
-        candidate.mediaType,
-        language: options.language,
-      );
-      final subject = subjectBuilder.build(
-        seriesName: item.seriesName,
-        items: <LocalMediaIndexItem>[item],
-      );
-      final hydrated = await engine.hydrateSeasons(
-        details,
-        seasonNumbers: <int>[
-          if ((item.seasonNumber ?? 0) > 0) item.seasonNumber!
-        ],
-        language: options.language,
-      );
-      final metadata = mergePolicy.merge(
-        existing: item.tmdb,
-        fetched: hydrated,
+      return await _applyItem(
+        engine: engine,
+        item: item,
+        selected: candidate,
+        confidence: 1,
         options: options,
-        locks: TmdbFieldLocks(
-          title: item.titleLocked,
-          overview: item.overviewLocked,
-          poster: item.posterLocked,
-        ),
-        matchConfidence: 1,
-        existingSeasons: hydrated.mediaType == TmdbMediaType.tv
-            ? const <int>{}
-            : subject.seasonNumbers,
-      );
-      final updated = item.copyWith(
-        seriesName: seriesNameOverride?.trim().isEmpty == true
-            ? item.seriesName
-            : seriesNameOverride?.trim(),
-        tmdb: metadata,
-        tmdbIdentity: _tmdbIdentity(metadata),
-        scrapeStatus: TmdbScrapeStatus.matched,
-        tmdbMatchOrigin: TmdbMatchOrigin.manual,
-        tmdbRuleVersion: currentTmdbRuleVersion,
-      );
-      await indexRepository.patchItem(item, updated);
-      await metadataRepository.save(
-          updated.seriesName.trim().toLowerCase(), metadata);
-      final failures = await _downloadPosters(
-        <LocalMediaIndexItem>[updated],
-        options,
-      );
-      return TmdbScrapeResult(
-        status: TmdbScrapeStatus.matched,
-        metadata: metadata,
-        posterDownloadFailures: failures,
+        origin: TmdbMatchOrigin.manual,
+        seriesNameOverride: seriesNameOverride,
       );
     } catch (error) {
       return TmdbScrapeResult(
@@ -689,73 +589,31 @@ class LocalTmdbScrapeService {
     required String apiKey,
     required String seriesName,
     required TmdbMetadata candidate,
+    Set<String>? itemIds,
     TmdbScrapeOptions options = const TmdbScrapeOptions.defaults(),
   }) async {
     if (apiKey.trim().isEmpty) {
       return const TmdbScrapeResult(status: TmdbScrapeStatus.none);
     }
-    final normalizedKey = seriesName.trim().toLowerCase();
-    final seriesItems = indexRepository
-        .getAll()
-        .where((item) => item.seriesName.trim().toLowerCase() == normalizedKey)
-        .toList(growable: false);
+    final seriesItems = _seriesItems(seriesName, itemIds);
     if (seriesItems.isEmpty) {
       return const TmdbScrapeResult(status: TmdbScrapeStatus.none);
     }
+    final ambiguous = _ambiguousSelection(seriesItems, itemIds);
+    if (ambiguous != null) return ambiguous;
 
     try {
       final key = apiKey.trim();
       final client = clientFactory(key);
       final engine = _engineFor(client, key);
-      final details = await engine.details(
-        candidate.id,
-        candidate.mediaType,
-        language: options.language,
-      );
-      final subject = subjectBuilder.build(
+      return await _applySeries(
+        engine: engine,
         seriesName: seriesName,
-        items: seriesItems,
-      );
-      final hydratedDetails = await engine.hydrateSeasons(
-        details,
-        seasonNumbers: subject.seasonNumbers,
-        language: options.language,
-      );
-      final merged = <TmdbMetadata>[];
-      for (final item in seriesItems) {
-        final metadata = mergePolicy.merge(
-          existing: item.tmdb,
-          fetched: hydratedDetails,
-          options: options,
-          locks: TmdbFieldLocks(
-            title: item.titleLocked,
-            overview: item.overviewLocked,
-            poster: item.posterLocked,
-          ),
-          matchConfidence: 1,
-          // 本地索引按季度选海报，但保存的作品资料必须包含全部季度。
-          existingSeasons: hydratedDetails.mediaType == TmdbMediaType.tv
-              ? const <int>{}
-              : subject.seasonNumbers,
-        );
-        merged.add(metadata);
-        await indexRepository.patchItem(
-          item,
-          item.copyWith(
-            tmdb: metadata,
-            tmdbIdentity: _tmdbIdentity(metadata),
-            scrapeStatus: TmdbScrapeStatus.matched,
-            tmdbMatchOrigin: TmdbMatchOrigin.manual,
-            tmdbRuleVersion: currentTmdbRuleVersion,
-          ),
-        );
-      }
-      await metadataRepository.save(normalizedKey, merged.first);
-      final failures = await _downloadPosters(seriesItems, options);
-      return TmdbScrapeResult(
-        status: TmdbScrapeStatus.matched,
-        metadata: merged.first,
-        posterDownloadFailures: failures,
+        seriesItems: seriesItems,
+        selected: candidate,
+        confidence: 1,
+        options: options,
+        origin: TmdbMatchOrigin.manual,
       );
     } catch (error) {
       return TmdbScrapeResult(
@@ -764,6 +622,273 @@ class LocalTmdbScrapeService {
       );
     }
   }
+
+  TmdbScrapeResult? _ambiguousSelection(
+    List<LocalMediaIndexItem> items,
+    Set<String>? itemIds,
+  ) {
+    if (itemIds != null ||
+        items.map(LocalTmdbEpisodeBinding.scope).toSet().length <= 1) {
+      return null;
+    }
+    return TmdbScrapeResult(
+      status: TmdbScrapeStatus.pending,
+      isolatedItemIds: items.map((item) => item.id).toList(),
+      error: StateError('多个目录中存在同名作品，请从具体作品进入匹配'),
+    );
+  }
+
+  Future<TmdbScrapeResult?> _tryNamedSpecial(
+    TmdbScrapeEngine engine,
+    LocalMediaIndexItem item,
+    TmdbScrapeOptions options,
+  ) async {
+    if (options.mediaTypeMode == TmdbMediaTypeMode.movie ||
+        item.episodeNumber != null ||
+        item.effectiveTmdbIdentity != null) {
+      return null;
+    }
+    TmdbMetadata? candidate() => LocalTmdbEpisodeBinding.specialCandidates(
+          indexRepository.getAll(),
+          itemIds: {item.id},
+        )[item.id];
+    final anchor = candidate();
+    if (anchor == null) return null;
+    final hasSpecials = anchor.seasons.any(
+      (season) => season.seasonNumber == 0 && season.episodes.isNotEmpty,
+    );
+    final catalog =
+        hasSpecials && !anchor.seasons.any((season) => season.needsRetry)
+            ? anchor
+            : await _loadMetadata(
+                engine, anchor, options.language, anchor.matchConfidence, [0]);
+    final updates = _binding.namedSpecials(
+      [item],
+      candidates: {item.id: catalog},
+      options: options,
+    );
+    if (candidate()?.id == anchor.id && updates.isNotEmpty) {
+      final applied = await indexRepository
+          .patchUnchangedItems(updates, originals: {item.id: item});
+      if (applied == 1) {
+        return TmdbScrapeResult(
+          status: TmdbScrapeStatus.matched,
+          metadata: updates[item.id]!.tmdb,
+        );
+      }
+    }
+    return TmdbScrapeResult(
+      status: TmdbScrapeStatus.pending,
+      candidates: [anchor],
+      isolatedItemIds: [item.id],
+    );
+  }
+
+  Future<TmdbMetadata> _loadMetadata(
+    TmdbScrapeEngine engine,
+    TmdbMetadata selected,
+    String language,
+    double confidence,
+    Iterable<int> seasonNumbers,
+  ) async {
+    final details = await engine.details(
+      selected.id,
+      selected.mediaType,
+      language: language,
+    );
+    if (_tmdbIdentity(details) != _tmdbIdentity(selected)) {
+      throw StateError('TMDB 返回的作品与所选作品不一致');
+    }
+    final hydrated = await engine.hydrateSeasons(
+      details,
+      seasonNumbers: seasonNumbers,
+      language: language,
+    );
+    return hydrated.copyWith(matchConfidence: confidence);
+  }
+
+  Future<TmdbScrapeResult> _applySeries({
+    required TmdbScrapeEngine engine,
+    required String seriesName,
+    required List<LocalMediaIndexItem> seriesItems,
+    required TmdbMetadata selected,
+    required double confidence,
+    required TmdbScrapeOptions options,
+    required TmdbMatchOrigin origin,
+    List<TmdbMetadata> candidates = const [],
+  }) async {
+    final fetched = await _loadMetadata(
+      engine,
+      selected,
+      options.language,
+      confidence,
+      seriesItems.map((item) => item.seasonNumber).nonNulls,
+    );
+    final latest = {for (final item in indexRepository.getAll()) item.id: item};
+    final isolated = <String>[];
+    final eligible = <LocalMediaIndexItem>[];
+    final pending = <String, LocalMediaIndexItem>{};
+    for (final item in seriesItems) {
+      final current = latest[item.id];
+      if (current == null || !_canApply(item, current)) {
+        isolated.add(item.id);
+        continue;
+      }
+      final identity = current.effectiveTmdbIdentity;
+      if (identity != null && identity != _tmdbIdentity(selected)) {
+        isolated.add(item.id);
+        if (!_hasProtectedMatch(current) &&
+            current.tmdbRuleVersion < currentTmdbRuleVersion) {
+          pending[item.id] = current.copyWith(
+            scrapeStatus: TmdbScrapeStatus.pending,
+            tmdbRuleVersion: currentTmdbRuleVersion,
+          );
+        }
+        continue;
+      }
+      eligible.add(current);
+    }
+    final decisions = <String, TmdbEpisodeDecision>{};
+    final updates = _binding.apply(
+      eligible,
+      fetched,
+      decisions: decisions,
+      options: options,
+      matchOrigin: origin,
+      mergePolicy: mergePolicy,
+    );
+    final conflicts = {
+      for (final item in eligible)
+        if (decisions[item.id]?.catalogConflict == true)
+          LocalTmdbEpisodeBinding.scope(item),
+    };
+    if (conflicts.isNotEmpty) {
+      for (final item in eligible) {
+        if (!conflicts.contains(LocalTmdbEpisodeBinding.scope(item))) continue;
+        updates.remove(item.id);
+        isolated.add(item.id);
+        if (!_hasProtectedMatch(item) && item.tmdb == null) {
+          pending[item.id] = item.copyWith(
+            scrapeStatus: TmdbScrapeStatus.pending,
+            episodeMatchPending: true,
+          );
+        }
+      }
+    }
+    if (updates.isNotEmpty || pending.isNotEmpty) {
+      await indexRepository
+          .patchItems({...updates, ...pending}, originals: latest);
+    }
+    if (updates.isEmpty) {
+      return TmdbScrapeResult(
+        status: TmdbScrapeStatus.pending,
+        metadata: seriesItems.first.tmdb,
+        candidates: candidates,
+        isolatedItemIds: isolated,
+        error: conflicts.isEmpty ? null : StateError('目录集数明显多于所选作品，请核对作品'),
+      );
+    }
+    final metadata = updates.values.first.tmdb!;
+    await metadataRepository.save(seriesName.trim().toLowerCase(), metadata);
+    final failures = await _downloadPosters(updates.values, options);
+    if (origin == TmdbMatchOrigin.automatic) {
+      await _applyVisionClassification(
+        seriesName,
+        eligible.where((item) => updates.containsKey(item.id)).toList(),
+        metadata,
+      );
+    }
+    return TmdbScrapeResult(
+      status: TmdbScrapeStatus.matched,
+      metadata: metadata,
+      candidates: candidates,
+      posterDownloadFailures: failures,
+      isolatedItemIds: isolated,
+    );
+  }
+
+  Future<TmdbScrapeResult> _applyItem({
+    required TmdbScrapeEngine engine,
+    required LocalMediaIndexItem item,
+    required TmdbMetadata selected,
+    required double confidence,
+    required TmdbScrapeOptions options,
+    required TmdbMatchOrigin origin,
+    List<TmdbMetadata> candidates = const [],
+    String? seriesNameOverride,
+  }) async {
+    final fetched = await _loadMetadata(
+      engine,
+      selected,
+      options.language,
+      confidence,
+      [item.seasonNumber].nonNulls,
+    );
+    final latest = {
+      for (final entry in indexRepository.getAll()) entry.id: entry
+    };
+    final current = latest[item.id];
+    if (current == null || !_canApply(item, current)) {
+      return TmdbScrapeResult(
+        status: TmdbScrapeStatus.pending,
+        metadata: current?.tmdb,
+        isolatedItemIds: [item.id],
+      );
+    }
+    final renamed = seriesNameOverride?.trim();
+    final replacing = current.effectiveTmdbIdentity != null &&
+        current.effectiveTmdbIdentity != _tmdbIdentity(fetched);
+    final target = current.copyWith(
+      seriesName: renamed == null || renamed.isEmpty ? null : renamed,
+      clearTmdb: replacing,
+      clearTmdbIdentity: replacing,
+    );
+    final updates = _binding.inherit(
+      anchors: [target],
+      siblings: latest.values,
+      metadata: fetched,
+      matchOrigin: origin,
+      options: options,
+      mergePolicy: mergePolicy,
+    );
+    if (!updates.containsKey(item.id)) {
+      return TmdbScrapeResult(
+        status: TmdbScrapeStatus.pending,
+        metadata: current.tmdb,
+        isolatedItemIds: [item.id],
+        error: StateError('目录集数明显多于所选作品，请核对作品'),
+      );
+    }
+    await indexRepository.patchItems(updates, originals: latest);
+    final updated = updates[item.id]!;
+    final metadata = updated.tmdb!;
+    await metadataRepository.save(
+      updated.seriesName.trim().toLowerCase(),
+      metadata,
+    );
+    final failures = await _downloadPosters([updated], options);
+    if (origin == TmdbMatchOrigin.automatic) {
+      await _applyVisionClassification(updated.seriesName, [updated], metadata);
+    }
+    return TmdbScrapeResult(
+      status: TmdbScrapeStatus.matched,
+      metadata: metadata,
+      candidates: candidates,
+      posterDownloadFailures: failures,
+    );
+  }
+
+  bool _canApply(LocalMediaIndexItem original, LocalMediaIndexItem current) =>
+      indexRepository.isCurrentGeneration(original) &&
+      original.pathFingerprint == current.pathFingerprint &&
+      original.sourceLocation == current.sourceLocation &&
+      original.parentLocation == current.parentLocation &&
+      original.seriesName == current.seriesName &&
+      original.effectiveTmdbIdentity == current.effectiveTmdbIdentity &&
+      original.tmdbMatchOrigin == current.tmdbMatchOrigin &&
+      original.manualOverride == current.manualOverride &&
+      original.seasonNumber == current.seasonNumber &&
+      original.episodeNumber == current.episodeNumber;
 
   bool _isProtectedConflict(
     LocalMediaIndexItem item,
@@ -783,20 +908,12 @@ class LocalTmdbScrapeService {
         item.tmdbRuleVersion < currentTmdbRuleVersion;
   }
 
-  bool _needsEpisodeHydration(LocalMediaIndexItem item) {
-    final metadata = item.tmdb;
-    if (metadata?.mediaType != TmdbMediaType.tv) return false;
-    if ((item.seasonNumber ?? 0) <= 0 || (item.episodeNumber ?? 0) <= 0) {
-      return false;
-    }
-    return !item.hasTmdbEpisodeTitle;
-  }
-
   Future<List<String>> _markPending(
     List<LocalMediaIndexItem> items, {
     bool clearAutomaticMatches = false,
   }) async {
     final isolated = <String>[];
+    final updates = <String, LocalMediaIndexItem>{};
     for (final item in items) {
       if (_hasProtectedMatch(item)) {
         isolated.add(item.id);
@@ -804,24 +921,26 @@ class LocalTmdbScrapeService {
       }
       final clearAutomatic = clearAutomaticMatches &&
           item.tmdbMatchOrigin == TmdbMatchOrigin.automatic;
-      await indexRepository.patchItem(
-        item,
-        item.copyWith(
-          clearTmdb: clearAutomatic,
-          clearTmdbIdentity: clearAutomatic,
-          scrapeStatus: TmdbScrapeStatus.pending,
-          tmdbMatchOrigin: clearAutomatic
-              ? TmdbMatchOrigin.legacyUnknown
-              : item.tmdbMatchOrigin,
-          tmdbRuleVersion: currentTmdbRuleVersion,
-        ),
+      updates[item.id] = item.copyWith(
+        clearTmdb: clearAutomatic,
+        clearTmdbIdentity: clearAutomatic,
+        scrapeStatus: TmdbScrapeStatus.pending,
+        tmdbMatchOrigin: clearAutomatic
+            ? TmdbMatchOrigin.legacyUnknown
+            : item.tmdbMatchOrigin,
+        tmdbRuleVersion: currentTmdbRuleVersion,
       );
     }
+    await indexRepository.patchUnchangedItems(
+      updates,
+      originals: {for (final item in items) item.id: item},
+    );
     return isolated;
   }
 
   bool _hasProtectedMatch(LocalMediaIndexItem item) {
-    return item.tmdbMatchOrigin == TmdbMatchOrigin.manual ||
+    return item.manualOverride ||
+        item.tmdbMatchOrigin == TmdbMatchOrigin.manual ||
         item.titleLocked ||
         item.overviewLocked ||
         item.posterLocked;
@@ -851,13 +970,19 @@ class LocalTmdbScrapeService {
   }
 
   Future<int> _downloadPosters(
-    List<LocalMediaIndexItem> seriesItems,
+    Iterable<LocalMediaIndexItem> seriesItems,
     TmdbScrapeOptions options,
   ) async {
+    if (!options.fetchPoster) return 0;
+    final latest = {for (final item in indexRepository.getAll()) item.id: item};
     final itemsByDirectory = <String, List<LocalMediaIndexItem>>{};
     for (final original in seriesItems) {
-      final item = indexRepository.getByPath(original.path) ?? original;
-      if (item.posterLocked || !options.fetchPoster) continue;
+      final item = latest[original.id];
+      if (item == null ||
+          item.posterLocked ||
+          item.effectiveTmdbIdentity != original.effectiveTmdbIdentity) {
+        continue;
+      }
       final metadata = item.tmdb;
       if (metadata == null) continue;
       final posterPath = posterPolicy.select(
@@ -873,6 +998,7 @@ class LocalTmdbScrapeService {
     }
 
     var failures = 0;
+    final updates = <String, LocalMediaIndexItem>{};
     for (final entry in itemsByDirectory.entries) {
       final first = entry.value.first;
       final posterPath = posterPolicy.select(
@@ -892,9 +1018,10 @@ class LocalTmdbScrapeService {
         continue;
       }
       for (final item in entry.value) {
-        await indexRepository.patchItem(item, item.copyWith(cover: savedPath));
+        updates[item.id] = item.copyWith(cover: savedPath);
       }
     }
+    await indexRepository.patchUnchangedItems(updates, originals: latest);
     return failures;
   }
 

@@ -15,6 +15,7 @@ import 'package:kanyingyin/repositories/cloud_resource_tmdb_repository.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_search.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_service.dart';
+import 'package:kanyingyin/services/cloud/cloud_series_identity_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_series_match_service.dart';
 import 'package:kanyingyin/services/local_video_file_types.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_matcher.dart';
@@ -152,6 +153,7 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
     _records
       ..clear()
       ..addEntries(stored.map((record) => MapEntry(record.stableKey, record)));
+    _restorePendingIndexSyncTargets(context);
     _markRecordsChanged();
     _scrapingKeys.clear();
     _completedCount = 0;
@@ -168,6 +170,7 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
       await _retryPendingIndexSync(context, service);
     }
     if (generation != _generation) return;
+    final propagationCandidates = _propagationCandidates(context);
     final targets = _targetsToSchedule(context, _now())
         .map((target) => (target, _records[target.stableKey]))
         .toList(growable: false);
@@ -190,7 +193,12 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
             notifyListeners();
             return;
           }
-          await _autoScrape(target, apiKey, generation);
+          await _autoScrape(
+            target,
+            apiKey,
+            generation,
+            propagationCandidates: propagationCandidates,
+          );
         });
       }
     }
@@ -206,22 +214,43 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
   Future<CloudResourceTmdbOutcome> scrape(
     CloudResourceTmdbTarget target, {
     TmdbScrapeOptions? options,
+  }) =>
+      scrapeWithPropagation(target, options: options);
+
+  Future<CloudResourceTmdbOutcome> scrapeWithPropagation(
+    CloudResourceTmdbTarget target, {
+    TmdbScrapeOptions? options,
+    List<CloudResourceTmdbTarget> propagationCandidates =
+        const <CloudResourceTmdbTarget>[],
   }) async {
     final ruleApplication = await applySeriesRule(target);
     if (ruleApplication != null) {
       return CloudResourceTmdbOutcome(
         candidates: <TmdbMetadata>[ruleApplication.metadata],
         selected: ruleApplication.record,
+        indexSynced: ruleApplication.indexSynced,
       );
     }
     final apiKey = _requiredApiKey();
     return _tracked(target, () async {
       final service = await _serviceFor(apiKey);
+      final resolvedOptions = options ?? _optionsProvider();
       final outcome = await service.match(
         target,
-        options: options ?? _optionsProvider(),
+        options: resolvedOptions,
       );
-      await _refreshRecord(target);
+      if (outcome.selected case final selected?) {
+        await _rememberAutomaticSelection(
+          target,
+          selected,
+          service: service,
+          indexSynced: outcome.indexSynced,
+          propagationCandidates: propagationCandidates,
+          language: resolvedOptions.language,
+        );
+      } else {
+        await _refreshRecord(target);
+      }
       return outcome;
     });
   }
@@ -352,6 +381,10 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
     for (final pendingTarget in propagation.pendingIndexSyncTargets) {
       _pendingIndexSyncTargets[pendingTarget.stableKey] = pendingTarget;
     }
+    if (propagation.records.isNotEmpty) {
+      _markRecordsChanged();
+    }
+    notifyListeners();
     return CloudResourceTmdbSelectionOutcome(
       record: outcome.record,
       posterCached: outcome.posterCached,
@@ -387,6 +420,74 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
         _pendingIndexSyncTargets.remove(key);
       }
     }
+  }
+
+  void _restorePendingIndexSyncTargets(
+    CloudResourceDirectoryContext context,
+  ) {
+    for (final entry in context.entries) {
+      final key = cloudResourceTmdbKey(
+        sourceId: context.source.id,
+        remoteId: entry.id,
+        remotePath: entry.remotePath,
+      );
+      final record = _records[key];
+      if (record?.status != CloudResourceTmdbStatus.matched) continue;
+      if (_isRecordSyncedToIndex(context, record!)) {
+        _pendingIndexSyncTargets.remove(key);
+        continue;
+      }
+      _pendingIndexSyncTargets.putIfAbsent(
+        key,
+        () => _targetForEntry(context, entry, record),
+      );
+    }
+  }
+
+  bool _isRecordSyncedToIndex(
+    CloudResourceDirectoryContext context,
+    CloudResourceTmdbRecord record,
+  ) {
+    final indexedItems = context.indexedItemsByKey.values;
+    if (indexedItems.isEmpty) return false;
+
+    if (record.resourceKind == CloudResourceKind.standaloneVideo) {
+      final indexedItem = context.indexedItemsByKey[record.stableKey];
+      return indexedItem == null || _isIndexItemSynced(indexedItem, record);
+    }
+
+    final targetPath =
+        CloudSeriesIdentityResolver.normalizeRemotePath(record.remotePath);
+    final matchingItems = indexedItems.where((item) {
+      if (item.sourceId != record.sourceId) return false;
+      final itemPath =
+          CloudSeriesIdentityResolver.normalizeRemotePath(item.remotePath);
+      return itemPath.startsWith(targetPath == '/' ? '/' : '$targetPath/');
+    });
+    if (matchingItems.isEmpty) return true;
+
+    return matchingItems.every((item) => _isIndexItemSynced(item, record));
+  }
+
+  bool _isIndexItemSynced(
+    CloudMediaIndexItem item,
+    CloudResourceTmdbRecord record,
+  ) {
+    final seasonNumber = item.seasonNumber;
+    final seasonPoster = seasonNumber == null
+        ? null
+        : record.imageOverride.seasonPosters[seasonNumber];
+    return item.tmdbId == record.tmdbId &&
+        item.tmdbTitle == record.title &&
+        item.tmdbOriginalTitle == record.originalTitle &&
+        item.tmdbOverview == record.overview &&
+        item.tmdbRating == record.rating &&
+        item.tmdbPosterUrl ==
+            (seasonPoster ?? record.imageOverride.poster ?? record.posterUrl) &&
+        item.tmdbBackdropUrl ==
+            (record.imageOverride.backdrop ?? record.backdropUrl) &&
+        listEquals(item.tmdbGenres, record.genres) &&
+        item.posterCachePath == record.posterCachePath;
   }
 
   Future<void> _retryPendingIndexSyncWithSeries(
@@ -764,7 +865,8 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
       remotePath: entry.remotePath,
     );
     final indexed = context.indexedItemsByKey[key];
-    final indexedEpisode = indexed?.mediaType == CloudMediaType.episode;
+    final indexedEpisode = indexed?.mediaType == CloudMediaType.episode ||
+        indexed?.mediaType == CloudMediaType.special;
     return CloudResourceTmdbTarget(
       sourceId: context.source.id,
       remote: CloudRemoteRef(id: entry.id, path: entry.remotePath),
@@ -782,20 +884,56 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
     );
   }
 
+  List<CloudResourceTmdbTarget> _propagationCandidates(
+    CloudResourceDirectoryContext context,
+  ) {
+    return context.entries
+        .where(
+          (entry) =>
+              !entry.isDirectory && LocalVideoFileTypes.isVideoPath(entry.name),
+        )
+        .map(
+          (entry) => _targetForEntry(
+            context,
+            entry,
+            _records[cloudResourceTmdbKey(
+              sourceId: context.source.id,
+              remoteId: entry.id,
+              remotePath: entry.remotePath,
+            )],
+          ),
+        )
+        .toList(growable: false);
+  }
+
   Future<void> _autoScrape(
     CloudResourceTmdbTarget target,
     String apiKey,
-    int generation,
-  ) async {
+    int generation, {
+    required List<CloudResourceTmdbTarget> propagationCandidates,
+  }) async {
     final previous = _records[target.stableKey];
     _scrapingKeys.add(target.stableKey);
     if (generation == _generation) notifyListeners();
     try {
       final service = await _serviceFor(apiKey);
-      await service.match(target,
+      final outcome = await service.match(target,
           options: _optionsProvider(),
           isCurrent: () => generation == _generation);
-      if (generation == _generation) await _refreshRecord(target);
+      if (generation == _generation) {
+        if (outcome.selected case final selected?) {
+          await _rememberAutomaticSelection(
+            target,
+            selected,
+            service: service,
+            indexSynced: outcome.indexSynced,
+            propagationCandidates: propagationCandidates,
+            language: _optionsProvider().language,
+          );
+        } else {
+          await _refreshRecord(target);
+        }
+      }
     } on TmdbAutomaticMatchCancelled {
       // 过期任务或人工修正已接管，不写失败记录。
     } on Object {
@@ -836,6 +974,34 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
         notifyListeners();
       }
     }
+  }
+
+  Future<CloudResourceTmdbSelectionOutcome> _rememberAutomaticSelection(
+    CloudResourceTmdbTarget target,
+    CloudResourceTmdbRecord record, {
+    required CloudResourceTmdbService service,
+    required bool? indexSynced,
+    required List<CloudResourceTmdbTarget> propagationCandidates,
+    required String language,
+  }) async {
+    var resolvedIndexSynced = indexSynced;
+    if (resolvedIndexSynced == null) {
+      try {
+        resolvedIndexSynced = await service.syncRecordToIndex(target, record);
+      } on Object {
+        resolvedIndexSynced = false;
+      }
+    }
+    return _rememberSelection(
+      target,
+      CloudResourceTmdbSelectionOutcome(
+        record: record,
+        posterCached: true,
+        indexSynced: resolvedIndexSynced,
+      ),
+      propagationCandidates: propagationCandidates,
+      language: language,
+    );
   }
 
   Future<T> _tracked<T>(

@@ -251,6 +251,22 @@ void main() {
     expect(client.aliasCalls, <int>[1, 2]);
   });
 
+  test('TMDB ID 查询直接读取详情并返回精确候选', () async {
+    final client = _IdClient();
+    final engine = TmdbScrapeEngine(client: client);
+
+    final result = await engine.searchById(977142, TmdbMediaType.movie);
+
+    expect(client.requestedId, 977142);
+    expect(client.requestedType, TmdbMediaType.movie);
+    expect(result.shouldAutoMatch, isTrue);
+    expect(result.candidates, hasLength(1));
+    expect(result.best?.metadata.title, '假面骑士欧兹 10周年 诞骑X诞生秘话');
+    expect(result.best?.metadata.id, 977142);
+    expect(result.best?.score, 1);
+    expect(result.best?.matchReason, 'TMDB ID 精确匹配');
+  });
+
   test('补充逐集详情并在失败时保留摘要', () async {
     final client = _SeasonClient();
     final metadata = _metadata(
@@ -309,6 +325,34 @@ class _RecordingClient implements ITmdbClient {
   }) {
     throw UnimplementedError();
   }
+}
+
+class _IdClient implements ITmdbClient {
+  int? requestedId;
+  TmdbMediaType? requestedType;
+
+  @override
+  Future<TmdbMetadata> details(
+    int id,
+    TmdbMediaType mediaType, {
+    String language = 'zh-CN',
+  }) async {
+    requestedId = id;
+    requestedType = mediaType;
+    return _metadata(
+      id: id,
+      title: '假面骑士欧兹 10周年 诞骑X诞生秘话',
+      type: mediaType,
+    );
+  }
+
+  @override
+  Future<List<TmdbMetadata>> search(
+    String query,
+    TmdbMediaType mediaType, {
+    String language = 'zh-CN',
+  }) =>
+      throw StateError('按 ID 查询不应执行片名搜索');
 }
 
 class _ThrowingClient implements ITmdbClient {

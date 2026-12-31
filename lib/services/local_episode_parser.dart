@@ -73,11 +73,7 @@ class LocalEpisodeParser {
     r'(?<![a-z])(?:OVA|OAD|SP(?:ECIALS?)?|EXTRAS?)(?![a-z])|特别篇|特別篇|番外篇?',
     caseSensitive: false,
   );
-  static final _directorySeason = RegExp(
-    r'(?<![a-z0-9])(?:season|s)[ ._-]*(\d{1,2})(?![a-z0-9])|'
-    r'第\s*([零〇一二两三四五六七八九十百\d]+)\s*[季部]',
-    caseSensitive: false,
-  );
+  static final _directorySeason = MediaNameAnalyzer.directorySeasonPattern;
   static final _specialNumber = RegExp(
     r'^[\s._\-\[\]【】()]*?(?:第|EP?|#)?\s*(\d{1,3})(?!\d|[pPkK]|[bB]it)',
     caseSensitive: false,
@@ -102,7 +98,9 @@ class LocalEpisodeParser {
 
   LocalEpisodeInfo? parse(String filePath) {
     final fileName = p.basenameWithoutExtension(filePath);
-    final normalized = _normalizeName(fileName);
+    // 画质仍取自原名。先剔除整段尺寸，避免把宽、高或扫描线数当成裸集号。
+    final normalized =
+        _normalizeName(MediaNameAnalyzer.withoutVideoDimensions(fileName));
     final shared = _nameAnalyzer.analyze(
       p.basename(filePath),
       isDirectory: false,
@@ -110,7 +108,7 @@ class LocalEpisodeParser {
     final seasonFromDirectory = _seasonFromDirectory(filePath);
     final releaseGroup = _extractNamed(fileName, _releaseGroupPattern, 'group');
     final resolution = shared.releaseTags.resolution ??
-        _extractNamed(normalized, _resolutionPattern, 'resolution');
+        _extractNamed(fileName, _resolutionPattern, 'resolution');
     final source = shared.releaseTags.source ??
         _extractNamed(normalized, _sourcePattern, 'source');
     final codec = shared.releaseTags.codec ??
@@ -483,6 +481,7 @@ class LocalEpisodeParser {
 
   int? _seasonFromDirectory(String filePath) {
     final parentName = p.basename(p.dirname(filePath));
+    if (MediaNameAnalyzer.isMultiSeasonDirectory(parentName)) return null;
     final match = _directorySeason.firstMatch(parentName);
     return EpisodeNameParser.parseNumber(match?[1] ?? match?[2]);
   }

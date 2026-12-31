@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -29,6 +30,7 @@ import 'package:kanyingyin/modules/cloud/cloud_resource_tmdb_record.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_collection.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_matching_dialogs.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_episode_sheet.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_hidden_video_dialogs.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_playback_request.dart';
@@ -42,6 +44,11 @@ import 'package:kanyingyin/platform/app_platform_io.dart';
 import 'package:kanyingyin/providers/cloud_library_controller.dart';
 import 'package:kanyingyin/repositories/cloud_video_info_repository.dart';
 import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
+import 'package:kanyingyin/services/cloud/cloud_cache_directories.dart';
+import 'package:kanyingyin/services/cloud/cloud_matching_review.dart';
+import 'package:kanyingyin/services/cloud/cloud_media_name_parser.dart';
+import 'package:kanyingyin/services/cloud/cloud_work_selection.dart';
+import 'package:kanyingyin/services/cloud/cloud_episode_binding.dart';
 import 'package:kanyingyin/services/cloud/cloud_video_info.dart';
 import 'package:kanyingyin/services/cloud/cloud_video_info_probe.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_resolver.dart';
@@ -56,6 +63,7 @@ import 'package:kanyingyin/services/tmdb/tmdb_ai_search_assist.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_credentials.dart';
 import 'package:kanyingyin/utils/logger.dart';
 import 'package:kanyingyin/utils/proxy_utils.dart';
+import 'package:path/path.dart' as p;
 
 String cloudPlaybackFailureDiagnostic(
   CloudSource source,
@@ -77,6 +85,8 @@ String cloudPlaybackFailureDiagnostic(
 typedef CloudSourceAddCallback = FutureOr<String?> Function();
 
 enum _CloudAddAction { quark, p115, baidu, xunlei, localOpenList, openList }
+
+enum _CloudRematchScope { season, work }
 
 class CloudResourcesPage extends StatefulWidget {
   const CloudResourcesPage({
@@ -753,6 +763,14 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       group: group,
       groupListenable: owner,
       initialVersionKey: initialVersion?.playbackVersionKey,
+      onRematchVideo: (video) async {
+        await _openTmdbDialog(
+          owner,
+          currentGroup,
+          rematch: true,
+          singleVideo: video,
+        );
+      },
       userStatesProvider: () => owner.classificationStates,
       classificationModeProvider: () => owner.classificationMode,
       classificationSeriesForGroup: owner.classificationSeriesForGroup,
@@ -766,7 +784,11 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
                     : video.remotePath == original.remotePath)))
             .take(2)
             .toList(growable: false);
-        if (matches.length == 1) currentGroup = matches.single;
+        if (matches.isNotEmpty) {
+          currentGroup = matches.firstWhere(
+              (candidate) => candidate.stableKey == currentGroup.stableKey,
+              orElse: () => matches.first);
+        }
         return currentGroup;
       },
       subtitleVideoKeys: _subtitleVideoKeys(owner, source.id),
@@ -840,47 +862,123 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     await _openTmdbDialog(owner, group, rematch: true);
   }
 
+  Future<void> _chooseScrapeScope(
+      CloudResourcesController owner, CloudResourceMediaGroup group) async {
+    final sourceId = owner.selectedSource?.id;
+    try {
+      final season = owner.selectionFor(group.videos);
+      final work = owner.workFilesForGroup(group);
+      final selection = await showCloudScrapeScope(context,
+          season: season.files,
+          work: [
+            ...season.files,
+            ...work.where((file) => !season.contains(file))
+          ],
+          seasonNumber: group.seasonNumber);
+      if (selection == null || !_ownsSource(owner, sourceId)) return;
+      await _openTmdbDialog(owner, group, rematch: true, selection: selection);
+    } on StateError catch (error) {
+      if (mounted) _showMessage(_tmdbErrorMessage(error));
+    }
+  }
+
+  Future<void> _reviewMatching() async {
+    final owner = await _chooseOwner('选择要检查的网盘');
+    final source = owner?.selectedSource;
+    if (owner == null || source == null || !mounted) return;
+    final files = owner.reviewableFiles;
+    final missing = <String>{};
+    try {
+      final root = CloudCacheDirectories.posterSource(
+          await defaultCloudCacheRoot(), source.id);
+      final paths = <String>{
+        for (final item in files)
+          if (item.posterCachePath case final path?) path,
+      };
+      for (final path in paths) {
+        if (p.isWithin(root.path, path) && !await File(path).exists()) {
+          missing.add(path);
+        }
+      }
+    } on Object {
+      // 缓存目录不可用时仍可核对文件名、季集和作品身份。
+    }
+    if (!_ownsSource(owner, source.id)) return;
+    final issues = CloudMatchingReview.inspect(files, owner.workTmdbRecords,
+        missingPosterPaths: missing);
+    if (!mounted) return;
+    final result = await showCloudMatchingReview(context, issues);
+    if (result == null || !_ownsSource(owner, source.id)) return;
+    final file = result.issue.file;
+    final group = CloudResourceCollectionGrouper()
+        .group(
+          sourceId: source.id,
+          items: [file],
+          works: owner.works.where((w) => w.workKey == file.workKey).toList(),
+          records: owner.tmdbRecords,
+          recordsByWorkKey: owner.workTmdbRecords,
+          query: '',
+        )
+        .groups
+        .firstOrNull;
+    if (group == null) {
+      _showMessage('文件已变化，请刷新后重试');
+      return;
+    }
+    if (result.action == CloudRepairAction.episodes) {
+      await _matchEpisodes(owner, group);
+    } else {
+      await _openTmdbDialog(owner, group,
+          rematch: true, singleVideo: group.anchor);
+    }
+  }
+
   Future<void> _rescrapeWork(
       CloudResourcesController owner, CloudResourceMediaGroup group) async {
     final sourceId = owner.selectedSource?.id;
-    if (!await _confirmWholeWork(owner, group) ||
+    if (await _confirmWholeWork(owner, group) != _CloudRematchScope.work ||
         !_ownsSource(owner, sourceId)) {
       return;
     }
     await _openTmdbDialog(owner, group, rematch: true, wholeWork: true);
   }
 
-  Future<bool> _confirmWholeWork(
+  Future<_CloudRematchScope?> _confirmWholeWork(
       CloudResourcesController owner, CloudResourceMediaGroup group,
-      {String? newTitle}) async {
-    final seasons = owner
-        .worksForGroup(group)
-        .expand((work) => work.seasons.map((season) => season.seasonNumber))
+      {String? newTitle, int? seasonFileCount}) async {
+    final files = owner.workFilesForGroup(group);
+    final seasons = files
+        .map((file) => file.seasonNumber)
         .nonNulls
         .where((number) => number >= 0)
         .toSet()
         .toList()
       ..sort();
-    return await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            key: const ValueKey<String>('cloud-whole-work-confirmation'),
-            title: Text(newTitle == null ? '重新刮削整部剧' : '更换整部剧匹配'),
-            content: Text(
-              '${newTitle == null ? '将更新“${group.seriesName}”' : '将“${group.seriesName}”匹配为“$newTitle”'}'
-              '，影响本地现有的 ${seasons.length} 季资料与海报。网盘原文件不会修改。',
-            ),
-            actions: <Widget>[
-              TextButton(
-                  onPressed: () => Navigator.of(context).pop(false),
-                  child: const Text('取消')),
-              FilledButton(
-                  onPressed: () => Navigator.of(context).pop(true),
-                  child: const Text('继续整剧更新')),
-            ],
-          ),
-        ) ??
-        false;
+    return showDialog<_CloudRematchScope>(
+      context: context,
+      builder: (context) => AlertDialog(
+        key: const ValueKey<String>('cloud-whole-work-confirmation'),
+        title: Text(newTitle == null ? '重新刮削整部剧' : '更换整部剧匹配'),
+        content: Text(
+          '${newTitle == null ? '将更新“${group.seriesName}”' : '将“${group.seriesName}”匹配为“$newTitle”'}'
+          '，影响本地现有的 ${seasons.length} 季资料与海报，共 ${files.length} 个文件。网盘原文件不会修改。',
+        ),
+        actions: <Widget>[
+          TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('取消')),
+          if (seasonFileCount != null)
+            TextButton(
+                onPressed: () =>
+                    Navigator.of(context).pop(_CloudRematchScope.season),
+                child: Text('仅更换本季（$seasonFileCount 个文件）')),
+          FilledButton(
+              onPressed: () =>
+                  Navigator.of(context).pop(_CloudRematchScope.work),
+              child: const Text('继续整剧更新')),
+        ],
+      ),
+    );
   }
 
   Future<void> _manualMatchEntry(
@@ -913,10 +1011,12 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
           initialOptions: owner.tmdbScrapeOptions.copyWith(
             mediaTypeMode: TmdbMediaTypeMode.tv,
           ),
+          fixedMediaTypeMode: TmdbMediaTypeMode.tv,
           onIdentify: () => _identifyCloudTitle(owner, group),
           onSearch: (request) async {
             final prepared = CloudResourceTmdbSearchRequest(
               queryTitle: request.queryTitle,
+              queryTmdbId: request.queryTmdbId,
               queryYear: request.queryYear,
               mediaTypeMode: TmdbMediaTypeMode.tv,
               options: request.options.copyWith(
@@ -942,7 +1042,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       );
       if (selected == null || !_ownsSource(owner, sourceId)) return;
 
-      final matchController = await owner.manualEpisodeMatchControllerForGroup(
+      final (:controller, :snapshot) =
+          await owner.manualEpisodeMatchSessionForGroup(
         group: group,
         selectedSeries: selected,
       );
@@ -953,7 +1054,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         context: context,
         barrierDismissible: false,
         builder: (_) => ManualEpisodeMatchDialog<void>(
-          controller: matchController,
+          controller: controller,
+          workChanges: snapshot.workChanges,
           onSave: (metadata, seasonNumber, assignments) async {
             _requireSource(owner, sourceId);
             saveOutcome = await owner.saveManualEpisodeAssignments(
@@ -961,6 +1063,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
               assignments: assignments,
               metadata: metadata,
               selectedSeasonNumber: seasonNumber,
+              snapshot: snapshot,
+              confirmWorkChange: true,
             );
             saved = true;
           },
@@ -969,7 +1073,9 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       if (!mounted || !saved) return;
       _showMessage(saveOutcome?.indexSynced == false
           ? '剧集匹配规则已保存，将在下次扫描时生效'
-          : '剧集匹配已保存');
+          : saveOutcome?.workSynced == false
+              ? '季集已保存，作品资料同步失败，请重新刮削所选文件'
+              : '剧集匹配已保存');
     } on Object catch (error) {
       if (!mounted) return;
       _showMessage(_manualEpisodeErrorMessage(error));
@@ -981,29 +1087,57 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     CloudResourceMediaGroup group, {
     required bool rematch,
     bool wholeWork = false,
+    CloudFileEntry? singleVideo,
+    CloudWorkSelection? selection,
   }) async {
     try {
-      final entry = group.anchor;
-      final workGroup = _isWorkGroup(owner, group);
+      final scope = selection ??
+          (singleVideo != null && owner.supportsFileSelection
+              ? owner.selectionFor([singleVideo])
+              : null);
+      final first = scope?.files.firstOrNull;
+      final entry = first == null
+          ? singleVideo ?? group.anchor
+          : CloudFileEntry(
+              id: first.remoteId,
+              remotePath: first.remotePath,
+              name: first.remoteName,
+              size: first.size,
+              modifiedAt: first.modifiedAt,
+              isDirectory: false,
+            );
+      final workGroup =
+          scope == null && singleVideo == null && _isWorkGroup(owner, group);
       final sourceId = owner.selectedSource?.id;
       final seasonScoped =
           workGroup && group.seasonNumber != null && !wholeWork;
       final outcome = await showDialog<CloudResourceTmdbSelectionOutcome>(
         context: context,
         builder: (context) => CloudTmdbMatchDialog(
-          title: seasonScoped
-              ? '第 ${group.seasonNumber} 季 TMDB 刮削'
-              : wholeWork
-                  ? '整部剧 TMDB 刮削'
-                  : rematch
-                      ? '重新匹配 TMDB'
-                      : 'TMDB 刮削',
-          safetyText: '仅更新看影音中的资料，不会修改网盘文件',
-          draft: workGroup
-              ? owner.tmdbDraftForGroup(group)
-              : owner.tmdbDraftFor(entry),
+          title: scope != null && scope.files.length > 1
+              ? '独立匹配 ${scope.files.length} 个文件'
+              : singleVideo != null || scope != null
+                  ? '重新刮削此视频'
+                  : seasonScoped
+                      ? '第 ${group.seasonNumber} 季 TMDB 刮削'
+                      : wholeWork
+                          ? '整部剧 TMDB 刮削'
+                          : rematch
+                              ? '重新匹配 TMDB'
+                              : 'TMDB 刮削',
+          safetyText: scope == null
+              ? '仅更新看影音中的资料，不会修改网盘文件'
+              : '只修改所选 ${scope.files.length} 个文件的匹配资料，不影响同目录其他视频',
+          draft: first != null
+              ? const CloudMediaNameParser()
+                  .parse(originalName: first.remoteName, isDirectory: false)
+              : workGroup
+                  ? owner.tmdbDraftForGroup(group)
+                  : owner.tmdbDraftFor(entry),
           initialOptions: owner.tmdbScrapeOptions,
-          onIdentify: () => _identifyCloudTitle(owner, group),
+          onIdentify: singleVideo == null && scope == null
+              ? () => _identifyCloudTitle(owner, group)
+              : null,
           errorMessageBuilder: (error) {
             if (error is StateError && error.message == '整剧更新已取消') {
               return '整剧更新已取消，原资料未修改';
@@ -1011,7 +1145,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
             return _tmdbErrorMessage(error);
           },
           onSearch: (request) async {
-            if (workGroup) {
+            if (workGroup || (scope != null && _isWorkGroup(owner, group))) {
               return CloudResourceTmdbSearchOutcome(
                 ranked: await owner.searchWorkTmdb(group, request),
               );
@@ -1020,7 +1154,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
           },
           onApply: (candidate, options) async {
             _requireSource(owner, sourceId);
-            if (!workGroup) {
+            if (scope == null && (singleVideo != null || !workGroup)) {
               return owner.applyTmdbCandidate(
                 entry,
                 candidate,
@@ -1028,26 +1162,66 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
               );
             }
             CloudWorkTmdbSelectionOutcome selected;
-            try {
-              selected = await owner.applyWorkTmdbCandidate(
-                group,
-                candidate,
-                options: options,
-                wholeWork: wholeWork,
-              );
-            } on CloudWorkTmdbIdentityChangeException {
-              if (!mounted ||
-                  !await _confirmWholeWork(owner, group,
-                      newTitle: candidate.metadata.title)) {
-                throw StateError('整剧更新已取消');
+            if (scope != null) {
+              if (candidate.metadata.mediaType == TmdbMediaType.movie &&
+                  scope.files.length > 1) {
+                throw CloudEpisodeCatalogConflict();
+              }
+              final changes = scope.files.where((file) =>
+                  file.tmdbId != null &&
+                  !CloudEpisodeBinding.sameWork(file, candidate.metadata));
+              if (changes.isNotEmpty &&
+                  (!mounted ||
+                      !await _confirmSelectedChange(
+                          scope, candidate.metadata, changes.length))) {
+                throw StateError('已取消更换，原资料未修改');
               }
               _requireSource(owner, sourceId);
-              selected = await owner.applyWorkTmdbCandidate(
-                group,
-                candidate,
-                options: options,
-                wholeWork: true,
-              );
+              selected = await owner.bindSelectedFiles(
+                  scope, candidate.metadata,
+                  options: options);
+            } else {
+              try {
+                selected = await owner.applyWorkTmdbCandidate(
+                  group,
+                  candidate,
+                  options: options,
+                  wholeWork: wholeWork,
+                );
+              } on CloudWorkTmdbIdentityChangeException {
+                _requireSource(owner, sourceId);
+                final season = owner.selectionFor(group.videos);
+                if (candidate.metadata.mediaType == TmdbMediaType.movie ||
+                    group.seasonNumber == null && !group.isSeries) {
+                  if (candidate.metadata.mediaType == TmdbMediaType.movie &&
+                      season.files.length > 1) {
+                    throw CloudEpisodeCatalogConflict();
+                  }
+                  final changed = season.files.where((file) =>
+                      file.tmdbId != null &&
+                      !CloudEpisodeBinding.sameWork(file, candidate.metadata));
+                  if (!await _confirmSelectedChange(
+                      season, candidate.metadata, changed.length)) {
+                    throw StateError('已取消更换，原资料未修改');
+                  }
+                  _requireSource(owner, sourceId);
+                  selected = await owner.bindSelectedFiles(
+                      season, candidate.metadata,
+                      options: options);
+                } else {
+                  final choice = await _confirmWholeWork(owner, group,
+                      newTitle: candidate.metadata.title,
+                      seasonFileCount:
+                          seasonScoped ? season.files.length : null);
+                  if (choice == null) throw StateError('整剧更新已取消');
+                  _requireSource(owner, sourceId);
+                  selected = choice == _CloudRematchScope.season
+                      ? await owner.bindSelectedFiles(
+                          season, candidate.metadata, options: options)
+                      : await owner.applyWorkTmdbCandidate(group, candidate,
+                          options: options, wholeWork: true);
+                }
+              }
             }
             final metadata = selected.record.metadata!;
             return CloudResourceTmdbSelectionOutcome(
@@ -1082,6 +1256,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         message = '已保存“$title”，海报暂未缓存';
       } else if (!outcome.indexSynced) {
         message = '已保存“$title”，媒体索引将在下次加载时重试';
+      } else if (scope != null) {
+        message = '已将所选 ${scope.files.length} 个文件匹配为“$title”';
       } else {
         message = '已保存“$title”的匹配信息';
       }
@@ -1094,6 +1270,34 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       if (!mounted) return;
       _showMessage(_tmdbErrorMessage(error));
     }
+  }
+
+  Future<bool> _confirmSelectedChange(
+      CloudWorkSelection selection, TmdbMetadata metadata, int changed) async {
+    return await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('确认更换作品'),
+            content: SingleChildScrollView(
+                child: Text(
+              '将所选 ${selection.files.length} 个文件匹配为《${metadata.title}》'
+              '（${metadata.mediaType == TmdbMediaType.movie ? '电影' : '电视剧 / 综艺'} · TMDB ${metadata.id}）。'
+              '其中 $changed 个文件会更换原作品。'
+              '${selection.files.any((file) => file.manualEpisodeOverride) ? '所选文件含人工匹配，请核对后继续。' : ''}'
+              '\n\n${selection.files.take(5).map((file) => file.remoteName).join('\n')}'
+              '${selection.files.length > 5 ? '\n等 ${selection.files.length} 个文件' : ''}',
+            )),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('取消')),
+              FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('确认更换')),
+            ],
+          ),
+        ) ??
+        false;
   }
 
   bool _isWorkGroup(
@@ -1315,18 +1519,15 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       },
       onLoadImages: (kind) {
         _requireSource(owner, sourceId);
-        return owner.loadTmdbImagesForItem(owner.detailsFor(group.anchor),
-            kind: kind);
+        return owner.loadTmdbImagesForItem(item, kind: kind);
       },
       onSaveImage: (kind, filePath) {
         _requireSource(owner, sourceId);
-        return owner.saveTmdbImageForItem(owner.detailsFor(group.anchor),
-            kind: kind, filePath: filePath);
+        return owner.saveTmdbImageForItem(item, kind: kind, filePath: filePath);
       },
       onClearImage: (kind) {
         _requireSource(owner, sourceId);
-        return owner.clearTmdbImageForItem(owner.detailsFor(group.anchor),
-            kind: kind);
+        return owner.clearTmdbImageForItem(item, kind: kind);
       },
     );
     await playback;
@@ -1487,6 +1688,13 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
   }
 
   static String _tmdbErrorMessage(Object error) {
+    if (error is CloudEpisodeCatalogConflict) {
+      return '所选作品与分集不符，请核对季集或通过“选择刮削范围或拆分作品”单独匹配';
+    }
+    if (error is StateError &&
+        (error.message.contains('文件') || error.message.contains('已取消更换'))) {
+      return error.message;
+    }
     final text = error.toString();
     if (text.contains('请先在设置中填写 TMDB API Key')) {
       return '请先在设置中填写 TMDB API Key';
@@ -1791,6 +1999,13 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
             label: '管理已隐藏视频',
             enabled: toolbarState.canManageHiddenVideos,
           ),
+          _cloudToolbarMenuItem(
+            context: context,
+            action: CloudToolbarAction.reviewMatching,
+            icon: Icons.fact_check_outlined,
+            label: '检查匹配异常',
+            enabled: selected != null && !_batchScraping && !_autoOrganizing,
+          ),
           const PopupMenuDivider(),
           _cloudToolbarMenuItem(
             context: context,
@@ -1951,6 +2166,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     final color = destructive ? Theme.of(context).colorScheme.error : null;
     return PopupMenuItem<CloudToolbarAction>(
       value: action,
+      height: _capabilities.isWindows ? 38 : kMinInteractiveDimension,
       enabled: enabled,
       child: Row(
         children: [
@@ -1981,6 +2197,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     switch (action) {
       case CloudToolbarAction.refreshAll:
         await _refreshAll();
+      case CloudToolbarAction.reviewMatching:
+        await _reviewMatching();
       case CloudToolbarAction.refreshOne:
         final target = await _chooseOwner('刷新指定网盘', idle: true);
         await target?.refresh();
@@ -2278,6 +2496,9 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
                     onScrape: edit(_scrapeEntry),
                     onRematch: edit(_rematchEntry),
                     onRescrapeWork: edit(_rescrapeWork),
+                    onChooseScope: _controller.supportsFileSelection
+                        ? edit(_chooseScrapeScope)
+                        : null,
                     onManualMatch: edit(_manualMatchEntry),
                     onMatchEpisodes: edit(_matchEpisodes),
                     onDetails: edit(_showMediaDetails),

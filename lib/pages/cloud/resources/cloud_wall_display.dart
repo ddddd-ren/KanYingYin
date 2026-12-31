@@ -89,8 +89,22 @@ Iterable<CloudWallCard> _episodes(CloudWallCard card) sync* {
   for (final member in card.members) {
     final group = member.group;
     final buckets = <String, List<CloudFileEntry>>{};
-    String keyOf(CloudFileEntry file) =>
-        file.episodeNumber?.toString() ?? 'file:${file.id}|${file.remotePath}';
+    final separateFiles = group.hasPendingEpisodes ||
+        (group.versions.isEmpty && member._match == null);
+    final repeated = <int>{};
+    if (separateFiles) {
+      final seen = <int>{};
+      for (final video in group.videos) {
+        final number = video.episodeNumber;
+        if (number != null && !seen.add(number)) repeated.add(number);
+      }
+    }
+    String keyOf(CloudFileEntry file) {
+      final number = file.episodeNumber;
+      return number == null || number <= 0 || repeated.contains(number)
+          ? 'file:${file.id}|${file.remotePath}'
+          : number.toString();
+    }
     for (final file in group.videos) {
       (buckets[keyOf(file)] ??= []).add(file);
     }
@@ -127,6 +141,8 @@ Iterable<CloudWallCard> _episodes(CloudWallCard card) sync* {
           record: group.record,
           workRecord: group.workRecord,
           isWorkScoped: group.isWorkScoped,
+          hasPendingEpisodes: group.hasPendingEpisodes,
+          hasConflictingWork: group.hasConflictingWork,
           versions: selected.versions);
       (episodes[entry.key] ??= [])
           .add(CloudWallResource(member.owner, slice, seasonResource: member));

@@ -113,6 +113,33 @@ void main() {
     expect(assistCalls, 0);
   });
 
+  test('本地单视频准备搜索按 TMDB ID 直接读取电影详情', () async {
+    final item = _item('未知视频.mkv');
+    final index = _MemoryIndexRepository(<LocalMediaIndexItem>[item]);
+    final service = LocalTmdbScrapeService(
+      indexRepository: index,
+      metadataRepository: _MemoryMetadataRepository(),
+      clientFactory: (_) => _FakeClient(),
+      posterDownloader: _successfulDownload,
+    );
+
+    final outcome = await service.searchItemPrepared(
+      apiKey: 'configured-key',
+      itemId: item.id,
+      request: const TmdbPreparedSearchRequest(
+        queryTitle: '',
+        queryTmdbId: 977142,
+        mediaTypeMode: TmdbMediaTypeMode.movie,
+        options: TmdbScrapeOptions.defaults(),
+      ),
+    );
+
+    expect(outcome.ranked.candidates, hasLength(1));
+    expect(outcome.ranked.best?.metadata.id, 977142);
+    expect(outcome.ranked.best?.metadata.mediaType, TmdbMediaType.movie);
+    expect(index.getByPath(item.path), same(item));
+  });
+
   test('TMDB 刮削成功后触发 AI 分类回调', () async {
     final item = _item('流浪地球.mkv');
     final index = _MemoryIndexRepository(<LocalMediaIndexItem>[item]);
@@ -863,6 +890,37 @@ void main() {
     expect(index.getByPath(foreign.path)!.tmdb?.id, 9);
     expect(index.getByPath(pending.path)!.tmdb, isNull);
     expect(index.getByPath(pending.path)!.scrapeStatus, TmdbScrapeStatus.none);
+  });
+
+  test('单集重新刮削选择电影时搜索并只更新当前视频', () async {
+    final target = _item('a.mkv').copyWith(
+      seasonNumber: 1,
+      episodeNumber: 1,
+    );
+    final sibling = _item('b.mkv').copyWith(
+      seasonNumber: 1,
+      episodeNumber: 2,
+    );
+    final index = _MemoryIndexRepository([target, sibling]);
+    final service = LocalTmdbScrapeService(
+      indexRepository: index,
+      metadataRepository: _MemoryMetadataRepository(),
+      clientFactory: (_) => _FakeClient(),
+      posterDownloader: _successfulDownload,
+    );
+
+    final result = await service.scrapeItem(
+      apiKey: 'configured-key',
+      itemId: target.id,
+      options: const TmdbScrapeOptions.defaults().copyWith(
+        mediaTypeMode: TmdbMediaTypeMode.movie,
+      ),
+    );
+
+    expect(result.status, TmdbScrapeStatus.matched);
+    expect(result.metadata?.mediaType, TmdbMediaType.movie);
+    expect(index.getByPath(target.path)?.tmdbIdentity, 'movie:1');
+    expect(index.getByPath(sibling.path), same(sibling));
   });
 
   test('单集重新识别无结果时清除旧自动 TMDB 身份', () async {

@@ -15,6 +15,79 @@ final class CloudEpisodeCatalogConflict extends StateError {
 
 /// 同一作品在不同目录可能从 01 重新编号。仅在原始目录内收集匹配证据。
 abstract final class CloudEpisodeBinding {
+  /// 电影和电视剧的 TMDB 编号各自独立，不能仅凭数字相同继承资料。
+  static bool sameWork(CloudMediaIndexItem item, TmdbMetadata metadata) {
+    if (item.tmdbId != metadata.id) return false;
+    return _sameType(item, metadata);
+  }
+
+  /// 旧目录中可能同时有电影和正剧。补全缺失资料时也要核对类型。
+  static bool canInherit(CloudMediaIndexItem item, TmdbMetadata metadata) =>
+      (item.tmdbId == null || item.tmdbId == metadata.id) &&
+      _sameType(item, metadata);
+
+  static bool _sameType(CloudMediaIndexItem item, TmdbMetadata metadata) {
+    return switch (item.mediaType) {
+      CloudMediaType.movie => metadata.mediaType == TmdbMediaType.movie,
+      CloudMediaType.episode ||
+      CloudMediaType.series ||
+      CloudMediaType.special =>
+        metadata.mediaType == TmdbMediaType.tv,
+      CloudMediaType.unknown => metadata.mediaType == TmdbMediaType.tv ||
+          (item.seasonNumber == null && item.episodeNumber == null),
+    };
+  }
+
+  /// 地址与缓存必须来自同一张海报。旧记录可能只留下季度缓存。
+  static ({String? url, String? cachePath}) posterFor(
+    TmdbMetadata metadata,
+    int? seasonNumber,
+    String? workCachePath,
+  ) {
+    String? present(String? value) =>
+        value == null || value.trim().isEmpty ? null : value;
+    final tv = metadata.mediaType == TmdbMediaType.tv;
+    final season = seasonNumber == null || !tv
+        ? null
+        : metadata.seasons
+            .where((season) => season.seasonNumber == seasonNumber)
+            .firstOrNull;
+    final override = (tv
+            ? present(metadata.imageOverride.seasonPosters[seasonNumber])
+            : null) ??
+        present(season?.imageOverride.poster) ??
+        present(metadata.imageOverride.poster);
+    if (override != null) return (url: override, cachePath: null);
+    final url = present(season?.posterUrl);
+    final cached = present(season?.posterCachePath);
+    if (url != null || cached != null) {
+      return (url: url ?? present(metadata.posterUrl), cachePath: cached);
+    }
+    return (url: present(metadata.posterUrl), cachePath: present(workCachePath));
+  }
+
+  static CloudMediaIndexItem withMetadata(
+    CloudMediaIndexItem item,
+    TmdbMetadata metadata,
+    String? workCachePath,
+  ) {
+    final movie = metadata.mediaType == TmdbMediaType.movie;
+    final poster = posterFor(
+        metadata, movie ? null : item.seasonNumber, workCachePath);
+    final result = item.replaceTmdb(
+      tmdbId: metadata.id,
+      tmdbTitle: metadata.title,
+      tmdbOriginalTitle: metadata.originalTitle,
+      tmdbOverview: metadata.overview,
+      tmdbRating: metadata.rating,
+      tmdbPosterUrl: poster.url,
+      tmdbBackdropUrl: metadata.imageOverride.backdrop ?? metadata.backdropUrl,
+      tmdbGenres: metadata.genres,
+      posterCachePath: poster.cachePath,
+    );
+    return movie ? result.asMovie() : result;
+  }
+
   static void checkWorkCatalog(CloudWorkIdentity work, TmdbMetadata metadata) {
     if (metadata.mediaType != TmdbMediaType.tv || work.seasons.isEmpty) return;
     _checkCatalog(metadata, [
@@ -165,46 +238,40 @@ abstract final class CloudEpisodeBinding {
     bool useWorkTitle = false,
     bool preserveExisting = false,
   }) {
-    final enriched = items.map((item) {
-      if ((preserveExisting || item.manualEpisodeOverride) &&
-          item.tmdbId != null &&
-          item.tmdbId != metadata.id) {
-        return item;
+    final result = items.toList(growable: false);
+    final positions = <int>[];
+    final eligible = <CloudMediaIndexItem>[];
+    for (var index = 0; index < items.length; index++) {
+      final item = items[index];
+      if ((item.manualEpisodeOverride && metadata.mediaType == TmdbMediaType.movie) ||
+          (preserveExisting || item.manualEpisodeOverride) &&
+              item.tmdbId != null &&
+              !sameWork(item, metadata)) {
+        continue;
       }
-      final base = useWorkTitle && !item.manualEpisodeOverride &&
+      final base = useWorkTitle &&
+              !item.manualEpisodeOverride &&
               !(preserveExisting && item.tmdbId != null)
           ? item.withEffectiveWorkTitle(metadata.title)
           : item;
-      return base.replaceTmdb(
-        tmdbId: metadata.id,
-        tmdbTitle: metadata.title,
-        tmdbOriginalTitle: metadata.originalTitle,
-        tmdbOverview: metadata.overview,
-        tmdbRating: metadata.rating,
-        tmdbPosterUrl: metadata.imageOverride.poster ?? metadata.posterUrl,
-        tmdbBackdropUrl: metadata.imageOverride.backdrop ?? metadata.backdropUrl,
-        tmdbGenres: metadata.genres,
-        posterCachePath: posterCachePath,
-      );
-    }).toList(growable: false);
-    final decisions = <String, TmdbEpisodeDecision>{};
-    final mapped = preserveExisting && items.every((item) => item.tmdbId != null)
-        ? enriched
-        : bind(enriched, metadata, decisions: decisions);
-    for (var i = 0; i < mapped.length; i++) {
-      if (decisions[items[i].remotePath]?.catalogConflict == true) {
-        mapped[i] = items[i];
-        continue;
-      }
-      if (preserveExisting && items[i].tmdbId != null) {
-        mapped[i] = enriched[i];
-      }
-      final item = mapped[i];
-      if (item.tmdbId != metadata.id) continue;
-      final poster = metadata.imageOverride.seasonPosters[item.seasonNumber];
-      if (poster != null) mapped[i] = item.copyWith(tmdbPosterUrl: poster);
+      positions.add(index);
+      eligible.add(base.tmdbId == null || base.tmdbId == metadata.id
+          ? base
+          : base.copyWith(tmdbId: metadata.id));
     }
-    return mapped;
+    final decisions = <String, TmdbEpisodeDecision>{};
+    final mapped = preserveExisting && eligible.every((item) => item.tmdbId != null)
+        ? eligible
+        : bind(eligible, metadata, decisions: decisions);
+    for (var i = 0; i < mapped.length; i++) {
+      final index = positions[i];
+      final original = items[index];
+      if (decisions[original.remotePath]?.catalogConflict == true) continue;
+      final item =
+          preserveExisting && original.tmdbId != null ? eligible[i] : mapped[i];
+      result[index] = withMetadata(item, metadata, posterCachePath);
+    }
+    return result;
   }
 
   static List<CloudMediaIndexItem> syncWorks(
@@ -215,10 +282,11 @@ abstract final class CloudEpisodeBinding {
     for (final item in items) {
       final record = records[item.workKey];
       if (record == null ||
+          record.workKey != item.workKey ||
           record.sourceId != item.sourceId ||
           record.metadata == null ||
           record.status != CloudWorkTmdbStatus.matched ||
-          (item.tmdbId != null && item.tmdbId != record.metadata!.id)) {
+          !canInherit(item, record.metadata!)) {
         continue;
       }
       (batches[record.workKey] ??= []).add(item);

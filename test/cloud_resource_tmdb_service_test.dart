@@ -414,6 +414,34 @@ void main() {
     expect(outcome.ranked.candidates, hasLength(2));
   });
 
+  test('网盘单视频准备搜索按 TMDB ID 直接读取电影详情', () async {
+    final client = _FakeTmdbClient(
+      searches: const <TmdbMediaType, List<TmdbMetadata>>{},
+      detail: _candidate(TmdbMediaType.movie),
+    );
+    final harness = _service(client);
+    final target = _target(
+      path: '/影视/单个视频.mkv',
+      name: '单个视频.mkv',
+      kind: CloudResourceKind.standaloneVideo,
+    );
+
+    final outcome = await harness.service.searchPrepared(
+      target,
+      const CloudResourceTmdbSearchRequest(
+        queryTitle: '',
+        queryTmdbId: 42,
+        mediaTypeMode: TmdbMediaTypeMode.movie,
+        options: TmdbScrapeOptions.defaults(),
+      ),
+    );
+
+    expect(outcome.ranked.best?.metadata.id, 42);
+    expect(outcome.ranked.best?.metadata.mediaType, TmdbMediaType.movie);
+    expect(outcome.ranked.best?.matchReason, 'TMDB ID 精确匹配');
+    expect(client.queries, isEmpty);
+  });
+
   test('候选缓存命中后按新年份重评分且过期后重新请求', () async {
     var now = DateTime.utc(2026, 7, 19, 12);
     final client = _FakeTmdbClient(

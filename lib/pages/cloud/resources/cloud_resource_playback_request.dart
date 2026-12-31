@@ -1,4 +1,5 @@
 import 'package:kanyingyin/modules/cloud/cloud_file_entry.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_group_poster.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_collection.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
@@ -53,21 +54,14 @@ CloudResourcePlaybackRequest buildCloudResourcePlaybackRequest({
     }
   }
   final videos = seasonVideos ?? group.videos;
+  final posters = <int?, ({String? url, String? cachePath})>{};
   final targets = videos.map((video) {
     final subtitle = subtitleFor(video);
     final seasonNumber = group.seasonNumber ?? video.seasonNumber;
-    final posterOverride = group.workRecord?.metadata?.imageOverride
-            .posterForSeason(seasonNumber) ??
-        group.record?.imageOverride.posterForSeason(seasonNumber);
-    final posterUrl = posterOverride ??
-        group.seasonMetadata?.posterUrl ??
-        group.workRecord?.metadata?.posterUrl ??
-        group.record?.posterUrl;
-    final posterCachePath = posterOverride == null
-        ? group.seasonMetadata?.posterCachePath ??
-            group.workRecord?.posterCachePath ??
-            group.record?.posterCachePath
-        : null;
+    final poster = posters.putIfAbsent(
+      seasonNumber,
+      () => cloudGroupPoster(group, seasonNumber: seasonNumber),
+    );
     return CloudPlaybackTarget(
       sourceId: sourceId,
       remoteId: video.id,
@@ -77,8 +71,8 @@ CloudResourcePlaybackRequest buildCloudResourcePlaybackRequest({
       episodeNumber: video.episodeNumber,
       subtitleRemoteId: subtitle?.id,
       subtitleRemotePath: subtitle?.path,
-      posterUrl: posterUrl,
-      posterCachePath: posterCachePath,
+      posterUrl: poster.url,
+      posterCachePath: poster.cachePath,
       size: video.size,
       modifiedAt: video.modifiedAt,
     );

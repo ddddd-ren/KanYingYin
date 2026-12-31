@@ -225,6 +225,19 @@ class CloudResourceTmdbService {
     final resolvedOptions = request.options.copyWith(
       mediaTypeMode: request.mediaTypeMode,
     );
+    if (request.queryTmdbId case final tmdbId?) {
+      final mediaType = request.tmdbIdMediaType;
+      if (mediaType == null) {
+        throw StateError('按 TMDB ID 搜索时请先选择电影或电视剧 / 综艺');
+      }
+      return CloudResourceTmdbSearchOutcome(
+        ranked: await _engine.searchById(
+          tmdbId,
+          mediaType,
+          language: resolvedOptions.language,
+        ),
+      );
+    }
     final plan = const TmdbScrapePolicy().build(subject, resolvedOptions);
     final query = plan.queries.firstOrNull;
     if (query == null || query.isEmpty) {
@@ -279,7 +292,8 @@ class CloudResourceTmdbService {
       candidate.mediaType,
       language: options.language,
     );
-    if (fetched.id != candidate.id || fetched.mediaType != candidate.mediaType) {
+    if (fetched.id != candidate.id ||
+        fetched.mediaType != candidate.mediaType) {
       throw StateError('TMDB 返回的剧目与当前选择不一致');
     }
     final hydrated = await _engine.hydrateSeasons(

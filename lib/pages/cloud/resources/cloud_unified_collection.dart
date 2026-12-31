@@ -126,7 +126,10 @@ class CloudWallResource {
 
   ({String identity, String versionKey})? _verifiedMatch() {
     final item = series;
-    if (item == null || item.episodes.isEmpty) return null;
+    if (item == null || item.episodes.isEmpty || group.hasPendingEpisodes ||
+        group.hasConflictingWork) {
+      return null;
+    }
     final work = group.workRecord;
     final legacy = group.record;
     String? identity;
@@ -187,7 +190,7 @@ class CloudWallResource {
       return null;
     }
     final numbers = item.episodes.map((e) => e.episodeNumber).toSet();
-    if (numbers.contains(null) || numbers.any((n) => n! < 0)) return null;
+    if (numbers.any((n) => n == null || n <= 0)) return null;
     final ordered = numbers.whereType<int>().toList()..sort();
     return (
       identity: identity,

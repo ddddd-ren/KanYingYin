@@ -50,6 +50,7 @@ class CloudResourcePosterWall extends StatefulWidget {
     required this.onScrape,
     required this.onRematch,
     this.onRescrapeWork,
+    this.onChooseScope,
     this.onManualMatch,
     this.onMatchEpisodes,
     this.onDetails,
@@ -82,6 +83,7 @@ class CloudResourcePosterWall extends StatefulWidget {
   final CloudResourceGroupAction onScrape;
   final CloudResourceGroupAction onRematch;
   final CloudResourceGroupAction? onRescrapeWork;
+  final CloudResourceGroupAction? onChooseScope;
   final CloudResourceGroupAction? onManualMatch;
   final CloudResourceGroupAction? onMatchEpisodes;
   final CloudResourceGroupAction? onDetails;
@@ -376,6 +378,9 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
             case _ResourceAction.rescrapeWork:
               onRescrapeWork?.call(group);
               return;
+            case _ResourceAction.chooseScope:
+              widget.onChooseScope?.call(group);
+              return;
             case _ResourceAction.manualMatch:
               onManualMatch?.call(group);
               return;
@@ -424,6 +429,11 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
             const PopupMenuItem(
               value: _ResourceAction.matchEpisodes,
               child: Text('匹配剧集'),
+            ),
+          if (widget.onChooseScope != null)
+            const PopupMenuItem(
+              value: _ResourceAction.chooseScope,
+              child: Text('选择刮削范围或拆分作品'),
             ),
           const PopupMenuItem(
             value: _ResourceAction.details,
@@ -506,13 +516,13 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
   }
 
   bool _needsManualConfirmation(CloudResourceMediaGroup group) =>
-      group.isWorkScoped
+      group.hasConflictingWork || (group.isWorkScoped
           ? group.workRecord?.status == CloudWorkTmdbStatus.conflict
-          : group.record?.status == CloudResourceTmdbStatus.conflict;
+          : group.record?.status == CloudResourceTmdbStatus.conflict);
 
-  bool _isMatched(CloudResourceMediaGroup group) => group.isWorkScoped
-      ? group.workRecord?.status == CloudWorkTmdbStatus.matched
-      : group.record?.status == CloudResourceTmdbStatus.matched;
+  bool _isMatched(CloudResourceMediaGroup group) =>
+      group.workRecord?.status == CloudWorkTmdbStatus.matched ||
+      group.record?.status == CloudResourceTmdbStatus.matched;
 
   _ResourceAction _matchAction(CloudResourceMediaGroup group) {
     if (_needsManualConfirmation(group) && onManualMatch != null) {
@@ -571,6 +581,7 @@ enum _ResourceAction {
   scrape,
   rematch,
   rescrapeWork,
+  chooseScope,
   manualMatch,
   matchEpisodes,
   details,

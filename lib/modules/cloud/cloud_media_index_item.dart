@@ -5,7 +5,7 @@ import 'package:path/path.dart' as p;
 enum CloudMediaType { movie, series, episode, special, unknown }
 
 class CloudMediaIndexItem {
-  static const int currentRecognitionVersion = 16;
+  static const int currentRecognitionVersion = 17;
 
   const CloudMediaIndexItem({
     required this.sourceId,
@@ -85,6 +85,10 @@ class CloudMediaIndexItem {
   final int recognitionVersion;
   final MediaReleaseTags releaseTags;
 
+  /// 由用户明确选定文件范围的独立作品，重扫时不再归回物理目录。
+  bool get hasIndependentBinding =>
+      workKey?.startsWith('$sourceId|work|bound-') == true;
+
   bool get needsRecognitionRefresh =>
       recognitionVersion < currentRecognitionVersion ||
       remoteName.isEmpty ||
@@ -94,6 +98,11 @@ class CloudMediaIndexItem {
 
   CloudMediaIndexItem copyWith({
     List<CloudRemoteRef>? subtitleRefs,
+    String? workKey,
+    String? workRootId,
+    String? workRootPath,
+    int? recognitionVersion,
+    MediaReleaseTags? releaseTags,
     int? size,
     DateTime? modifiedAt,
     String? displayName,
@@ -117,9 +126,9 @@ class CloudMediaIndexItem {
         name: name,
         remoteName: remoteName,
         displayName: displayName ?? this.displayName,
-        workKey: workKey,
-        workRootId: workRootId,
-        workRootPath: workRootPath,
+        workKey: workKey ?? this.workKey,
+        workRootId: workRootId ?? this.workRootId,
+        workRootPath: workRootPath ?? this.workRootPath,
         size: size ?? this.size,
         modifiedAt: modifiedAt ?? this.modifiedAt,
         seriesName: seriesName ?? this.seriesName,
@@ -140,6 +149,35 @@ class CloudMediaIndexItem {
         tmdbBackdropUrl: tmdbBackdropUrl ?? this.tmdbBackdropUrl,
         posterCachePath: posterCachePath ?? this.posterCachePath,
         tmdbGenres: tmdbGenres ?? this.tmdbGenres,
+        recognitionVersion: recognitionVersion ?? this.recognitionVersion,
+        releaseTags: releaseTags ?? this.releaseTags,
+      );
+
+  CloudMediaIndexItem asMovie() => CloudMediaIndexItem(
+        sourceId: sourceId,
+        remoteId: remoteId,
+        remotePath: remotePath,
+        name: name,
+        remoteName: remoteName,
+        displayName: remoteName,
+        workKey: workKey,
+        workRootId: workRootId,
+        workRootPath: workRootPath,
+        size: size,
+        modifiedAt: modifiedAt,
+        seriesName: tmdbTitle ?? seriesName,
+        mediaType: CloudMediaType.movie,
+        subtitlePaths: subtitlePaths,
+        subtitleRefs: subtitleRefs,
+        tmdbId: tmdbId,
+        tmdbTitle: tmdbTitle,
+        tmdbOriginalTitle: tmdbOriginalTitle,
+        tmdbOverview: tmdbOverview,
+        tmdbRating: tmdbRating,
+        tmdbPosterUrl: tmdbPosterUrl,
+        tmdbBackdropUrl: tmdbBackdropUrl,
+        posterCachePath: posterCachePath,
+        tmdbGenres: tmdbGenres,
         recognitionVersion: recognitionVersion,
         releaseTags: releaseTags,
       );

@@ -11,6 +11,116 @@ import 'package:kanyingyin/pages/cloud/resources/cloud_resource_collection.dart'
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 
 void main() {
+  test('同一作品根中的正剧、独立 OVA 和电影按类型、编号和季号分开取资料', () {
+    final work = _workIdentity();
+    final root = CloudWorkTmdbRecord.matched(
+      sourceId: work.sourceId, workKey: work.workKey,
+      workRootId: work.root.id, workRootPath: work.root.remotePath,
+      remoteName: work.remoteName, metadata: _workMetadata,
+      posterCachePath: '正剧.jpg', checkedAt: DateTime.utc(2026),
+    );
+    CloudMediaIndexItem item(String key, int id, {int? season = 1}) =>
+        CloudMediaIndexItem(
+          sourceId: work.sourceId, remoteId: key,
+          remotePath: '${work.root.remotePath}/$key.mkv', name: '$key.mkv',
+          workKey: work.workKey, workRootId: work.root.id,
+          workRootPath: work.root.remotePath,
+          size: 1000, modifiedAt: null, seriesName: '正剧',
+          mediaType: season == null ? CloudMediaType.movie : CloudMediaType.episode,
+          seasonNumber: season, episodeNumber: season == null ? null : 1,
+          manualEpisodeOverride: season != null,
+          tmdbId: id, tmdbTitle: '索引标题 $id', tmdbPosterUrl: '/$id.jpg',
+          posterCachePath: '正剧.jpg',
+        );
+    final ova = item('OVA1', 295182);
+    final movie = item('演出', 42, season: null);
+    CloudResourceTmdbRecord file(
+        CloudMediaIndexItem video, TmdbMediaType type, String title) =>
+        CloudResourceTmdbRecord.matched(
+          sourceId: work.sourceId, remoteId: video.remoteId,
+          remotePath: video.remotePath, displayName: video.name,
+          resourceKind: CloudResourceKind.standaloneVideo,
+          tmdbMatchOrigin: TmdbMatchOrigin.manual, checkedAt: DateTime.utc(2026),
+          posterCachePath: '$title.jpg',
+          metadata: TmdbMetadata(
+            id: video.tmdbId!, mediaType: type, title: title,
+            posterUrl: '/$title.jpg', language: 'zh-CN',
+            matchedAt: DateTime.utc(2026), matchConfidence: 1,
+            seasons: [
+              if (type == TmdbMediaType.tv)
+                const TmdbSeasonMetadata(
+                  id: 4, seasonNumber: 1, episodeCount: 2, name: '第一季',
+                  posterUrl: '/ova-season.jpg',
+                  episodes: [TmdbEpisodeMetadata(id: 8, episodeNumber: 1, name: '山篇')],
+                ),
+            ],
+          ),
+        );
+    final ovaFile = file(ova, TmdbMediaType.tv, '魔神山篇');
+    final movieFile = file(movie, TmdbMediaType.movie, '独立电影');
+    final groups = CloudResourceCollectionGrouper().group(
+      items: [item('正剧', 42), item('第二季', 42, season: 2),
+        ova, item('OVA2', 241319), movie],
+      works: [work],
+      recordsByWorkKey: {work.workKey: root},
+      records: {ovaFile.stableKey: ovaFile, movieFile.stableKey: movieFile},
+      query: '',
+    ).groups;
+    final byId = {for (final group in groups) group.anchor.id: group};
+    expect(groups.map((g) => g.stableKey).toSet(), hasLength(5));
+    expect(byId['正剧']!.seasonMetadata?.posterUrl, '/season-1.jpg');
+    expect(byId['第二季']!.seasonMetadata?.posterUrl, '/season-2.jpg');
+    expect(byId['OVA1']!.record, ovaFile);
+    expect(byId['OVA1']!.workRecord, isNull);
+    expect(byId['OVA1']!.seasonMetadata?.posterUrl, '/ova-season.jpg');
+    expect(byId['OVA1']!.anchor.name, contains('山篇'));
+    expect(byId['OVA2']!.record?.posterUrl, '/241319.jpg');
+    expect(byId['OVA2']!.record?.posterCachePath, isNull);
+    expect(byId['OVA2']!.record?.verifiedConfidence, isNull);
+    expect(byId['演出']!.isSeries, isFalse);
+    expect(byId['演出']!.record, movieFile);
+    expect(byId['演出']!.workRecord, isNull);
+    expect(groups.every((group) => !group.hasConflictingWork), isTrue);
+  });
+
+  test('旧剧集索引和重刮的电影记录冲突时提示确认，不沿用电影海报或集名', () {
+    final work = _workIdentity();
+    final root = CloudWorkTmdbRecord.matched(
+      sourceId: work.sourceId, workKey: work.workKey,
+      workRootId: work.root.id, workRootPath: work.root.remotePath,
+      remoteName: work.remoteName, posterCachePath: 'live.jpg',
+      checkedAt: DateTime.utc(2026),
+      metadata: TmdbMetadata(
+        id: 985946, mediaType: TmdbMediaType.movie, title: '独立演出',
+        posterUrl: '/live.jpg', language: 'zh-CN',
+        matchedAt: DateTime.utc(2026), matchConfidence: 1,
+      ),
+    );
+    for (final id in [985946, 16347]) {
+      final video = CloudMediaIndexItem(
+        sourceId: work.sourceId, remoteId: 'episode',
+        remotePath: '${work.root.remotePath}/第一幕.mkv', name: '第一幕.mkv',
+        workKey: work.workKey, workRootId: work.root.id,
+        workRootPath: work.root.remotePath,
+        size: 1000, modifiedAt: null, seriesName: '侍战队真剑者',
+        mediaType: CloudMediaType.episode, seasonNumber: 1, episodeNumber: 1,
+        tmdbId: id, tmdbTitle: id == 985946 ? '独立演出' : '侍战队真剑者',
+        tmdbPosterUrl: id == 985946 ? '/live.jpg' : '/tv.jpg',
+        posterCachePath: 'live.jpg',
+      );
+      final group = CloudResourceCollectionGrouper().group(
+        items: [video], works: [work],
+        recordsByWorkKey: {work.workKey: root}, query: '',
+      ).groups.single;
+      expect(group.hasConflictingWork, isTrue);
+      expect(group.isSeries, isTrue);
+      expect(group.workRecord, isNull);
+      expect(group.record?.posterCachePath, isNull);
+      expect(group.record?.posterUrl, id == 985946 ? null : '/tv.jpg');
+      expect(group.anchor.name, isNot(contains('独立演出')));
+    }
+  });
+
   test('第三季的集名和匹配标记不传播到第四季，重刮后仅更新第四季', () {
     CloudFileEntry video(int season, int episode) {
       final file = 'Sherlock.S0${season}E0$episode.mkv';

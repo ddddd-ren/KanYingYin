@@ -37,6 +37,7 @@ import 'package:kanyingyin/features/player/application/track_selection_preferenc
 import 'package:kanyingyin/features/player/application/player_runtime_preferences.dart';
 import 'package:kanyingyin/features/player/application/player_color_profile.dart';
 import 'package:kanyingyin/features/player/application/player_decoder_recovery_policy.dart';
+import 'package:kanyingyin/features/player/application/player_audio_output_recovery_policy.dart';
 import 'package:kanyingyin/features/player/application/player_resource_disposer.dart';
 import 'package:kanyingyin/features/player/application/subtitle_preferences.dart';
 import 'package:kanyingyin/features/player/application/truehd_fallback_policy.dart';
@@ -162,6 +163,8 @@ abstract class _PlayerController with Store {
   bool _softwareVideoDecoderFallbackAttempted = false;
   final PlayerDecoderRecoveryPolicy _decoderRecoveryPolicy =
       PlayerDecoderRecoveryPolicy();
+  final PlayerAudioOutputRecoveryPolicy _audioOutputRecoveryPolicy =
+      PlayerAudioOutputRecoveryPolicy();
   final EmbeddedTrackSelectionState _embeddedTrackSelection =
       EmbeddedTrackSelectionState();
   final SubtitleTrackSelectionState _subtitleTrackSelection =

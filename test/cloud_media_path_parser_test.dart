@@ -4,6 +4,21 @@ import 'package:kanyingyin/services/cloud/cloud_media_path_parser.dart';
 void main() {
   final parser = CloudMediaPathParser();
 
+  test('合季目录不能覆盖文件季号或把裸集号固定到某一季', () {
+    for (final folder in ['作品 S01-S02', '作品 第一季+第二季', '作品 Season 1 & Season 2']) {
+      for (final season in [1, 2]) {
+        final result = parser.parse('/剧集/$folder/作品.S0${season}E03.mkv');
+        expect(result.folderSeasonNumber, isNull, reason: folder);
+        expect(result.hasSeasonConflict, isFalse, reason: folder);
+        expect((result.seasonNumber, result.episodeNumber), (season, 3));
+      }
+      expect(parser.parse('/剧集/$folder/03.mkv').seasonNumber, isNull,
+          reason: folder);
+    }
+    expect(parser.parse('/剧集/作品 第二季 S02/作品.S01E03.mkv').hasSeasonConflict,
+        isTrue);
+  });
+
   test('从剧名加季度文件夹和纯集数文件名组合剧集身份', () {
     final result = parser.parse('/电视剧/权力的游戏 第2季/03.mkv');
 

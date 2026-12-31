@@ -70,6 +70,7 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
       _truehdAudioTrackFallbackAttempted = false;
       _softwareVideoDecoderFallbackAttempted = false;
       _decoderRecoveryPolicy.reset();
+      _audioOutputRecoveryPolicy.reset();
       _resetEmbeddedTrackState();
     }
     _lastInitParams = params;
@@ -196,6 +197,7 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
     await playerLogSubscription?.cancel();
     playerLogSubscription = mediaPlayer!.stream.log.listen((event) {
       _decoderRecoveryPolicy.recordLog(event);
+      _audioOutputRecoveryPolicy.recordLog(event);
       if (event.text.contains('Will reconnect')) {
         if (_lastInitParams?.lease case final PlaybackDemandSink lease) {
           lease.recordPlayerReconnect();
@@ -529,6 +531,14 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
         return;
       }
       if (!_isMediaOperationActive(mediaToken, lifecycleToken)) return;
+      if (await _handleWindowsAudioOutputFormatError(
+        errorStr,
+        mediaToken,
+        lifecycleToken,
+      )) {
+        return;
+      }
+      if (!_isMediaOperationActive(mediaToken, lifecycleToken)) return;
       if (decoderFailure == PlayerDecoderFailureKind.video &&
           await _handleAndroidVideoDecoderError(
             errorStr,
@@ -617,6 +627,56 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
     }
 
     return mediaPlayer!;
+  }
+
+  Future<bool> _handleWindowsAudioOutputFormatError(
+    String errorStr,
+    PlayerMediaToken mediaToken,
+    PlayerLifecycleToken lifecycleToken,
+  ) async {
+    if (!_capabilities.isWindows ||
+        !_isMediaOperationActive(mediaToken, lifecycleToken) ||
+        !_audioOutputRecoveryPolicy.shouldAttemptStereoFallback(
+          errorStr,
+          isWindows: true,
+        )) {
+      return false;
+    }
+    final platform = mediaPlayer?.platform;
+    if (platform is! NativePlayer) return false;
+
+    try {
+      await platform.setProperty(
+        PlayerAudioOutputRecoveryPolicy.exclusiveOutputProperty,
+        PlayerAudioOutputRecoveryPolicy.exclusiveOutputDisabled,
+      );
+      await platform.setProperty(
+        PlayerAudioOutputRecoveryPolicy.channelLayoutProperty,
+        PlayerAudioOutputRecoveryPolicy.fallbackChannelLayout,
+      );
+      await platform.command(
+        PlayerAudioOutputRecoveryPolicy.reloadAudioCommand,
+      );
+      if (!_isMediaOperationActive(mediaToken, lifecycleToken)) return true;
+      AppLogger().w(
+        'PlayerController: Windows audio output rejected its format, '
+        'reloaded in shared stereo mode',
+      );
+      AppDialog.showToast(
+        message: '音频输出格式不兼容，已切换为立体声播放',
+        duration: const Duration(seconds: 3),
+      );
+      return true;
+    } on Object catch (error, stackTrace) {
+      if (_isMediaOperationActive(mediaToken, lifecycleToken)) {
+        AppLogger().e(
+          'PlayerController: Windows audio output stereo fallback failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      return false;
+    }
   }
 
   void _logPlayerColorDiagnostic(VideoParams params) {

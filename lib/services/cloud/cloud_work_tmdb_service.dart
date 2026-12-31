@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_tree.dart';
 import 'package:kanyingyin/modules/cloud/cloud_work_tmdb_record.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
@@ -9,6 +10,7 @@ import 'package:kanyingyin/services/cloud/cloud_poster_cache.dart';
 import 'package:kanyingyin/services/cloud/cloud_numbered_episodes.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_search.dart';
 import 'package:kanyingyin/services/cloud/cloud_tmdb_subject_builder.dart';
+import 'package:kanyingyin/services/cloud/cloud_work_selection.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client_capabilities.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_matcher.dart';
@@ -123,6 +125,17 @@ class CloudWorkTmdbService {
     final resolvedOptions = request.options.copyWith(
       mediaTypeMode: request.mediaTypeMode,
     );
+    if (request.queryTmdbId case final tmdbId?) {
+      final mediaType = request.tmdbIdMediaType;
+      if (mediaType == null) {
+        throw StateError('按 TMDB ID 搜索时请先选择电影或电视剧 / 综艺');
+      }
+      return _engine.searchById(
+        tmdbId,
+        mediaType,
+        language: resolvedOptions.language,
+      );
+    }
     if (request.queryTitle.trim().isEmpty) {
       throw ArgumentError.value(request.queryTitle, 'queryTitle');
     }
@@ -248,6 +261,26 @@ class CloudWorkTmdbService {
     );
   }
 
+  Future<CloudWorkTmdbSelectionOutcome> selectFiles(
+    CloudWorkSelection selection,
+    TmdbMetadata candidate, {
+    required TmdbScrapeOptions options,
+    required bool Function() isCurrent,
+    bool alreadyMapped = false,
+  }) {
+    final work = selection.forCandidate(candidate);
+    return _select(
+      work,
+      candidate,
+      existingSeasons: const {},
+      options: options,
+      origin: TmdbMatchOrigin.manual,
+      selection: selection,
+      isCurrent: isCurrent,
+      mappedDetails: alreadyMapped ? candidate : null,
+    );
+  }
+
   Future<CloudWorkTmdbSelectionOutcome> selectSeason(
     CloudWorkIdentity work,
     TmdbMetadata candidate, {
@@ -353,7 +386,7 @@ class CloudWorkTmdbService {
         (item) =>
             item.workKey == work.workKey &&
             item.seasonNumber == seasonNumber &&
-            (item.tmdbId == null || item.tmdbId == record.metadata!.id),
+            CloudEpisodeBinding.canInherit(item, record.metadata!),
         (items) => CloudEpisodeBinding.sync(
           items,
           record.metadata!,
@@ -381,27 +414,40 @@ class CloudWorkTmdbService {
     CloudWorkTmdbRecord? existing,
     TmdbMetadata? details,
     void Function(CloudWorkTmdbRecord?)? checkCurrent,
+    CloudWorkSelection? selection,
+    bool Function()? isCurrent,
+    TmdbMetadata? mappedDetails,
   }) async {
+    if (candidate.mediaType == TmdbMediaType.movie &&
+        ((selection?.files.length ?? 0) > 1 ||
+            work.seasons.expand((season) => season.episodes).length > 1)) {
+      throw CloudEpisodeCatalogConflict();
+    }
     final previous = existing ?? await _repository.get(work.workKey);
     final subject = const CloudTmdbSubjectBuilder().forWork(
       work,
       record: previous,
     );
-    final fetched = details ??
+    final fetched = mappedDetails ??
+        details ??
         await _engine.details(
           candidate.id,
           candidate.mediaType,
           language: options.language,
         );
-    if (fetched.id != candidate.id || fetched.mediaType != candidate.mediaType) {
+    if (fetched.id != candidate.id ||
+        fetched.mediaType != candidate.mediaType) {
       throw StateError('TMDB 返回的剧目与当前选择不一致');
     }
-    final hydrated = await _engine.hydrateSeasons(
-      fetched,
-      subject: subject,
-      language: options.language,
-    );
-    CloudEpisodeBinding.checkWorkCatalog(work, hydrated);
+    final hydrated = mappedDetails ??
+        await _engine.hydrateSeasons(
+          fetched,
+          subject: subject,
+          language: options.language,
+        );
+    if (mappedDetails == null) {
+      CloudEpisodeBinding.checkWorkCatalog(work, hydrated);
+    }
     if (hydrated.mediaType == TmdbMediaType.tv &&
         work.seasons.every((season) => season.episodes.isEmpty)) {
       final items = await _indexRepository.getBySource(work.sourceId);
@@ -423,13 +469,25 @@ class CloudWorkTmdbService {
     );
     var posterCached = true;
     String? posterCachePath;
+    final changedWork = previous?.metadata != null &&
+        (previous!.metadata!.id != metadata.id ||
+            previous.metadata!.mediaType != metadata.mediaType);
+    final changedPoster = previous?.metadata != null &&
+        previous!.metadata!.posterUrl != metadata.posterUrl;
+    final cacheKey = changedWork ||
+            selection != null ||
+            work.workKey.startsWith('${work.sourceId}|work|bound-')
+        ? '${work.workKey}|${metadata.mediaType.name}:${metadata.id}'
+        : work.workKey;
     final posterUrl = metadata.posterUrl;
     if (_posterCache != null && options.fetchPoster && posterUrl != null) {
       final imageUrl = _imageUrl(posterUrl);
       try {
         final resolved = await _posterCache.resolve(
           sourceId: work.sourceId,
-          stableId: work.workKey,
+          stableId: cacheKey == work.workKey && !changedPoster
+              ? cacheKey
+              : '$cacheKey|$posterUrl',
           url: imageUrl,
         );
         if (resolved == imageUrl) {
@@ -454,10 +512,16 @@ class CloudWorkTmdbService {
           continue;
         }
         final imageUrl = _imageUrl(seasonPosterUrl);
+        final previousSeason = previous?.metadata?.seasons
+            .where((value) => value.seasonNumber == season.seasonNumber)
+            .firstOrNull;
+        final changedSeasonPoster = previousSeason != null &&
+            previousSeason.posterUrl != seasonPosterUrl;
         try {
           final resolved = await _posterCache.resolve(
             sourceId: work.sourceId,
-            stableId: '${work.workKey}|season:${season.seasonNumber}',
+            stableId: '$cacheKey|season:${season.seasonNumber}'
+                '${cacheKey == work.workKey && !changedSeasonPoster ? '' : '|$seasonPosterUrl'}',
             url: imageUrl,
           );
           if (resolved == imageUrl) {
@@ -489,6 +553,21 @@ class CloudWorkTmdbService {
       tmdbMatchOrigin: origin,
       tmdbRuleVersion: currentTmdbRuleVersion,
     );
+    if (selection != null) {
+      final count = await _bindSelectedFiles(
+        selection,
+        record,
+        previous,
+        isCurrent: isCurrent!,
+        alreadyMapped: mappedDetails != null,
+      );
+      return CloudWorkTmdbSelectionOutcome(
+        record: record,
+        updatedIndexItems: count,
+        posterCached: posterCached,
+        indexSynced: true,
+      );
+    }
     await _repository.update(work.workKey, (current) {
       checkCurrent?.call(current);
       return record;
@@ -501,7 +580,7 @@ class CloudWorkTmdbService {
         work,
         metadata,
         posterCachePath,
-        previousId: previous?.metadata?.id,
+        previous: previous?.metadata,
         preserveExisting: origin != TmdbMatchOrigin.manual,
       );
     } on Object {
@@ -513,6 +592,75 @@ class CloudWorkTmdbService {
       posterCached: posterCached,
       indexSynced: indexSynced,
     );
+  }
+
+  Future<int> _bindSelectedFiles(
+    CloudWorkSelection selection,
+    CloudWorkTmdbRecord record,
+    CloudWorkTmdbRecord? previous, {
+    required bool Function() isCurrent,
+    required bool alreadyMapped,
+  }) async {
+    final metadata = record.metadata!;
+    var saved = false;
+    try {
+      final count = await _indexRepository.updateMatchingBatch(
+        selection.sourceId,
+        selection.contains,
+        (files) {
+          selection.verify(files);
+          final scoped = <CloudMediaIndexItem>[];
+          for (final file in files) {
+            if (file.manualEpisodeOverride &&
+                !alreadyMapped &&
+                !CloudEpisodeBinding.sameWork(file, metadata) &&
+                selection.files.length > 1) {
+              throw StateError('所选文件含其他作品的人工匹配，请逐项确认或使用“匹配剧集”');
+            }
+            var item = file.copyWith(
+              workKey: record.workKey,
+              workRootId: record.workRootId,
+              workRootPath: record.workRootPath,
+              seriesName: metadata.title,
+              recognitionVersion: CloudMediaIndexItem.currentRecognitionVersion,
+            );
+            if (metadata.mediaType == TmdbMediaType.tv &&
+                !CloudEpisodeBinding.sameWork(item, metadata) &&
+                !alreadyMapped) {
+              item = item.withEpisodeMapping(
+                seasonNumber: item.seasonNumber,
+                episodeNumber: item.episodeNumber,
+                keepOriginal: true,
+              );
+            }
+            scoped.add(CloudEpisodeBinding.withMetadata(
+                item, metadata, record.posterCachePath));
+          }
+          if (alreadyMapped || metadata.mediaType == TmdbMediaType.movie) {
+            return scoped;
+          }
+          return CloudEpisodeBinding.sync(
+              scoped, metadata, record.posterCachePath,
+              useWorkTitle: true);
+        },
+        beforeWrite: () async {
+          if (!isCurrent()) throw StateError('来源或文件已变化，请重新选择');
+          await _repository.patchRecords({record.workKey: record},
+              originals: {record.workKey: previous});
+          saved = true;
+        },
+      );
+      if (count != selection.files.length) {
+        throw StateError('文件或匹配资料已变化，请重新选择');
+      }
+      return count;
+    } on Object {
+      if (saved) {
+        await _repository.patchRecords({record.workKey: previous},
+            originals: {record.workKey: record}, skipConflicts: true);
+      }
+      rethrow;
+    }
   }
 
   Future<int> syncRecordToIndex(
@@ -559,7 +707,7 @@ class CloudWorkTmdbService {
       (item) {
         final record = matched[item.workKey];
         return record != null &&
-            (item.tmdbId == null || item.tmdbId == record.metadata!.id) &&
+            CloudEpisodeBinding.canInherit(item, record.metadata!) &&
             (isCurrent == null || isCurrent(record));
       },
       (items) => CloudEpisodeBinding.syncWorks(items, matched),
@@ -570,16 +718,19 @@ class CloudWorkTmdbService {
     CloudWorkIdentity work,
     TmdbMetadata metadata,
     String? posterCachePath, {
-    required int? previousId,
+    required TmdbMetadata? previous,
     required bool preserveExisting,
   }) {
     return _indexRepository.updateMatchingBatch(
       work.sourceId,
-      (item) => item.workKey == work.workKey &&
-          (item.tmdbId == null ||
-              item.tmdbId == metadata.id ||
-              (!preserveExisting && !item.manualEpisodeOverride &&
-                  item.tmdbId == previousId)),
+      (item) =>
+          item.workKey == work.workKey &&
+          (CloudEpisodeBinding.canInherit(item, metadata) ||
+              (!preserveExisting &&
+                  !item.manualEpisodeOverride &&
+                  (item.tmdbId == null ||
+                      previous != null &&
+                          CloudEpisodeBinding.sameWork(item, previous)))),
       (items) => CloudEpisodeBinding.sync(items, metadata, posterCachePath,
           useWorkTitle: true, preserveExisting: preserveExisting),
     );

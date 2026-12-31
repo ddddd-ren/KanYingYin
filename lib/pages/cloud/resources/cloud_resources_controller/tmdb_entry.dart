@@ -40,6 +40,34 @@ mixin _CloudTmdbEntryMixin on _CloudResourcesControllerBase {
   CloudMediaIndexItem detailsFor(CloudFileEntry video) {
     final item = _indexedItemFor(video);
     if (item == null) throw StateError('找不到媒体索引详情');
+    final root = workTmdbRecords[item.workKey];
+    final metadata = root?.metadata;
+    final id = item.tmdbId;
+    if (metadata != null &&
+        id != null &&
+        !CloudEpisodeBinding.sameWork(item, metadata)) {
+      final exact = tmdbRecords[_resourceKeyForItem(item)];
+      final file = exact?.status == CloudResourceTmdbStatus.matched
+          ? exact?.toMetadata(matchConfidence: exact.verifiedConfidence ?? 0)
+          : null;
+      if (file != null && CloudEpisodeBinding.sameWork(item, file)) {
+        return CloudEpisodeBinding.withMetadata(
+            item, file, exact?.posterCachePath);
+      }
+      // 旧索引只写入了新 ID 和地址，缓存路径可能仍指向正剧。
+      final ambiguous = id == metadata.id;
+      return item.replaceTmdb(
+        tmdbId: id,
+        tmdbTitle:
+            ambiguous ? item.remoteName : item.tmdbTitle ?? item.seriesName,
+        tmdbOriginalTitle: ambiguous ? null : item.tmdbOriginalTitle,
+        tmdbOverview: ambiguous ? null : item.tmdbOverview,
+        tmdbRating: ambiguous ? null : item.tmdbRating,
+        tmdbPosterUrl: ambiguous ? null : item.tmdbPosterUrl,
+        tmdbBackdropUrl: ambiguous ? null : item.tmdbBackdropUrl,
+        tmdbGenres: ambiguous ? const [] : item.tmdbGenres,
+      );
+    }
     return item;
   }
 

@@ -39,6 +39,157 @@ void main() {
     rootPaths: <String>['/动漫'],
   );
 
+  test('合季目录按文件保留不同季度的同号剧集，不触发目录冲突', () async {
+    final repository =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    const dir = '/动漫/作品 S01-S02';
+    await CloudMediaIndexer(repository: repository).scan(
+      source: source,
+      client: _FakeCloudClient({
+        '/动漫': [_dir('show', dir)],
+        dir: [
+          for (final s in [1, 2])
+            _file('s$s', '$dir/作品.S0${s}E01.mkv', size: _videoSize),
+        ],
+      }),
+    );
+    final files = await repository.getBySource(source.id);
+    expect(files.map((i) => (i.seasonNumber, i.episodeNumber)),
+        unorderedEquals([(1, 1), (2, 1)]));
+    expect(files.any((i) => i.episodeMatchPending), isFalse);
+    expect(files.map((i) => i.workKey).nonNulls.toSet(), hasLength(1));
+  });
+
+  test('含 TV全集+OVA 的两个目录保留 91 个正片及真正的 OVA', () async {
+    final repository =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final entries = <String, List<CloudFileEntry>>{'/动漫': []};
+    for (final (title, count) in [('魔神英雄传', 45), ('魔神英雄传2', 46)]) {
+      final dir = '/动漫/[DBD-Raws][$title][01-${count}TV全集+OVA][1080P][BDRip]';
+      entries['/动漫']!.add(_dir(title, dir));
+      entries[dir] = [
+        for (var n = 1; n <= count; n++)
+          _file('$title-$n',
+              '$dir/[DBD-Raws][$title][${n.toString().padLeft(2, '0')}][1080P][BDRip][HEVC-10bit][FLAC].mkv',
+              size: _videoSize),
+        _file('$title-ova', '$dir/[DBD-Raws][$title][OVA][01][1080P].mkv',
+            size: _videoSize),
+      ];
+    }
+    final indexer = CloudMediaIndexer(repository: repository);
+    await indexer.scan(source: source, client: _FakeCloudClient(entries));
+    final snapshot = await repository.snapshot(source.id);
+    expect(snapshot.items.where((i) => i.mediaType == CloudMediaType.episode),
+        hasLength(91));
+    expect(snapshot.items.where((i) => i.mediaType == CloudMediaType.special),
+        hasLength(2));
+    final old = snapshot.items.map((item) {
+      if (!item.remoteId.startsWith('魔神英雄传-')) return item;
+      return item.withEpisodeMapping(
+        seasonNumber: 0,
+        episodeNumber: 1,
+        keepOriginal: true,
+        manualEpisodeOverride: item.remoteId == '魔神英雄传-2',
+        tmdbId: 19612,
+      ).copyWith(recognitionVersion: 16);
+    }).toList();
+    await repository.replaceSource(source.id, old, snapshot.fingerprints,
+        snapshot.directoryEntries, snapshot.indexedRoots);
+    await indexer.scan(source: source, client: _FakeCloudClient(entries));
+    final results = await repository.getBySource(source.id);
+    final auto = results.singleWhere((i) => i.remoteId == '魔神英雄传-20');
+    expect((auto.mediaType, auto.episodeNumber), (CloudMediaType.episode, 20));
+    final manual = results.singleWhere((i) => i.remoteId == '魔神英雄传-2');
+    expect((manual.seasonNumber, manual.episodeNumber), (0, 1));
+    expect(manual.manualEpisodeOverride, isTrue);
+  });
+
+  test('独立演出与同目录正剧分开，重扫保留人工拆分且不继承给替换文件', () async {
+    final repository =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    const root = '/动漫/侍戦隊シンケンジャー';
+    const dir = '$root/Season 1';
+    const live = '$dir/[DAY][侍戦隊シンケンジャー　ファイナルライブツアー２０１０]'
+        '[WEBrip][480P][X264 FLAC].mkv';
+    const part = '$dir/[DAY][侍戦隊シンケンジャー][第四十幕 御大将出陣].mkv';
+    final entries = {
+      '/动漫': [_dir('show', root)],
+      root: [_dir('s1', dir)],
+      dir: [
+        _file('live', live, size: _videoSize),
+        _file('episode', part, size: _videoSize),
+      ],
+    };
+    final rules = CloudEpisodeMatchRuleRepository(
+        storage: MemoryCloudEpisodeMatchRuleStorage());
+    final indexer = CloudMediaIndexer(
+        repository: repository, episodeMatchRuleRepository: rules);
+    await indexer.scan(source: source, client: _FakeCloudClient(entries));
+    final snapshot = await repository.snapshot(source.id);
+    final movie = snapshot.items.singleWhere((i) => i.remoteId == 'live');
+    final episode = snapshot.items.singleWhere((i) => i.remoteId == 'episode');
+    expect((movie.mediaType, movie.seasonNumber, movie.episodeNumber),
+        (CloudMediaType.movie, null, null));
+    expect(movie.workKey, isNot(episode.workKey));
+    expect((episode.seasonNumber, episode.episodeNumber), (1, 40));
+    final bound = movie.copyWith(
+      workKey: '${source.id}|work|bound-movie-985946|example',
+      workRootId: 'live',
+      workRootPath: live,
+      tmdbId: 985946,
+      tmdbTitle: '独立演出',
+      posterCachePath: 'film.jpg',
+      displayName: '独立演出.mkv',
+      recognitionVersion: 16,
+    );
+    await rules.upsert(CloudEpisodeMatchRule.mapped(
+      sourceId: source.id,
+      remoteId: 'live',
+      remotePath: live,
+      tmdbId: 985946,
+      seasonNumber: 1,
+      episodeNumber: 40,
+      updatedAt: DateTime.utc(2026),
+    ));
+    await repository.replaceSource(source.id, [bound, episode],
+        snapshot.fingerprints, snapshot.directoryEntries, snapshot.indexedRoots);
+    entries[dir]![0] = _file('live', live, size: _videoSize + 1);
+    await indexer.scan(source: source, client: _FakeCloudClient(entries));
+    final rebound = (await repository.getBySource(source.id))
+        .singleWhere((i) => i.remoteId == 'live');
+    expect(rebound.workKey, bound.workKey);
+    expect(rebound.workRootPath, live);
+    expect(rebound.mediaType, CloudMediaType.movie);
+    expect(rebound.episodeNumber, isNull);
+    expect(rebound.displayName, '独立演出.mkv');
+    expect(rebound.posterCachePath, 'film.jpg');
+    expect(rebound.size, _videoSize + 1);
+    expect(rebound.needsRecognitionRefresh, isFalse);
+
+    // 未拆分的旧电影也不能因数字 ID 相同被剧集规则重新覆盖。
+    final saved = await repository.snapshot(source.id);
+    await repository.replaceSource(
+        source.id,
+        [movie.copyWith(tmdbId: 985946, recognitionVersion: 16), episode],
+        saved.fingerprints,
+        saved.directoryEntries,
+        saved.indexedRoots);
+    await indexer.scan(source: source, client: _FakeCloudClient(entries));
+    final preserved = (await repository.getBySource(source.id))
+        .singleWhere((i) => i.remoteId == 'live');
+    expect(preserved.mediaType, CloudMediaType.movie);
+    expect(preserved.episodeNumber, isNull);
+
+    await repository.replaceSource(source.id, [rebound, episode],
+        saved.fingerprints, saved.directoryEntries, saved.indexedRoots);
+    entries[dir]![0] = _file('other', live, size: _videoSize);
+    await indexer.scan(source: source, client: _FakeCloudClient(entries));
+    final replaced = (await repository.getBySource(source.id))
+        .singleWhere((i) => i.remoteId == 'other');
+    expect(replaced.hasIndependentBinding, isFalse);
+    expect(replaced.tmdbId, isNull);
+  });
+
   test('扫描后按全季资料分开重新编号的篇章、特别篇和待确认文件，重扫保留真实路径', () async {
     final repository = CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
     final indexer = CloudMediaIndexer(repository: repository);

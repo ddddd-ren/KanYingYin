@@ -167,6 +167,21 @@ void main() {
     expect(versions.preferredFor(first, store.preferred), current);
   });
 
+  test('候选版本必须有同季同集的实际文件，互补、未知和共享集号不算重叠', () {
+    final first = work(episodes: [episode(1), episode(2)]);
+    final overlap = work(source: 'overlap', episodes: [episode(2), episode(3)]);
+    final extra = work(source: 'extra', episodes: [episode(3)]);
+    final pending = work(source: 'pending', episodes: [episode(null)]);
+    final borrowed = work(source: 'borrowed', episodes: [
+      episode(3),
+      episode(1, sharedFrom: '原版'),
+    ]);
+    final index = LibraryVersionIndex([first, extra, pending, borrowed, overlap]);
+    expect(index.optionsFor(first).map((v) => v.series), [first, overlap]);
+    expect(index.optionsFor(pending).map((v) => v.series), [pending]);
+    expect(index.optionsFor(borrowed).map((v) => v.series), isNot(contains(first)));
+  });
+
   test('同集不同版本不会误报重复，共享补集不冒充当前版本的文件', () {
     final a = episode(1);
     final b = episode(1, id: 'b');

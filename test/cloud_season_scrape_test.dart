@@ -7,18 +7,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kanyingyin/features/episode_matching/application/cloud_episode_match_service.dart';
 import 'package:kanyingyin/modules/cloud/cloud_file_entry.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_tree.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/modules/cloud/cloud_work_tmdb_record.dart';
+import 'package:kanyingyin/modules/local/tmdb_image_metadata.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_collection.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_resource_card_view_data.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resources_controller.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resources_page.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_tmdb_match_dialog.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/repositories/cloud_hidden_video_repository.dart';
+import 'package:kanyingyin/repositories/cloud_episode_match_rule_repository.dart';
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 import 'package:kanyingyin/repositories/cloud_media_tag_repository.dart';
 import 'package:kanyingyin/repositories/cloud_resource_tmdb_repository.dart';
@@ -30,6 +34,7 @@ import 'package:kanyingyin/services/cloud/cloud_poster_cache.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/services/cloud/cloud_work_tmdb_coordinator.dart';
 import 'package:kanyingyin/services/cloud/cloud_work_tmdb_service.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_api_key_provider.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client_capabilities.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_matcher.dart';
@@ -57,7 +62,7 @@ void main() {
   test('重新刮削第一季只请求并保存该季，其他四季和公共资料不变', () async {
     final fixture = await _Fixture.create();
     final before = await fixture.repository.getAll();
-    final indexBefore = jsonEncode(await fixture.indexStorage.read());
+    final indexBefore = await fixture.indexStorage.read();
     final postersBefore = await fixture.posterFiles();
 
     await fixture.refreshSeason(1);
@@ -72,10 +77,22 @@ void main() {
       updated.metadata!.copyWith(seasons: before.single.seasons),
       before.single.metadata,
     );
-    expect(
-      jsonEncode(await fixture.indexStorage.read()),
-      indexBefore,
-    );
+    final indexAfter = await fixture.indexStorage.read();
+    final originals =
+        (indexBefore['items']! as List).cast<Map<String, Object?>>();
+    final refreshed =
+        (indexAfter['items']! as List).cast<Map<String, Object?>>();
+    expect(refreshed.first['tmdbPosterUrl'], '/new-1.jpg');
+    expect(refreshed.first['posterCachePath'],
+        updated.seasons.first.posterCachePath);
+    expect(refreshed.skip(1), originals.skip(1));
+    expect({
+      ...refreshed.first,
+      'tmdbPosterUrl': originals.first['tmdbPosterUrl'],
+      'posterCachePath': originals.first['posterCachePath'],
+    }, originals.first);
+    expect(fixture.controller.detailsFor(fixture.group(1).anchor).tmdbPosterUrl,
+        '/new-1.jpg');
     final postersAfter = await fixture.posterFiles();
     for (final season in before.single.seasons.skip(1)) {
       expect(postersAfter[season.posterCachePath],
@@ -84,6 +101,149 @@ void main() {
     await fixture.controller.load(startScan: false);
     expect(fixture.group(1).seasonMetadata!.posterUrl, '/new-1.jpg');
     expect(fixture.group(5).seasonMetadata!.posterUrl, '/old-5.jpg');
+  });
+
+  test('按文件拆出电影 985946，立即同步海报、分类、详情且重载不带走正剧', () async {
+    final fixture = await _Fixture.create();
+    final owner = fixture.controller;
+    final group = fixture.group(1);
+    final before = await fixture.indexStorage.read();
+    final selected = owner.selectionFor(group.videos);
+    final movie = await fixture.client.details(985946, TmdbMediaType.movie);
+    final result = await owner.bindSelectedFiles(selected, movie,
+        options: const TmdbScrapeOptions.defaults());
+    expect(result.updatedIndexItems, 1);
+    expect(result.posterCached, isTrue);
+    void check() {
+      final cardGroup = owner.collection.groups
+          .singleWhere((g) => g.workRecord?.metadata?.id == 985946);
+      expect(cardGroup.isSeries, isFalse);
+      expect(cardGroup.videos.single.episodeNumber, isNull);
+      final item = owner.detailsFor(cardGroup.anchor);
+      expect(item.mediaType, CloudMediaType.movie);
+      expect(item.hasIndependentBinding, isTrue);
+      expect(item.seasonNumber, isNull);
+      expect(item.episodeNumber, isNull);
+      expect(item.absoluteEpisodeNumber, isNull);
+      final card = CloudResourceCardViewData.fromGroup(
+          group: cardGroup, scraping: false);
+      expect(card.posterUrl, '/tour.jpg');
+      expect(card.posterCachePath, item.posterCachePath);
+      expect(CloudResourceCardViewData.scrapeLabel(cardGroup), '已刮削');
+      expect(owner.classificationSeriesForGroup(cardGroup)?.tmdbPosterUrl,
+          '/tour.jpg');
+      expect(
+          owner.mediaLibrarySnapshot.series
+              .singleWhere((series) => series.tmdbMetadata?.id == 985946)
+              .episodes,
+          hasLength(1));
+      expect(
+          owner.works
+              .singleWhere((work) => work.workKey == group.workKey)
+              .seasons
+              .map((season) => season.seasonNumber),
+          [2, 3, 4, 5]);
+    }
+
+    check();
+    await owner.load(startScan: false);
+    await fixture.coordinator.loadAndSchedule(CloudMediaTree(
+        sourceId: selected.sourceId,
+        works: owner.works,
+        ignored: const [],
+        conflicts: const []));
+    check();
+    final after = await fixture.indexStorage.read();
+    expect(
+        (after['items']! as List).skip(1), (before['items']! as List).skip(1));
+  });
+
+  test('确认期间文件已改绑时，拒绝覆盖新结果或写入孤立作品', () async {
+    final fixture = await _Fixture.create();
+    final owner = fixture.controller;
+    final selected = owner.selectionFor(fixture.group(1).videos);
+    final movie = await fixture.client.details(985946, TmdbMediaType.movie);
+    await fixture.indexRepository.updateMatching(selected.sourceId,
+        selected.contains, (item) => item.copyWith(tmdbId: 295182));
+    await expectLater(
+        owner.bindSelectedFiles(selected, movie,
+            options: const TmdbScrapeOptions.defaults()),
+        throwsStateError);
+    expect(await fixture.repository.getAll(), hasLength(1));
+    expect(
+        (await fixture.indexRepository.getBySource(selected.sourceId))
+            .singleWhere(selected.contains)
+            .tmdbId,
+        295182);
+  });
+
+  test('拆分作品后较早开始的扫描不能用旧目录覆盖新绑定', () async {
+    final fixture = await _Fixture.create();
+    final owner = fixture.controller;
+    final selected = owner.selectionFor(fixture.group(1).videos);
+    final before = await fixture.indexRepository.snapshot(selected.sourceId);
+    final movie = await fixture.client.details(985946, TmdbMediaType.movie);
+    await owner.bindSelectedFiles(selected, movie,
+        options: const TmdbScrapeOptions.defaults());
+    await fixture.indexRepository.replaceSource(selected.sourceId, before.items,
+        before.fingerprints, before.directoryEntries, before.indexedRoots,
+        scanBaseline: before.items);
+    final stored =
+        (await fixture.indexRepository.getBySource(selected.sourceId))
+            .singleWhere(selected.contains);
+    expect(stored.hasIndependentBinding, isTrue);
+    expect(stored.tmdbId, 985946);
+  });
+
+  test('多季正剧不能批量改成同一电影，选图期间改绑也不能写回旧作品', () async {
+    final fixture = await _Fixture.create();
+    final owner = fixture.controller;
+    final group = fixture.group(1);
+    final item = owner.detailsFor(group.anchor);
+    final movie = await fixture.client.details(985946, TmdbMediaType.movie);
+    final all = owner.selectionFor(
+        owner.collection.groups.expand((season) => season.videos));
+    await expectLater(
+        owner.bindSelectedFiles(all, movie,
+            options: const TmdbScrapeOptions.defaults()),
+        throwsStateError);
+    expect(fixture.downloads, isEmpty);
+    final original = await fixture.repository.get(group.workKey);
+    await owner.bindSelectedFiles(owner.selectionFor(group.videos), movie,
+        options: const TmdbScrapeOptions.defaults());
+    await expectLater(
+        owner.saveTmdbImageForItem(item,
+            kind: TmdbImageKind.poster, filePath: '/stale.jpg'),
+        throwsStateError);
+    await expectLater(
+        owner.clearTmdbImageForItem(item, kind: TmdbImageKind.poster),
+        throwsStateError);
+    expect(await fixture.repository.get(group.workKey), original);
+  });
+
+  test('旧 OVA 的详情仅保留自身海报地址，禁止把人工选图写入正剧', () async {
+    final fixture = await _Fixture.create();
+    final owner = fixture.controller;
+    final group = fixture.group(1);
+    final selected = owner.selectionFor(group.videos);
+    final original = await fixture.repository.get(group.workKey);
+    await fixture.indexRepository.updateMatching(
+        selected.sourceId,
+        selected.contains,
+        (item) => item.copyWith(
+            tmdbId: 295182,
+            tmdbTitle: '独立 OVA',
+            tmdbPosterUrl: '/ova.jpg',
+            posterCachePath: 'wrong.jpg'));
+    await owner.load(startScan: false);
+    final item = owner.detailsFor(group.anchor);
+    expect(item.posterCachePath, isNull);
+    expect(item.tmdbPosterUrl, '/ova.jpg');
+    await expectLater(
+        owner.saveTmdbImageForItem(item,
+            kind: TmdbImageKind.poster, filePath: '/new.jpg'),
+        throwsStateError);
+    expect(await fixture.repository.get(group.workKey), original);
   });
 
   test('季度请求失败保留原记录和全部海报', () async {
@@ -200,6 +360,24 @@ void main() {
     await expectLater(fixture.refreshSeason(1), throwsStateError);
     expect(await fixture.repository.getAll(), before);
     expect(await fixture.posterFiles(), postersBefore);
+  });
+
+  test('手动匹配补入 TMDB 摘要缺失但文件已识别的季度', () async {
+    final fixture = await _Fixture.create();
+    fixture.client.detailsSeasonNumbers = <int>{1};
+
+    final session = await fixture.controller.manualEpisodeMatchSessionForGroup(
+      group: fixture.group(2),
+      selectedSeries: _metadata(),
+    );
+    await session.controller.initialize();
+
+    expect(
+      session.controller.availableSeasons.map((season) => season.seasonNumber),
+      [1, 2],
+    );
+    expect(fixture.client.seasonCalls, [1, 2]);
+    session.controller.dispose();
   });
 
   test('明确指定整剧更新时仍处理全部季度', () async {
@@ -355,7 +533,32 @@ void main() {
     });
   }
 
-  testWidgets('单季选择其他剧目必须确认整剧范围，取消保留原资料', (tester) async {
+  testWidgets('刮削范围展示原文件和选中数量，可在单季与整剧之间切换', (tester) async {
+    final fixture =
+        (await tester.runAsync(() => _Fixture.create(renderPosters: true)))!;
+    await tester.pumpWidget(
+        MaterialApp(home: CloudResourcesPage(controller: fixture.controller)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('资源操作').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('选择刮削范围或拆分作品'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择刮削范围'), findsOneWidget);
+    expect(find.text('Stranger.Things.S01E01.mkv'), findsOneWidget);
+    await tester.tap(find.text('当前作品 · 5 个文件'));
+    await tester.pumpAndSettle();
+    expect(find.text('刮削所选 · 5 个文件'), findsOneWidget);
+    await tester.tap(find.text('当前季度 · 1 个文件'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('只刮削当前文件 · 1 个'));
+    await tester.pumpAndSettle();
+    expect(find.text('重新刮削此视频'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('单季选择其他剧目必须确认更换范围，取消保留原资料', (tester) async {
     final fixture =
         (await tester.runAsync(() => _Fixture.create(renderPosters: true)))!;
     await tester.pumpWidget(
@@ -379,6 +582,7 @@ void main() {
     final rejected = expectLater(applying, throwsStateError);
     await tester.pumpAndSettle();
     expect(find.text('更换整部剧匹配'), findsOneWidget);
+    expect(find.text('仅更换本季（1 个文件）'), findsOneWidget);
     await tester.tap(find.descendant(
       of: find.byKey(const ValueKey<String>('cloud-whole-work-confirmation')),
       matching: find.text('取消'),
@@ -626,7 +830,17 @@ class _Fixture {
           CloudHiddenVideoRepository(storage: MemoryCloudHiddenVideoStorage()),
       mediaTagRepository:
           CloudMediaTagRepository(storage: MemoryCloudMediaTagStorage()),
+      episodeMatchService: CloudEpisodeMatchService(
+        ruleRepository: CloudEpisodeMatchRuleRepository(
+          storage: MemoryCloudEpisodeMatchRuleStorage(),
+        ),
+        indexRepository: fixture.indexRepository,
+      ),
       minRecognizedVideoSizeBytesProvider: () => 0,
+      tmdbApiKeyProvider: TmdbApiKeyProvider(userKeyReader: () => 'test-key'),
+      tmdbClientContextRegistry: TmdbClientContextRegistry(
+        clientFactory: (_) => fixture.client,
+      ),
     );
     await fixture.controller.ensureLoaded(startScan: false);
     await fixture.coordinator.loadAndSchedule(fixture.tree);
@@ -683,6 +897,7 @@ class _Client implements ITmdbClient, ITmdbClientCapabilities {
   final started = Completer<void>();
   Completer<void>? pause;
   bool failDetails = false;
+  Set<int>? detailsSeasonNumbers;
 
   @override
   Future<TmdbSeasonMetadata> seasonDetails(int id, int seasonNumber,
@@ -698,8 +913,26 @@ class _Client implements ITmdbClient, ITmdbClientCapabilities {
   Future<TmdbMetadata> details(int id, TmdbMediaType mediaType,
       {String language = 'zh-CN'}) async {
     if (failDetails) throw StateError('剧目请求失败');
-    return _metadata(id: id).copyWith(
+    if (mediaType == TmdbMediaType.movie) {
+      return TmdbMetadata(
+        id: id,
+        mediaType: mediaType,
+        title: '侍战队真剑者 Final Live Tour 2010',
+        posterUrl: '/tour.jpg',
+        language: language,
+        matchedAt: DateTime.utc(2026, 12, 31),
+        matchConfidence: 1,
+      );
+    }
+    final metadata = _metadata(id: id).copyWith(
         title: '新的整剧标题', overview: '新的整剧简介', posterUrl: '/new-show.jpg');
+    final included = detailsSeasonNumbers;
+    return included == null
+        ? metadata
+        : metadata.copyWith(seasons: [
+            for (final season in metadata.seasons)
+              if (included.contains(season.seasonNumber)) season,
+          ]);
   }
 
   @override

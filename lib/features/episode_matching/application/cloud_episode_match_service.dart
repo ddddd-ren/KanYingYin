@@ -8,6 +8,7 @@ import 'package:kanyingyin/repositories/cloud_episode_match_rule_repository.dart
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 import 'package:kanyingyin/services/cloud/cloud_episode_binding.dart';
 import 'package:kanyingyin/services/cloud/cloud_series_identity_resolver.dart';
+import 'package:kanyingyin/services/cloud/cloud_work_selection.dart';
 import 'package:kanyingyin/services/numbered_episode_name.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_episode_title_resolver.dart';
 import 'package:path/path.dart' as p;
@@ -16,10 +17,61 @@ final class CloudEpisodeMatchSaveOutcome {
   const CloudEpisodeMatchSaveOutcome({
     required this.rulesSaved,
     required this.indexSynced,
+    this.workSynced = true,
   });
 
   final bool rulesSaved;
   final bool indexSynced;
+  final bool workSynced;
+}
+
+String _ruleKey(CloudMediaIndexItem item) => cloudEpisodeMatchRuleKey(
+      sourceId: item.sourceId,
+      remoteId: item.remoteId,
+      remotePath: item.remotePath,
+    );
+
+/// 对话框打开时的文件与规则。确认仅针对本次选中的文件和当时看到的作品。
+final class CloudEpisodeMatchSnapshot {
+  CloudEpisodeMatchSnapshot._(
+    this.sourceId,
+    this.items,
+    this._byId,
+    this._rules,
+  );
+
+  final String sourceId;
+  final List<ManualEpisodeMatchItem> items;
+  final Map<String, CloudMediaIndexItem> _byId;
+  final Map<String, CloudEpisodeMatchRule> _rules;
+
+  List<String> workChanges(
+    TmdbMetadata metadata,
+    List<ManualEpisodeAssignment> assignments,
+  ) {
+    final changes = <String>[];
+    for (final assignment in assignments) {
+      final item = _byId[assignment.resourceId];
+      if (item == null) throw StateError('文件已变化，请重新打开剧集匹配');
+      final rule = _rules[_ruleKey(item)];
+      final old = <String>{};
+      if (item.tmdbId != null &&
+          !CloudEpisodeBinding.sameWork(item, metadata)) {
+        final type = item.mediaType == CloudMediaType.movie ? '电影' : '剧集';
+        old.add('$type ${item.tmdbId}');
+      }
+      if (rule != null &&
+          (rule.mediaType != metadata.mediaType ||
+              rule.tmdbId != metadata.id)) {
+        final type = rule.mediaType == TmdbMediaType.movie ? '电影' : '剧集';
+        old.add('$type ${rule.tmdbId}');
+      }
+      if (old.isNotEmpty) {
+        changes.add('${item.remotePath}（原 TMDB ${old.join('、')}）');
+      }
+    }
+    return changes;
+  }
 }
 
 final class CloudEpisodeMatchService {
@@ -45,7 +97,10 @@ final class CloudEpisodeMatchService {
       final item = byPath[rule.remotePath];
       if (item == null ||
           _ruleKey(item) != rule.stableKey ||
-          (item.tmdbId != null && item.tmdbId != rule.tmdbId)) {
+          rule.mediaType != TmdbMediaType.tv ||
+          (item.tmdbId != null &&
+              (item.tmdbId != rule.tmdbId ||
+                  item.mediaType == CloudMediaType.movie))) {
         continue;
       }
       byPath[rule.remotePath] = item.withEpisodeMapping(
@@ -63,15 +118,36 @@ final class CloudEpisodeMatchService {
     required Iterable<String> resourceIds,
     required String expectedSeriesName,
     int? selectedSeasonNumber,
+  }) async =>
+      (await loadSnapshot(
+        sourceId: sourceId,
+        resourceIds: resourceIds,
+        expectedSeriesName: expectedSeriesName,
+        selectedSeasonNumber: selectedSeasonNumber,
+      ))
+          .items;
+
+  Future<CloudEpisodeMatchSnapshot> loadSnapshot({
+    required String sourceId,
+    required Iterable<String> resourceIds,
+    required String expectedSeriesName,
+    int? selectedSeasonNumber,
   }) async {
     final requestedIds = resourceIds.toList(growable: false);
+    final requested = requestedIds.toSet();
     final indexed = await _indexRepository.getBySource(sourceId);
-    final indexedByRemoteId = <String, CloudMediaIndexItem>{
-      for (final item in indexed) item.remoteId: item,
-    };
+    final indexedByRemoteId = <String, CloudMediaIndexItem>{};
+    for (final item in indexed) {
+      if (!requested.contains(item.remoteId)) continue;
+      if (indexedByRemoteId.containsKey(item.remoteId)) {
+        throw StateError('存在重复的网盘文件标识，请重新扫描后再匹配');
+      }
+      indexedByRemoteId[item.remoteId] = item;
+    }
+    final keys = indexedByRemoteId.values.map(_ruleKey).toSet();
     final rulesByKey = <String, CloudEpisodeMatchRule>{
       for (final rule in await _ruleRepository.getBySource(sourceId))
-        rule.stableKey: rule,
+        if (keys.contains(rule.stableKey)) rule.stableKey: rule,
     };
     final result = <ManualEpisodeMatchItem>[];
     for (final resourceId in requestedIds) {
@@ -81,7 +157,8 @@ final class CloudEpisodeMatchService {
       final rule = rulesByKey[_ruleKey(item)];
       final series = item.workKey ??
           CloudSeriesIdentityResolver.normalizeSeriesName(item.seriesName);
-      final pattern = CloudSeriesIdentityResolver.numberingPattern(item.remotePath);
+      final pattern =
+          CloudSeriesIdentityResolver.numberingPattern(item.remotePath);
       final automatic = _preMatcher.match(
         originalName: item.remoteName,
         parentName: p.posix.basename(parentPath),
@@ -107,12 +184,17 @@ final class CloudEpisodeMatchService {
               ? item.episodeNumber
               : automatic?.episodeNumber,
           manualOverride: item.manualEpisodeOverride ||
-              (rule != null &&
-                  (item.tmdbId == null || item.tmdbId == rule.tmdbId)),
+              rule != null ||
+              (item.tmdbId != null && item.mediaType == CloudMediaType.movie),
         ),
       );
     }
-    return List<ManualEpisodeMatchItem>.unmodifiable(result);
+    return CloudEpisodeMatchSnapshot._(
+      sourceId,
+      List.unmodifiable(result),
+      indexedByRemoteId,
+      rulesByKey,
+    );
   }
 
   Future<CloudEpisodeMatchSaveOutcome> save({
@@ -121,6 +203,8 @@ final class CloudEpisodeMatchService {
     required List<ManualEpisodeAssignment> assignments,
     required TmdbMetadata metadata,
     required int selectedSeasonNumber,
+    CloudEpisodeMatchSnapshot? snapshot,
+    bool confirmWorkChange = false,
   }) async {
     if (metadata.mediaType != TmdbMediaType.tv) {
       throw StateError('剧集匹配只支持 TMDB 电视剧');
@@ -132,27 +216,25 @@ final class CloudEpisodeMatchService {
       throw StateError('当前季度没有可匹配的 TMDB 剧集');
     }
 
-    final indexed = await _indexRepository.getBySource(sourceId);
-    final indexedByRemoteId = <String, CloudMediaIndexItem>{
-      for (final item in indexed) item.remoteId: item,
-    };
-    final requestedItems = <CloudMediaIndexItem>[];
-    for (final remoteId in resourceIds) {
-      final item = indexedByRemoteId[remoteId];
-      if (item == null) throw StateError('网盘索引中不存在资源：$remoteId');
-      requestedItems.add(item);
+    if (assignments.isEmpty) throw StateError('请先选择需要匹配的文件');
+    final requestedIds = resourceIds.toList(growable: false);
+    final original = snapshot ??
+        await loadSnapshot(
+          sourceId: sourceId,
+          resourceIds: requestedIds,
+          expectedSeriesName: metadata.title,
+          selectedSeasonNumber: selectedSeasonNumber,
+        );
+    if (original.sourceId != sourceId) throw StateError('网盘来源已变化，请重新打开剧集匹配');
+    final indexedByRemoteId = original._byId;
+    final requested = requestedIds.toSet();
+    if (requested.length != requestedIds.length ||
+        !requested.every(indexedByRemoteId.containsKey)) {
+      throw StateError('所选文件重复或已变化，请重新打开剧集匹配');
     }
     final errors = validateManualEpisodeAssignments(
-      items: requestedItems
-          .map(
-            (item) => ManualEpisodeMatchItem(
-              resourceId: item.remoteId,
-              originalName: item.remoteName,
-              parentName: p.posix.basename(p.posix.dirname(item.remotePath)),
-              existingSeasonNumber: item.seasonNumber,
-              existingEpisodeNumber: item.episodeNumber,
-            ),
-          )
+      items: original.items
+          .where((item) => requested.contains(item.resourceId))
           .toList(growable: false),
       assignments: assignments,
       selectedSeasonNumber: selectedSeasonNumber,
@@ -160,17 +242,21 @@ final class CloudEpisodeMatchService {
           season.episodes.map((item) => item.episodeNumber).toSet(),
     );
     if (errors.isNotEmpty) throw StateError(errors.join('\n'));
+    final changesWork = original.workChanges(metadata, assignments).isNotEmpty;
+    if (changesWork && (snapshot == null || !confirmWorkChange)) {
+      throw StateError('请先确认更换所选文件的 TMDB 作品');
+    }
 
     final assignmentsById = <String, ManualEpisodeAssignment>{
       for (final assignment in assignments) assignment.resourceId: assignment,
     };
+    final selection = CloudWorkSelection(
+      assignmentsById.keys.map((id) => indexedByRemoteId[id]!),
+    );
     final targetKeys = <String>{};
     final replacements = <CloudEpisodeMatchRule>[];
     for (final assignment in assignments) {
       final item = indexedByRemoteId[assignment.resourceId]!;
-      if (item.tmdbId != null && item.tmdbId != metadata.id) {
-        throw StateError('该文件的 TMDB 作品已变化，请重新选择剧集');
-      }
       targetKeys.add(_ruleKey(item));
       final replacement = _buildRule(
         item: item,
@@ -179,30 +265,54 @@ final class CloudEpisodeMatchService {
       );
       if (replacement != null) replacements.add(replacement);
     }
-    await _ruleRepository.replaceItems(
-      targetKeys: targetKeys,
-      replacements: replacements,
-    );
-
+    var rulesSaved = false;
     try {
       final updatedCount = await _indexRepository.updateMatchingBatch(
         sourceId,
-        (item) => targetKeys.contains(_ruleKey(item)) &&
-            (item.tmdbId == null || item.tmdbId == metadata.id),
-        (items) => CloudEpisodeBinding.bind(
-          items.map((item) => _applyAssignment(
-            item: item,
-            assignment: assignmentsById[item.remoteId]!,
-            metadata: metadata,
-          )),
-          metadata,
-        ),
+        selection.contains,
+        (items) {
+          selection.verify(items);
+          final mapped = CloudEpisodeBinding.bind(
+            items.map((item) => _applyAssignment(
+                  item: item,
+                  assignment: assignmentsById[item.remoteId]!,
+                  metadata: metadata,
+                )),
+            metadata,
+          );
+          return [
+            for (final item in mapped)
+              CloudEpisodeBinding.withMetadata(item, metadata, null),
+          ];
+        },
+        beforeWrite: () async {
+          await _ruleRepository.replaceItems(
+            targetKeys: targetKeys,
+            replacements: replacements,
+            expectedRules: original._rules,
+          );
+          rulesSaved = true;
+        },
       );
-      return CloudEpisodeMatchSaveOutcome(
-        rulesSaved: true,
-        indexSynced: updatedCount == assignmentsById.length,
-      );
+      if (updatedCount == 0) throw StateError('文件已移除，请重新打开剧集匹配');
+      return const CloudEpisodeMatchSaveOutcome(
+          rulesSaved: true, indexSynced: true);
     } on Object {
+      if (!rulesSaved) rethrow;
+      if (changesWork) {
+        // 旧索引仍指向另一部作品时，重扫无法安全应用新规则。回滚本次改绑，
+        // 若已有更新的人工选择，则由条件写入保护它。
+        await _ruleRepository.replaceItems(
+          targetKeys: targetKeys,
+          replacements: original._rules.values
+              .where((rule) => targetKeys.contains(rule.stableKey)),
+          expectedRules: {
+            for (final rule in replacements)
+              rule.stableKey: CloudEpisodeMatchRule.fromJson(rule.toJson()),
+          },
+        );
+        throw StateError('索引保存失败，已保留原作品和匹配规则，请重试');
+      }
       return const CloudEpisodeMatchSaveOutcome(
         rulesSaved: true,
         indexSynced: false,
@@ -244,16 +354,10 @@ final class CloudEpisodeMatchService {
     required ManualEpisodeAssignment assignment,
     required TmdbMetadata metadata,
   }) {
-    final enriched = item.replaceTmdb(
-      tmdbId: metadata.id,
-      tmdbTitle: metadata.title,
-      tmdbOriginalTitle: metadata.originalTitle,
-      tmdbOverview: metadata.overview,
-      tmdbRating: metadata.rating,
-      tmdbPosterUrl: metadata.posterUrl,
-      tmdbBackdropUrl: metadata.backdropUrl,
-      tmdbGenres: metadata.genres,
-    );
+    final enriched =
+        item.tmdbId != null && !CloudEpisodeBinding.sameWork(item, metadata)
+            ? item.copyWith(seriesName: metadata.title)
+            : item;
     switch (assignment.mode) {
       case ManualEpisodeAssignmentMode.mapped:
         return _withEpisodeTitle(
@@ -321,13 +425,5 @@ final class CloudEpisodeMatchService {
       originalFileName: item.remoteName,
     );
     return item.copyWith(displayName: displayName);
-  }
-
-  String _ruleKey(CloudMediaIndexItem item) {
-    return cloudEpisodeMatchRuleKey(
-      sourceId: item.sourceId,
-      remoteId: item.remoteId,
-      remotePath: item.remotePath,
-    );
   }
 }

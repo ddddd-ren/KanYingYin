@@ -61,7 +61,34 @@ class TmdbScrapeEngine {
     );
   }
 
-  /// 已选定剧目后按 TMDB 目录补全所有季度；目录缺失时才使用文件提供的季号。
+  /// 按作品 ID 直接读取详情，避免标题检索遗漏条目。
+  Future<TmdbRankedResult> searchById(
+    int id,
+    TmdbMediaType mediaType, {
+    String language = 'zh-CN',
+  }) async {
+    if (id <= 0) throw ArgumentError.value(id, 'id', 'TMDB ID 必须大于 0');
+    final metadata = await details(id, mediaType, language: language);
+    if (metadata.id != id || metadata.mediaType != mediaType) {
+      throw StateError('TMDB 返回的作品与指定 ID 或类型不一致');
+    }
+    return TmdbRankedResult(
+      candidates: <TmdbRankedCandidate>[
+        TmdbRankedCandidate(
+          metadata: metadata,
+          score: 1,
+          titleMatched: true,
+          yearMatched: false,
+          typeMatched: true,
+          titleSimilarity: 1,
+          matchReason: 'TMDB ID 精确匹配',
+        ),
+      ],
+      shouldAutoMatch: true,
+    );
+  }
+
+  /// 已选定剧目后合并 TMDB 目录与文件识别出的季度并补全详情。
   Future<TmdbMetadata> hydrateSeasons(
     TmdbMetadata metadata, {
     Iterable<int> seasonNumbers = const <int>[],
@@ -78,12 +105,11 @@ class TmdbScrapeEngine {
       for (final season in metadata.seasons)
         if (season.seasonNumber >= 0) season.seasonNumber: season,
     };
-    final requested = summaries.isNotEmpty
-        ? summaries.keys.toList()
-        : <int>{
-            ...seasonNumbers.where((number) => number >= 0),
-            ...?subject?.seasonNumbers.where((number) => number >= 0),
-          }.toList();
+    final requested = <int>{
+      ...summaries.keys,
+      ...seasonNumbers.where((number) => number >= 0),
+      ...?subject?.seasonNumbers.where((number) => number >= 0),
+    }.toList();
     requested.sort();
     if (client is ITmdbClientCapabilities) {
       await _forEachWithLimit(requested, 4, (number) async {

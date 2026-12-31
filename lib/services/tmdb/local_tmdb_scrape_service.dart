@@ -280,6 +280,19 @@ class LocalTmdbScrapeService {
     final options = request.options.copyWith(
       mediaTypeMode: request.mediaTypeMode,
     );
+    if (request.queryTmdbId case final tmdbId?) {
+      final mediaType = request.tmdbIdMediaType;
+      if (mediaType == null) {
+        throw StateError('按 TMDB ID 搜索时请先选择电影或电视剧 / 综艺');
+      }
+      return TmdbPreparedSearchOutcome(
+        ranked: await engine.searchById(
+          tmdbId,
+          mediaType,
+          language: options.language,
+        ),
+      );
+    }
     final outcome = await _searchWithVisionAssist(
       engine: engine,
       subject: subject,
@@ -326,6 +339,19 @@ class LocalTmdbScrapeService {
     final options = request.options.copyWith(
       mediaTypeMode: request.mediaTypeMode,
     );
+    if (request.queryTmdbId case final tmdbId?) {
+      final mediaType = request.tmdbIdMediaType;
+      if (mediaType == null) {
+        throw StateError('按 TMDB ID 搜索时请先选择电影或电视剧 / 综艺');
+      }
+      return TmdbPreparedSearchOutcome(
+        ranked: await engine.searchById(
+          tmdbId,
+          mediaType,
+          language: options.language,
+        ),
+      );
+    }
     final outcome = await _searchWithVisionAssist(
       engine: engine,
       subject: subject,
@@ -489,18 +515,15 @@ class LocalTmdbScrapeService {
       seriesName: item.seriesName,
       items: <LocalMediaIndexItem>[item],
     );
-    final resolvedOptions = item.episodeInfo == null
-        ? options
-        : options.copyWith(mediaTypeMode: TmdbMediaTypeMode.tv);
     try {
       final client = clientFactory(key);
       final engine = _engineFor(client, key);
-      final special = await _tryNamedSpecial(engine, item, resolvedOptions);
+      final special = await _tryNamedSpecial(engine, item, options);
       if (special != null) return special;
       final search = await _searchWithVisionAssist(
         engine: engine,
         subject: subject,
-        options: resolvedOptions,
+        options: options,
         seriesName: item.seriesName,
         items: <LocalMediaIndexItem>[item],
       );
@@ -533,7 +556,7 @@ class LocalTmdbScrapeService {
         item: item,
         selected: best.metadata,
         confidence: best.score,
-        options: resolvedOptions,
+        options: options,
         origin: TmdbMatchOrigin.automatic,
         candidates: candidates,
       );

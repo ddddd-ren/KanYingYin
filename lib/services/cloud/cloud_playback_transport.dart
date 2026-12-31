@@ -13,6 +13,7 @@ bool isTrusted115Download(Uri uri) =>
     // 只接纳已核对的 .net 节点，取链、重定向和续签共用此限制。
     (uri.host == '115cdn.net' ||
         uri.host == 'cdnfhnfile.115cdn.net' ||
+        uri.host == 'cdnfhnfdfs.115cdn.net' ||
         _trusted115DomainsWithSubdomains.any(
             (domain) => uri.host == domain || uri.host.endsWith('.$domain')));
 

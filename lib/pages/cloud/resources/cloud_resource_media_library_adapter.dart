@@ -5,6 +5,7 @@ import 'package:kanyingyin/modules/cloud/cloud_resource_tmdb_record.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_collection.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_group_poster.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 
@@ -19,7 +20,11 @@ class CloudResourceMediaLibraryAdapter {
     final indexedByIdentity = <String, CloudMediaIndexItem>{
       for (final item in indexedItems)
         if (item.sourceId == source.id)
-          _identity(item.remoteId, item.remotePath): item,
+          cloudResourceTmdbKey(
+            sourceId: source.id,
+            remoteId: item.remoteId,
+            remotePath: item.remotePath,
+          ): item,
     };
     final legacyTitleOwners = <String, Set<String>>{};
     for (final group in collection.groups) {
@@ -45,12 +50,18 @@ class CloudResourceMediaLibraryAdapter {
     Map<String, CloudMediaIndexItem> indexedByIdentity,
     List<String> legacySeriesTitles,
   ) {
-    final indexed = group.videos
-        .map(
-          (video) => indexedByIdentity[_identity(video.id, video.remotePath)],
-        )
-        .whereType<CloudMediaIndexItem>()
-        .toList(growable: false);
+    CloudMediaIndexItem? indexedFor(CloudFileEntry video) =>
+        indexedByIdentity[cloudResourceTmdbKey(
+          sourceId: source.id,
+          remoteId: video.id,
+          remotePath: video.remotePath,
+        )];
+
+    // 旧索引可能残留另一种媒体的资料，文件位置、字幕和季集仍然有效。
+    final useIndexedMetadata = !group.hasConflictingWork;
+    final indexed = useIndexedMetadata
+        ? group.videos.map(indexedFor).whereType<CloudMediaIndexItem>()
+        : const <CloudMediaIndexItem>[];
     final firstItem = indexed.firstOrNull;
     final legacy = group.record;
     final confidence =
@@ -59,27 +70,41 @@ class CloudResourceMediaLibraryAdapter {
         (confidence == null
             ? null
             : legacy?.toMetadata(matchConfidence: confidence));
-    final seasonNumber =
-        group.seasonNumber ?? group.seasonMetadata?.seasonNumber;
-    final posterOverride =
-        metadata?.imageOverride.posterForSeason(seasonNumber) ??
-            legacy?.imageOverride.posterForSeason(seasonNumber);
     final genres = _genres(
       metadata?.genres,
       legacy?.genres,
       indexed.expand((item) => item.tmdbGenres),
     );
-    final posterUrl = posterOverride ??
-        group.seasonMetadata?.posterUrl ??
-        metadata?.posterUrl ??
-        legacy?.posterUrl ??
-        firstItem?.tmdbPosterUrl;
-    final posterCachePath = posterOverride == null
-        ? group.seasonMetadata?.posterCachePath ??
-            group.workRecord?.posterCachePath ??
-            legacy?.posterCachePath ??
-            firstItem?.posterCachePath
-        : null;
+    final resolved = cloudGroupPoster(group);
+    final useIndex = !group.isWorkScoped &&
+        group.workRecord == null &&
+        legacy == null &&
+        resolved.url == null &&
+        resolved.cachePath == null;
+    final poster = useIndex
+        ? (url: firstItem?.tmdbPosterUrl, cachePath: firstItem?.posterCachePath)
+        : resolved;
+    final seasonPosters = <int, ({String? url, String? cachePath})>{};
+    MediaLibraryEpisode episodeFor(CloudFileEntry video, {String? versionKey}) {
+      final item = indexedFor(video);
+      final number = video.seasonNumber ?? item?.seasonNumber;
+      final selected = group.seasonNumber == null && number != null && !useIndex
+          ? seasonPosters.putIfAbsent(
+              number, () => cloudGroupPoster(group, seasonNumber: number))
+          : poster;
+      return _episode(
+        source,
+        video,
+        item,
+        metadata: metadata,
+        legacy: legacy,
+        useIndexedMetadata: useIndexedMetadata,
+        posterUrl: selected.url,
+        posterCachePath: selected.cachePath,
+        playbackVersionKey: versionKey,
+      );
+    }
+
     final versions = group.versions.isNotEmpty
         ? group.versions
         : group.seasons.any((season) => season.versions.isNotEmpty)
@@ -128,40 +153,18 @@ class CloudResourceMediaLibraryAdapter {
           metadata?.overview ?? legacy?.overview ?? firstItem?.tmdbOverview,
       tmdbRating: metadata?.rating ?? legacy?.rating ?? firstItem?.tmdbRating,
       tmdbReleaseDate: metadata?.releaseDate ?? legacy?.releaseDate,
-      tmdbPosterUrl: posterUrl,
-      posterCachePath: posterCachePath,
+      tmdbPosterUrl: poster.url,
+      posterCachePath: poster.cachePath,
       versions: versions
           .map((version) => MediaLibraryVersionGroup(
                 key: version.key,
                 label: version.label,
                 episodes: version.videos
-                    .map((video) => _episode(
-                          source,
-                          video,
-                          indexedByIdentity[
-                              _identity(video.id, video.remotePath)],
-                          metadata: metadata,
-                          legacy: legacy,
-                          posterUrl: posterUrl,
-                          posterCachePath: posterCachePath,
-                          playbackVersionKey: version.key,
-                        ))
+                    .map((video) => episodeFor(video, versionKey: version.key))
                     .toList(growable: false),
               ))
           .toList(growable: false),
-      episodes: group.videos
-          .map(
-            (video) => _episode(
-              source,
-              video,
-              indexedByIdentity[_identity(video.id, video.remotePath)],
-              metadata: metadata,
-              legacy: legacy,
-              posterUrl: posterUrl,
-              posterCachePath: posterCachePath,
-            ),
-          )
-          .toList(growable: false),
+      episodes: group.videos.map(episodeFor).toList(growable: false),
     );
   }
 
@@ -171,11 +174,13 @@ class CloudResourceMediaLibraryAdapter {
     CloudMediaIndexItem? item, {
     required TmdbMetadata? metadata,
     required CloudResourceTmdbRecord? legacy,
+    required bool useIndexedMetadata,
     required String? posterUrl,
     required String? posterCachePath,
     String? playbackVersionKey,
   }) {
     final remoteId = video.id.trim().isEmpty ? video.remotePath : video.id;
+    final fallback = useIndexedMetadata ? item : null;
     return MediaLibraryEpisode.cloud(
       stableId: remoteId,
       name: video.name,
@@ -184,21 +189,26 @@ class CloudResourceMediaLibraryAdapter {
       isAvailable: source.enabled,
       remoteId: remoteId,
       remotePath: video.remotePath,
-      tmdbTitle: metadata?.title ?? legacy?.title ?? item?.tmdbTitle,
+      tmdbTitle: metadata?.title ?? legacy?.title ?? fallback?.tmdbTitle,
       tmdbOriginalTitle: metadata?.originalTitle ??
           legacy?.originalTitle ??
-          item?.tmdbOriginalTitle,
+          fallback?.tmdbOriginalTitle,
       tmdbOverview:
-          metadata?.overview ?? legacy?.overview ?? item?.tmdbOverview,
-      tmdbRating: metadata?.rating ?? legacy?.rating ?? item?.tmdbRating,
-      tmdbPosterUrl: posterUrl ?? item?.tmdbPosterUrl,
-      tmdbBackdropUrl:
-          metadata?.backdropUrl ?? legacy?.backdropUrl ?? item?.tmdbBackdropUrl,
-      posterCachePath: posterCachePath ?? item?.posterCachePath,
+          metadata?.overview ?? legacy?.overview ?? fallback?.tmdbOverview,
+      tmdbRating: metadata?.rating ?? legacy?.rating ?? fallback?.tmdbRating,
+      tmdbPosterUrl: posterUrl,
+      tmdbBackdropUrl: metadata?.imageOverride.backdrop ??
+          metadata?.backdropUrl ??
+          legacy?.imageOverride.backdrop ??
+          legacy?.backdropUrl ??
+          fallback?.tmdbBackdropUrl,
+      posterCachePath: posterCachePath,
       size: video.size,
       modifiedAt: video.modifiedAt,
       seasonNumber: video.seasonNumber ?? item?.seasonNumber,
-      episodeNumber: video.episodeNumber ?? item?.episodeNumber,
+      episodeNumber: item?.episodeMatchPending == true
+          ? null
+          : video.episodeNumber ?? item?.episodeNumber,
       playbackVersionKey: playbackVersionKey ?? video.playbackVersionKey,
       sharedFromVersionLabel: video.sharedFromVersionLabel,
       subtitleRemotePaths: item?.subtitlePaths ?? const <String>[],
@@ -222,14 +232,5 @@ class CloudResourceMediaLibraryAdapter {
         .where((genre) => genre.isNotEmpty)
         .toSet()
         .toList(growable: false);
-  }
-
-  String _identity(String remoteId, String remotePath) {
-    final id = remoteId.trim();
-    if (id.isNotEmpty) return 'id:$id';
-    var path = remotePath.trim().replaceAll('\\', '/');
-    path = path.replaceAll(RegExp(r'/+'), '/');
-    if (!path.startsWith('/')) path = '/$path';
-    return 'path:${path.toLowerCase()}';
   }
 }

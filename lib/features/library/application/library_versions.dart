@@ -142,12 +142,31 @@ class LibraryVersionIndex {
 
   List<LibraryVersion> optionsFor(MediaLibrarySeries original) {
     final matches = _byScope[scopeFor(original)] ?? const [];
+    final episodes = original.tmdbMetadata?.mediaType == TmdbMediaType.tv
+        ? _episodeNumbers(original.episodes).toSet()
+        : null;
     return [
       ..._versions.putIfAbsent(original, () => versionsOf(original)),
       for (final other in matches)
         if (other.key != original.key || other.sourceId != original.sourceId)
-          ..._versions.putIfAbsent(other, () => versionsOf(other)),
+          for (final version in _versions.putIfAbsent(other, () => versionsOf(other)))
+            if (episodes == null ||
+                _episodeNumbers(version.episodes).any(episodes.contains))
+              version,
     ];
+  }
+
+  // 互补目录和从其他版本借来的集数都不能证明存在另一份同集文件。
+  static Iterable<(int, int)> _episodeNumbers(
+      Iterable<MediaLibraryEpisode> episodes) sync* {
+    for (final episode in episodes) {
+      final season = episode.seasonNumber;
+      final number = episode.episodeNumber;
+      if (season != null && season >= 0 && number != null && number > 0 &&
+          episode.sharedFromVersionLabel == null) {
+        yield (season, number);
+      }
+    }
   }
 
   static List<LibraryVersion> versionsOf(MediaLibrarySeries series) {

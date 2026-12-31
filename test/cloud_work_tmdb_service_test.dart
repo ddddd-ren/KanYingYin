@@ -12,6 +12,7 @@ import 'package:kanyingyin/repositories/cloud_work_tmdb_repository.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_tree_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_numbered_episodes.dart';
 import 'package:kanyingyin/services/cloud/cloud_poster_cache.dart';
+import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_search.dart';
 import 'package:kanyingyin/services/cloud/cloud_work_tmdb_service.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client_capabilities.dart';
@@ -20,6 +21,41 @@ import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_client.dart';
 
 void main() {
+  test('网盘剧集准备搜索按 TMDB ID 直接读取剧集详情', () async {
+    final work = _singleSeasonWork(
+      displayTitle: '示例剧集',
+      localSeasonNumber: 1,
+      episodeCount: 2,
+    );
+    final client = _FakeTmdbClient(
+      detail: _singleSeasonDetails(episodeCount: 2),
+      searches: const <String, List<TmdbMetadata>>{},
+    );
+    final service = CloudWorkTmdbService(
+      repository:
+          CloudWorkTmdbRepository(storage: MemoryCloudWorkTmdbStorage()),
+      indexRepository:
+          CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage()),
+      client: client,
+    );
+
+    final outcome = await service.searchPrepared(
+      work,
+      const CloudResourceTmdbSearchRequest(
+        queryTitle: '',
+        queryTmdbId: 42,
+        mediaTypeMode: TmdbMediaTypeMode.tv,
+        options: TmdbScrapeOptions.defaults(),
+      ),
+    );
+
+    expect(outcome.best?.metadata.id, 42);
+    expect(outcome.best?.metadata.mediaType, TmdbMediaType.tv);
+    expect(outcome.best?.matchReason, 'TMDB ID 精确匹配');
+    expect(client.queries, isEmpty);
+    expect(client.detailCalls, 1);
+  });
+
   test('连号剧一次自动匹配整剧，按完整季度集数分季，缺集不改变编号', () async {
     final work = _numberedWork([1, 2, 8, 9, 25, 32]);
     final index =
@@ -109,8 +145,10 @@ void main() {
       episodeCount: 45,
     );
     expect(work.usesAbsoluteNumbers, isFalse);
-    final index = CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
-    final records = CloudWorkTmdbRepository(storage: MemoryCloudWorkTmdbStorage());
+    final index =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final records =
+        CloudWorkTmdbRepository(storage: MemoryCloudWorkTmdbStorage());
     final source = _item(work, id: 'S01E01', seasonNumber: 1);
     await index.replaceSource(work.sourceId, [source], {}, {}, ['/视频']);
     final candidate = _candidate('规范剧名');
@@ -118,8 +156,11 @@ void main() {
       repository: records,
       indexRepository: index,
       client: _FakeTmdbClient(
-        detail: _singleSeasonDetails(episodeCount: 3).copyWith(title: candidate.title),
-        searches: {'规范剧名': [candidate]},
+        detail: _singleSeasonDetails(episodeCount: 3)
+            .copyWith(title: candidate.title),
+        searches: {
+          '规范剧名': [candidate]
+        },
       ),
     );
 
@@ -129,7 +170,8 @@ void main() {
     expect(await records.get(work.workKey), isNull);
     await expectLater(
       service.select(work, candidate, existingSeasons: {1}),
-      throwsA(isA<StateError>().having((error) => error.message, '提示', contains('总集数'))),
+      throwsA(isA<StateError>()
+          .having((error) => error.message, '提示', contains('总集数'))),
     );
     expect(await records.get(work.workKey), isNull);
     expect((await index.getBySource(work.sourceId)).single.tmdbId, isNull);
@@ -456,7 +498,8 @@ void main() {
     final client = _SingleSeasonTmdbClient(
       detail: _singleSeasonDetails(episodeCount: 25),
     );
-    final index = CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final index =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
     final local = _item(work, id: 'S02E01', seasonNumber: 2);
     await index.replaceSource(work.sourceId, [local], {}, {}, ['/影视']);
     final service = CloudWorkTmdbService(
@@ -473,11 +516,14 @@ void main() {
       existingSeasons: const <int>{2},
     );
 
-    expect(client.seasonCalls, <int>[1]);
-    expect(outcome.record.seasons, hasLength(1));
-    expect(outcome.record.seasons.single.seasonNumber, 1);
-    expect(outcome.record.seasons.single.episodes, hasLength(25));
-    expect(outcome.record.seasons.single.episodes.first.name, '真相初现');
+    expect(client.seasonCalls, <int>[1, 2]);
+    expect(
+      outcome.record.seasons.map((season) => season.seasonNumber),
+      <int>[1, 2],
+    );
+    expect(outcome.record.seasons.first.episodes, hasLength(25));
+    expect(outcome.record.seasons.first.episodes.first.name, '真相初现');
+    expect(outcome.record.seasons.last.needsRetry, isTrue);
     final updated = (await index.getBySource(work.sourceId)).single;
     expect(updated.episodeMatchPending, isTrue);
     expect(updated.displayName, local.remoteName);
@@ -509,9 +555,13 @@ void main() {
       existingSeasons: const <int>{2},
     );
 
-    expect(client.seasonCalls, <int>[1]);
-    expect(outcome.record.seasons.single.seasonNumber, 1);
-    expect(outcome.record.seasons.single.episodes, hasLength(25));
+    expect(client.seasonCalls, <int>[1, 2]);
+    expect(
+      outcome.record.seasons.map((season) => season.seasonNumber),
+      <int>[1, 2],
+    );
+    expect(outcome.record.seasons.first.episodes, hasLength(25));
+    expect(outcome.record.seasons.last.needsRetry, isTrue);
   });
 
   test('重新刮削按 TMDB 原始季号补齐旧摘要', () async {
@@ -551,9 +601,12 @@ void main() {
       existingSeasons: const <int>{2},
     );
 
-    expect(outcome.record.seasons, hasLength(1));
-    expect(outcome.record.seasons.single.seasonNumber, 1);
-    expect(outcome.record.seasons.single.episodes, hasLength(25));
+    expect(
+      outcome.record.seasons.map((season) => season.seasonNumber),
+      <int>[1, 2],
+    );
+    expect(outcome.record.seasons.first.episodes, hasLength(25));
+    expect(outcome.record.seasons.last.needsRetry, isTrue);
   });
 
   test('本地多季度作品不套用单季度季号映射', () async {
@@ -577,8 +630,12 @@ void main() {
       existingSeasons: const <int>{1, 2},
     );
 
-    expect(client.seasonCalls, <int>[1]);
-    expect(outcome.record.seasons.single.seasonNumber, 1);
+    expect(client.seasonCalls, <int>[1, 2]);
+    expect(
+      outcome.record.seasons.map((season) => season.seasonNumber),
+      <int>[1, 2],
+    );
+    expect(outcome.record.seasons.last.needsRetry, isTrue);
   });
 
   test('共同分集文件标题作为回魂计的第一搜索候选', () async {

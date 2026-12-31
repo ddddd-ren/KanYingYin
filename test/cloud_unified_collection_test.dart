@@ -190,6 +190,7 @@ class _Library {
       TmdbMatchOrigin origin = TmdbMatchOrigin.legacyUnknown,
       int? episodeCount,
       bool series = false,
+      bool hasCatalog = true,
       bool skipSecondMatch = false,
       List<String> genres = const ['科幻'],
       int secondId = 91}) async {
@@ -235,6 +236,13 @@ class _Library {
                         seasonNumber: 1,
                         name: '第一季',
                         episodeCount: episodeCount)
+                  else if (series && hasCatalog)
+                    for (var number = 1; number <= 4; number++)
+                      TmdbSeasonMetadata(
+                          id: 70 + number,
+                          seasonNumber: number,
+                          name: '第 $number 季',
+                          episodeCount: 3),
                 ],
                 matchConfidence:
                     drive == a && episodeCount == null ? 1 : confidence)));
@@ -623,8 +631,19 @@ void main() {
     expect(find.byType(ImmersiveMediaCard), findsNWidgets(2));
   });
 
+  testWidgets('季度资料缺失导致集号待确认时，即使两盘编号相同也不组成版本', (tester) async {
+    final lib = _Library(first: '云海.S01E01.mkv', second: '云海.S01E01.mkv');
+    await lib.prepare(match: true, series: true, hasCatalog: false);
+    lib.settings.data[SettingBoxKey.cloudMergeWorks] = true;
+    await lib.show(tester);
+    final wall = CloudUnifiedCollection(lib.controller.sourceControllers);
+    expect(wall.cards, hasLength(2));
+    expect(wall.cards.keys.every((group) => group.hasPendingEpisodes), isTrue);
+    expect(wall.cards.values.every((card) => !card.merged), isTrue);
+  });
+
   testWidgets('网盘快捷分类可从已有资料筛出综艺，电视剧不重复显示', (tester) async {
-    final lib = _Library();
+    final lib = _Library(first: '云海.S01E01.mkv', second: '云海.S01E01.mkv');
     await lib.prepare(
         match: true, series: true, genres: ['Reality'], secondId: 92);
     await lib.show(tester);
@@ -638,7 +657,7 @@ void main() {
   });
 
   testWidgets('网盘待确认的低分综艺仅保留在全部类型', (tester) async {
-    final lib = _Library();
+    final lib = _Library(first: '云海.S01E01.mkv', second: '云海.S01E01.mkv');
     await lib.prepare(
         match: true,
         series: true,
@@ -651,6 +670,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ImmersiveMediaCard), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('cloud-quick-电视剧')));
+    await tester.pumpAndSettle();
+    expect(find.byType(ImmersiveMediaCard), findsNothing);
+  });
+
+  testWidgets('电影文件不继承同目录剧集的综艺分类', (tester) async {
+    final lib = _Library();
+    await lib.prepare(
+        match: true, series: true, genres: ['Reality'], secondId: 92);
+    await lib.show(tester);
+    expect(find.byType(ImmersiveMediaCard), findsNWidgets(2));
+    await tester.tap(find.byKey(const ValueKey('cloud-quick-综艺')));
     await tester.pumpAndSettle();
     expect(find.byType(ImmersiveMediaCard), findsNothing);
   });

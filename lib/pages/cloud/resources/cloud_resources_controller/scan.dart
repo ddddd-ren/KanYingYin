@@ -43,7 +43,8 @@ mixin _CloudScanMixin on _CloudResourcesControllerBase {
     final repairs = {...CloudNumberedEpisodes.repairs(scopedItems, _works)};
     final legacy = {
       for (final item in scopedItems)
-        if (!item.manualEpisodeOverride &&
+        if (!item.hasIndependentBinding &&
+            !item.manualEpisodeOverride &&
             item.recognitionVersion < CloudMediaIndexItem.currentRecognitionVersion)
           item.remotePath: item,
     };

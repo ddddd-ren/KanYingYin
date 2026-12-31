@@ -46,6 +46,78 @@ TmdbEpisodeSource _file(String path,
 void main() {
   const matcher = TmdbEpisodeMatcher();
 
+  test('合季目录按各文件明确季集匹配，单季冲突和无集号特别篇仍待确认', () {
+    final show = _show('作品', [_season(0, 2), _season(1, 3), _season(2, 3)]);
+    final mapped = matcher.match(show, [
+      _file('/作品 S01-S02/作品.S01E01.mkv'),
+      _file('/作品 S01-S02/作品.S02E01.mkv'),
+      _file('/作品 S01-S02/02.mkv'),
+      _file('/作品 S01-S02/OVA 01.mkv'),
+      _file('/作品 S01-S02/OVA [852 × 480].mkv'),
+      _file('/作品 S01-S02/高清/作品.S02E02.mkv'),
+      _file('/作品 S02/作品.S01E01.mkv'),
+    ]);
+    expect(mapped.values.map((d) => (d.matched, d.seasonNumber, d.episodeNumber)), [
+      (true, 1, 1),
+      (true, 2, 1),
+      (false, null, 2),
+      (true, 0, 1),
+      (false, 0, null),
+      (true, 2, 2),
+      (false, 1, 1),
+    ]);
+  });
+
+  test('混合合集按真实标题分季，集号 20 至 29 不会拼成续季名', () {
+    final show = _show('魔神英雄传', [
+      _season(0, 5),
+      _season(1, 45),
+      _season(2, 46, name: '魔神英雄传2'),
+      _season(3, 51, name: '超魔神英雄传'),
+    ]);
+    for (final together in [false, true]) {
+      final files = <TmdbEpisodeSource>[];
+      final expected = <(bool, int, int)>[];
+      for (final (season, title, count) in [
+        (1, '魔神英雄传', 45),
+        (2, '魔神英雄传2', 46),
+      ]) {
+        final dir = together
+            ? '合辑'
+            : '[DBD-Raws][$title][01-${count}TV全集+OVA][1080P][BDRip]';
+        for (var i = 1; i <= count; i++) {
+          final number = i.toString().padLeft(2, '0');
+          files.add(_file(
+              '/动漫/$dir/[DBD-Raws][$title][$number][1080P][BDRip][HEVC-10bit][FLAC].mkv',
+              season: together ? null : 0));
+          expected.add((true, season, i));
+        }
+      }
+      final mapped = matcher.match(show, files);
+      expect(mapped.values.map((d) => (d.matched, d.seasonNumber, d.episodeNumber)),
+          expected, reason: '同目录=$together');
+    }
+  });
+
+  test('真实 OVA、显式季号与人工映射优先于混合目录，远层特别篇目录不串入', () {
+    final show = _show('作品', [_season(0, 3), _season(1, 24), _season(2, 24)]);
+    const dir = '/动画/[作品][01-24TV全集+OVA]';
+    final mapped = matcher.match(show, [
+      _file('$dir/作品.S02E03.mkv', season: 0),
+      _file('$dir/[作品][OVA][02].mkv'),
+      _file('$dir/作品.S01E04.mkv', season: 0, number: 3, manual: true),
+      _file('/Specials/剧集/作品 第二季/02.mkv'),
+      _file('$dir/OVA/01.mkv'),
+    ]);
+    expect(mapped.values.map((d) => (d.matched, d.seasonNumber, d.episodeNumber)), [
+      (true, 2, 3),
+      (true, 0, 2),
+      (true, 0, 3),
+      (true, 2, 2),
+      (true, 0, 1),
+    ]);
+  });
+
   test('正季全目录连续编号与显式总集号可换算，缺集时保留歧义', () {
     final show = _show('作品', [_season(0, 2), _season(1, 3), _season(2, 2)]);
     final batch = [for (var n = 1; n <= 5; n++) _file('/全集/0$n.mkv')];

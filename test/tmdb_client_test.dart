@@ -152,6 +152,18 @@ void main() {
     expect(metadata.originalLanguage, 'ja');
   });
 
+  test('中文和英文详情无主海报时补取原语言海报', () async {
+    final adapter = _OriginalLanguagePosterAdapter();
+    final dio = Dio()..httpClientAdapter = adapter;
+    final client = TmdbClient(apiKey: 'key', dio: dio);
+
+    final metadata = await client.details(985946, TmdbMediaType.movie);
+
+    expect(metadata.originalLanguage, 'ja');
+    expect(metadata.posterUrl, '/tour-ja.jpg');
+    expect(adapter.languages, <String>['zh-CN', 'en-US', 'ja']);
+  });
+
   test('季度原名使用原语言补充，集号相同但 ID 不同的译名隔离', () async {
     final adapter = _HostAdapter((request) {
       final language = request.queryParameters['language'];
@@ -234,7 +246,10 @@ void main() {
       final path = request.uri.path;
       final turn = calls.update(path, (value) => value + 1, ifAbsent: () => 1);
       if (path == '/3/tv/42') {
-        return _jsonResponse('{"id":42,"name":"测试剧","original_language":"ja"}');
+        return _jsonResponse(
+          '{"id":42,"name":"测试剧","original_language":"ja",'
+          '"poster_path":"/poster.jpg"}',
+        );
       }
       if (path.contains('/season/')) {
         final number = int.parse(request.uri.pathSegments.last);
@@ -679,6 +694,31 @@ class _SeasonDetailsAdapter implements HttpClientAdapter {
         Headers.contentTypeHeader: ['application/json'],
       },
     );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _OriginalLanguagePosterAdapter implements HttpClientAdapter {
+  final List<String> languages = <String>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    final language = options.queryParameters['language']! as String;
+    languages.add(language);
+    final poster = language == 'ja' ? '"/tour-ja.jpg"' : 'null';
+    return _jsonResponse('''{
+      "id":985946,
+      "title":"Final Live Tour",
+      "original_title":"侍戦隊シンケンジャー ファイナルライブツアー２０１０",
+      "original_language":"ja",
+      "poster_path":$poster
+    }''');
   }
 
   @override

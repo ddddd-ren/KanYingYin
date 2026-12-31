@@ -90,7 +90,7 @@ class CloudMediaIndexRepository {
         count: (snapshot) => snapshot.items.length,
       );
 
-  static CloudMediaIndexSnapshot _snapshotFromData(
+  static List<CloudMediaIndexItem> _sourceItems(
     String sourceId,
     Map<String, Object?> data,
   ) {
@@ -107,6 +107,14 @@ class CloudMediaIndexRepository {
         }
       }
     }
+    return items;
+  }
+
+  static CloudMediaIndexSnapshot _snapshotFromData(
+    String sourceId,
+    Map<String, Object?> data,
+  ) {
+    final items = _sourceItems(sourceId, data);
     final fingerprints = <String, String>{};
     final rawFingerprints = data['fingerprints'];
     if (rawFingerprints is Map) {
@@ -213,10 +221,34 @@ class CloudMediaIndexRepository {
     List<CloudMediaIndexItem> items,
     Map<String, String> fingerprints,
     Map<String, List<CloudFileEntry>> directoryEntries,
-    List<String> indexedRoots,
-  ) =>
+    List<String> indexedRoots, {
+    List<CloudMediaIndexItem>? scanBaseline,
+  }) =>
       _lock.synchronized(() async {
         final data = await _storage.read();
+        // 扫描可持续数分钟。提交时只合并扫描开始后发生的匹配操作，
+        // 仍以本次扫描的文件身份、大小和字幕为准。
+        final concurrent = <(String, String), CloudMediaIndexItem>{};
+        if (scanBaseline != null) {
+          final before = {
+            for (final item in scanBaseline)
+              (item.remoteId, item.remotePath): item,
+          };
+          for (final item in _sourceItems(sourceId, data)) {
+            final key = (item.remoteId, item.remotePath);
+            final old = before[key];
+            if (old == null) continue;
+            if (old.workKey != item.workKey ||
+                old.manualEpisodeOverride != item.manualEpisodeOverride ||
+                old.tmdbId != item.tmdbId ||
+                old.seasonNumber != item.seasonNumber ||
+                old.episodeNumber != item.episodeNumber ||
+                old.tmdbPosterUrl != item.tmdbPosterUrl ||
+                old.posterCachePath != item.posterCachePath) {
+              concurrent[key] = item;
+            }
+          }
+        }
         final retainedItems = <Object?>[];
         final rawItems = data['items'];
         if (rawItems is List) {
@@ -224,7 +256,17 @@ class CloudMediaIndexRepository {
             if (raw['sourceId'] != sourceId) retainedItems.add(raw);
           }
         }
-        retainedItems.addAll(items.map(_itemToJson));
+        for (final file in items) {
+          final newer = concurrent[(file.remoteId, file.remotePath)];
+          retainedItems.add(_itemToJson(newer == null
+              ? file
+              : newer.copyWith(
+                  size: file.size,
+                  modifiedAt: file.modifiedAt,
+                  subtitleRefs: file.subtitleRefs,
+                  releaseTags: file.releaseTags,
+                )));
+        }
         final retainedFingerprints = <String, Object?>{};
         final rawFingerprints = data['fingerprints'];
         if (rawFingerprints is Map) {
@@ -279,11 +321,14 @@ class CloudMediaIndexRepository {
           (items) => items.map(update).toList(growable: false));
 
   /// 在同一把锁内按目录批量判断季集，提交时保留原始文件顺序与身份。
+  /// 文件身份校验通过后才保存关联记录，回调内不能再次写入此索引。
   Future<int> updateMatchingBatch(
     String sourceId,
     bool Function(CloudMediaIndexItem item) matches,
-    List<CloudMediaIndexItem> Function(List<CloudMediaIndexItem> items) update,
-  ) =>
+    List<CloudMediaIndexItem> Function(List<CloudMediaIndexItem> items)
+        update, {
+    Future<void> Function()? beforeWrite,
+  }) =>
       _lock.synchronized(() async {
         final data = await _storage.read();
         final rawItems = data['items'];
@@ -328,6 +373,7 @@ class CloudMediaIndexRepository {
             changed = true;
           }
         }
+        if (beforeWrite != null) await beforeWrite();
         // 调用方用命中数确认匹配成功。即使没有写入，也保留原返回语义。
         if (changed) {
           await _storage.write(<String, Object?>{...data, 'items': items});

@@ -847,7 +847,7 @@ class _LibrarySheetContentState extends State<LibrarySheetContent> {
             icon: const Icon(Icons.more_vert, size: 18),
             onSelected: (value) => _handleEpisodeAction(ctx, ep, value),
             itemBuilder: (_) => const [
-              PopupMenuItem(value: 'scrape', child: Text('重新识别此集')),
+              PopupMenuItem(value: 'scrape', child: Text('重新刮削此视频')),
               PopupMenuItem(value: 'match', child: Text('手动匹配此集')),
               PopupMenuItem(value: 'episode', child: Text('匹配季度和集数')),
               PopupMenuItem(value: 'reassign', child: Text('更正作品归属')),

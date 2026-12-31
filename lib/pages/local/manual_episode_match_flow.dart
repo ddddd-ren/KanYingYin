@@ -31,6 +31,7 @@ Future<void> openLocalManualEpisodeMatch({
       builder: (_) => TmdbMatchDialog<TmdbMetadata>(
         title: '选择 TMDB 电视剧或综艺',
         safetyText: '确认一集后，可自动匹配同目录下同剧同季的其他文件。原文件保持原样。',
+        fixedMediaTypeMode: TmdbMediaTypeMode.tv,
         draft: TmdbMatchDraft(
           originalName: draft.originalName,
           searchTitle: draft.searchTitle,
@@ -48,6 +49,7 @@ Future<void> openLocalManualEpisodeMatch({
           seriesName,
           TmdbPreparedSearchRequest(
             queryTitle: request.queryTitle,
+            queryTmdbId: request.queryTmdbId,
             queryYear: request.queryYear,
             mediaTypeMode: TmdbMediaTypeMode.tv,
             options: request.options.copyWith(

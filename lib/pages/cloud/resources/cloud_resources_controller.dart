@@ -46,6 +46,7 @@ import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_service.dart';
 import 'package:kanyingyin/services/cloud/cloud_source_path_scope.dart';
 import 'package:kanyingyin/services/cloud/cloud_work_tmdb_coordinator.dart';
 import 'package:kanyingyin/services/cloud/cloud_work_tmdb_service.dart';
+import 'package:kanyingyin/services/cloud/cloud_work_selection.dart';
 import 'package:kanyingyin/services/local_video_file_types.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_matcher.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_api_key_provider.dart';
@@ -315,7 +316,7 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
       trees.byThreshold
           .removeWhere((size, _) => size != 0 && size != threshold);
     }
-    return trees.byThreshold.putIfAbsent(
+    final tree = trees.byThreshold.putIfAbsent(
         threshold,
         () => _mediaTreeResolver.resolve(
               sourceId: source.id,
@@ -323,6 +324,7 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
               directoryEntries: directories,
               minSizeBytes: threshold,
             ));
+    return CloudWorkSelection.applyToTree(tree, snapshot.items, threshold);
   }
 
   final Map<String, List<MediaLibrarySeries>> _mediaLibrarySeriesBySource =
@@ -489,6 +491,8 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
     required String remotePath,
   });
   CloudMediaIndexItem? _indexedItemFor(CloudFileEntry entry);
+  Future<void> _bindMappedWork(CloudSource source, CloudResourceMediaGroup group,
+      Set<String> mapped, TmdbMetadata metadata);
   void _reconcileDirectoryScope();
   void _reconcileSelectedGenres();
   Future<void> reloadMediaLibrarySnapshot(
@@ -523,10 +527,24 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  void _verifyImageTarget(CloudMediaIndexItem item) {
+    final current = _indexedItems[_resourceKeyForItem(item)];
+    if (current == null || selectedSource?.id != item.sourceId) {
+      throw StateError('文件已变化，请重新打开详情');
+    }
+    CloudWorkSelection([item]).verify([current]);
+    if (item.workKey == null || _workTmdbCoordinator == null) return;
+    final metadata = workTmdbRecords[item.workKey]?.metadata;
+    if (metadata == null || !CloudEpisodeBinding.sameWork(item, metadata)) {
+      throw StateError('文件与所属作品不一致，请先通过“选择刮削范围或拆分作品”单独匹配');
+    }
+  }
+
   Future<TmdbImageSet> loadTmdbImagesForItem(
     CloudMediaIndexItem item, {
     required TmdbImageKind kind,
   }) async {
+    _verifyImageTarget(item);
     final apiKey = _tmdbApiKeyProvider.read().trim();
     if (apiKey.isEmpty) throw StateError('尚未配置 TMDB API Key');
     final client = _tmdbClientContextRegistry.contextFor(apiKey).client;
@@ -553,6 +571,7 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
     required TmdbImageKind kind,
     required String filePath,
   }) async {
+    _verifyImageTarget(item);
     final startedAt = DateTime.now();
     final normalized = normalizeTmdbImagePath(filePath);
     if (normalized == null) throw ArgumentError.value(filePath, 'filePath');
@@ -608,6 +627,7 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
     CloudMediaIndexItem item, {
     required TmdbImageKind kind,
   }) async {
+    _verifyImageTarget(item);
     final startedAt = DateTime.now();
     final workKey = item.workKey;
     final workCoordinator = _workTmdbCoordinator;

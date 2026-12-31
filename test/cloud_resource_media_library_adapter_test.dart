@@ -7,9 +7,207 @@ import 'package:kanyingyin/modules/local/tmdb_image_override.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_collection.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_media_library_adapter.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_resource_playback_request.dart';
+import 'package:kanyingyin/services/cloud/cloud_episode_binding.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 
 void main() {
+  const quark = CloudSource(
+    id: 'quark',
+    type: CloudSourceType.quark,
+    name: '夸克网盘',
+    baseUrl: 'https://pan.quark.cn',
+    rootPaths: <String>['/剧'],
+  );
+
+  test('未绑定编号的电影和正剧均不继承异类作品资料', () {
+    final episode = _episode('e1', '/剧/S01E01.mkv', 1);
+    final movie = _episode('ova', '/剧/独立演出.mkv', 1).asMovie();
+    for (final (video, rootType) in [
+      (episode, TmdbMediaType.movie),
+      (movie, TmdbMediaType.tv),
+    ]) {
+      final root = _workRecord(TmdbMetadata(
+        id: 985946,
+        mediaType: rootType,
+        title: '另一作品',
+        language: 'zh-CN',
+        matchedAt: DateTime.utc(2026),
+        matchConfidence: 1,
+        posterUrl: '/other.jpg',
+      ));
+      expect(video.tmdbId, isNull);
+      final synced =
+          CloudEpisodeBinding.syncWorks([video], {root.workKey: root});
+      expect(synced.single, same(video));
+      final group = CloudResourceCollectionGrouper()
+          .group(
+            items: synced,
+            recordsByWorkKey: {root.workKey: root},
+            query: '',
+          )
+          .groups
+          .single;
+      expect(group.hasConflictingWork, isTrue);
+      expect(group.workRecord, isNull);
+      expect(group.record, isNull);
+      expect(group.isSeries, video == episode);
+    }
+  });
+
+  test('相同编号的电影与旧剧集冲突时，分类页只沿用文件、季集和字幕', () {
+    final video = _episode('e1', '/剧/S01E01.mkv', 1).replaceTmdb(
+      tmdbId: 985946,
+      tmdbTitle: '独立演出',
+      tmdbOriginalTitle: 'Live',
+      tmdbOverview: '演出简介',
+      tmdbRating: 7.5,
+      tmdbPosterUrl: '/live.jpg',
+      tmdbBackdropUrl: '/stage.jpg',
+      tmdbGenres: ['音乐'],
+      posterCachePath: 'live.jpg',
+    );
+    final root = _workRecord(TmdbMetadata(
+      id: 985946,
+      mediaType: TmdbMediaType.movie,
+      title: '独立演出',
+      language: 'zh-CN',
+      matchedAt: DateTime.utc(2026),
+      matchConfidence: 1,
+      posterUrl: '/live.jpg',
+    ));
+    final collection = CloudResourceCollectionGrouper().group(
+      items: [video],
+      recordsByWorkKey: {root.workKey: root},
+      query: '',
+    );
+    expect(collection.groups.single.hasConflictingWork, isTrue);
+    final series = const CloudResourceMediaLibraryAdapter().convert(
+      source: quark,
+      collection: collection,
+      indexedItems: [video],
+    ).single;
+    expect(series.mediaType, TmdbMediaType.tv);
+    expect(series.title, isNot(contains('独立演出')));
+    expect(series.tmdbTitle, isNull);
+    expect(series.tmdbRating, isNull);
+    expect(series.tmdbOverview, isNull);
+    expect(series.genres, isEmpty);
+    expect(series.tmdbPosterUrl, isNull);
+    expect(series.posterCachePath, isNull);
+    final episode = series.episodes.single;
+    expect(episode.tmdbTitle, isNull);
+    expect(episode.tmdbOriginalTitle, isNull);
+    expect(episode.tmdbOverview, isNull);
+    expect(episode.tmdbRating, isNull);
+    expect(episode.tmdbBackdropUrl, isNull);
+    expect(episode.tmdbPosterUrl, isNull);
+    expect(episode.posterCachePath, isNull);
+    expect(episode.remoteId, video.remoteId);
+    expect(episode.remotePath, video.remotePath);
+    expect(episode.seasonNumber, 1);
+    expect(episode.episodeNumber, 1);
+    expect(episode.subtitleRemoteRefs, video.subtitleRefs);
+    expect(episode.subtitleRemotePaths, video.subtitlePaths);
+  });
+
+  test('分类和播放只选本季海报缓存，旧多季组也保留无季资料的人工季图', () {
+    final item = _episode('e1', '/剧/S01E01.mkv', 1);
+    final first = _entry(item, item.name);
+    const second = CloudFileEntry(
+      id: 'e1',
+      remotePath: '/剧/S02E01.mkv',
+      name: 'S02E01.mkv',
+      size: 1024,
+      modifiedAt: null,
+      isDirectory: false,
+      seasonNumber: 2,
+      episodeNumber: 1,
+    );
+    for (final cache in [null, 'season.jpg']) {
+      final season = TmdbSeasonMetadata(
+        id: 1,
+        seasonNumber: 1,
+        name: '第 1 季',
+        episodeCount: 1,
+        posterUrl: '/s1.jpg',
+        posterCachePath: cache,
+      );
+      final root = _workRecord(TmdbMetadata(
+        id: 42,
+        mediaType: TmdbMediaType.tv,
+        title: '剧集',
+        language: 'zh-CN',
+        matchedAt: DateTime.utc(2026),
+        matchConfidence: 1,
+        posterUrl: '/root.jpg',
+        seasons: [season],
+        imageOverride: const TmdbImageOverride(
+          seasonPosters: {2: '/picked.jpg'},
+          backdrop: '/picked-back.jpg',
+        ),
+      ));
+      final collection = CloudResourceCollectionGrouper().group(
+        items: [item],
+        recordsByWorkKey: {root.workKey: root},
+        query: '',
+      );
+      final series = const CloudResourceMediaLibraryAdapter().convert(
+        source: quark,
+        collection: collection,
+        indexedItems: [item],
+      ).single;
+      expect(series.tmdbPosterUrl, '/s1.jpg');
+      expect(series.posterCachePath, cache);
+      expect(series.episodes.single.tmdbBackdropUrl, '/picked-back.jpg');
+      final oldGroup = CloudResourceMediaGroup(
+        stableKey: root.workKey,
+        seriesName: '剧集',
+        isSeries: true,
+        videos: [first, second],
+        seasons: [
+          CloudResourceSeasonGroup(
+              seasonNumber: 1, videos: [first], metadata: season),
+          CloudResourceSeasonGroup(seasonNumber: 2, videos: [second]),
+        ],
+        record: null,
+        workRecord: root,
+      );
+      final oldEpisodes = const CloudResourceMediaLibraryAdapter()
+          .convert(
+            source: quark,
+            collection: CloudResourceCollection(groups: [oldGroup]),
+            indexedItems: [item],
+          )
+          .single
+          .episodes;
+      expect(oldEpisodes.first.tmdbPosterUrl, '/s1.jpg');
+      expect(oldEpisodes.first.posterCachePath, cache);
+      expect(oldEpisodes.last.tmdbPosterUrl, '/picked.jpg');
+      expect(oldEpisodes.last.posterCachePath, isNull);
+      expect(oldEpisodes.first.subtitleRemoteRefs, item.subtitleRefs);
+      expect(oldEpisodes.last.subtitleRemoteRefs, isEmpty);
+      for (final group in [collection.groups.single, oldGroup]) {
+        final target = buildCloudResourcePlaybackRequest(
+          sourceId: quark.id,
+          group: group,
+          selected: first,
+          subtitleFor: (_) => null,
+        ).targets.single;
+        expect(target.posterUrl, '/s1.jpg');
+        expect(target.posterCachePath, cache);
+      }
+      final picked = buildCloudResourcePlaybackRequest(
+        sourceId: quark.id,
+        group: oldGroup,
+        selected: second,
+        subtitleFor: (_) => null,
+      ).targets.single;
+      expect(picked.posterUrl, '/picked.jpg');
+      expect(picked.posterCachePath, isNull);
+    }
+  });
+
   test('同来源不同作品共用旧剧名时不自动转移选轨偏好', () {
     const source = CloudSource(
       id: 'quark',
@@ -189,6 +387,18 @@ void main() {
     ]);
   });
 }
+
+CloudWorkTmdbRecord _workRecord(TmdbMetadata metadata) =>
+    CloudWorkTmdbRecord.matched(
+      sourceId: 'quark',
+      workKey: 'quark|work|series',
+      workRootId: 'series',
+      workRootPath: '/剧',
+      remoteName: '原始剧名',
+      metadata: metadata,
+      posterCachePath: 'root.jpg',
+      checkedAt: DateTime.utc(2026),
+    );
 
 CloudMediaIndexItem _episode(String id, String path, int episode) {
   return CloudMediaIndexItem(

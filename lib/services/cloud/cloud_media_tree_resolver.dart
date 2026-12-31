@@ -91,6 +91,11 @@ class _ResolutionContext {
     r'^(\d{1,3})[\s._-]+\S',
     unicode: true,
   );
+  static final _standaloneFeature = RegExp(
+    r'剧场版|劇場版|电影|電影|演唱[会會]|音乐会|音樂會|ライブツアー|コンサート|'
+    r'\b(?:movies?|theatrical|concert|live[ ._-]*tour)\b',
+    caseSensitive: false,
+  );
 
   void discoverConfiguredRoot(String directoryPath) {
     final directoryName = p.posix.basename(directoryPath);
@@ -689,6 +694,20 @@ class _ResolutionContext {
       );
     }
 
+    // 季度目录里也会放无集号的独立电影、演出，不能沿用整季的作品键。
+    for (final builder in builders.values) {
+      builder.episodes.removeWhere((episode) {
+        final video = episode.entry;
+        if (episode.episodeNumber != null ||
+            !_standaloneFeature.hasMatch(video.name)) {
+          return false;
+        }
+        standaloneVideos.add(video);
+        standaloneReleaseTags[_pathOf(video)] = episode.releaseTags;
+        return true;
+      });
+    }
+    builders.removeWhere((_, builder) => builder.episodes.isEmpty);
     final seasonNumbers = builders.keys.toList(growable: false)
       ..sort(_compareNumbers);
     final titleCandidates = _workTitleCandidates(
@@ -954,7 +973,8 @@ class _ResolutionContext {
           prefix.length >= 6 && directoryNames.any((name) =>
               name.replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim().startsWith('$prefix '));
       if (!related ||
-          RegExp(r'剧场版|劇場版|电影|電影|最终话|最終話|剪辑|movie|theatrical|director.?s cut',
+          _standaloneFeature.hasMatch(stem) ||
+          RegExp(r'最终话|最終話|剪辑|director.?s cut',
               caseSensitive: false).hasMatch(stem)) {
         return false;
       }

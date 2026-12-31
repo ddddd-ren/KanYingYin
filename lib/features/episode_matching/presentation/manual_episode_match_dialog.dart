@@ -17,10 +17,13 @@ final class ManualEpisodeMatchDialog<TResult> extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onSave,
+    this.workChanges,
   });
 
   final ManualEpisodeMatchController controller;
   final ManualEpisodeSaveCallback onSave;
+  final List<String> Function(TmdbMetadata, List<ManualEpisodeAssignment>)?
+      workChanges;
 
   @override
   State<ManualEpisodeMatchDialog<TResult>> createState() =>
@@ -30,6 +33,7 @@ final class ManualEpisodeMatchDialog<TResult> extends StatefulWidget {
 final class _ManualEpisodeMatchDialogState<TResult>
     extends State<ManualEpisodeMatchDialog<TResult>> {
   bool _saving = false;
+  bool _confirming = false;
   String? _saveError;
 
   @override
@@ -64,30 +68,88 @@ final class _ManualEpisodeMatchDialogState<TResult>
 
   Future<void> _save() async {
     final seasonNumber = widget.controller.selectedSeasonNumber;
-    if (_saving || seasonNumber == null || !widget.controller.canComplete) {
+    if (_confirming ||
+        _saving ||
+        seasonNumber == null ||
+        !widget.controller.canComplete) {
       return;
     }
-    setState(() {
-      _saving = true;
-      _saveError = null;
-    });
     try {
-      await widget.onSave(
-        widget.controller.metadata,
-        seasonNumber,
-        widget.controller.assignments,
-      );
+      final metadata = widget.controller.metadata;
+      final assignments = widget.controller.assignments;
+      final changes = widget.workChanges?.call(metadata, assignments);
+      if (changes != null && changes.isNotEmpty) {
+        _confirming = true;
+        try {
+          final confirmed =
+              await _confirmWorkChange(metadata, changes, assignments.length);
+          if (!mounted || !confirmed) return;
+        } finally {
+          _confirming = false;
+        }
+      }
+      setState(() {
+        _saving = true;
+        _saveError = null;
+      });
+      await widget.onSave(metadata, seasonNumber, assignments);
       if (mounted) Navigator.of(context).pop<TResult>();
     } on Object catch (error) {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _saveError = error.toString().replaceFirst(
-              RegExp(r'^\w+(?:Error|Exception):\s*'),
-              '',
-            );
+        _saveError = error is StateError
+            ? error.message
+            : error.toString().replaceFirst(
+                  RegExp(r'^\w+(?:Error|Exception):\s*'),
+                  '',
+                );
       });
     }
+  }
+
+  Future<bool> _confirmWorkChange(
+    TmdbMetadata metadata,
+    List<String> changes,
+    int total,
+  ) async {
+    return await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('确认更换作品'),
+            scrollable: true,
+            content: SizedBox(
+              width: 480,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (total > changes.length) Text('本次共保存 $total 个文件的匹配结果。'),
+                  Text('将以下 ${changes.length} 个文件改为《${metadata.title}》'
+                      '（TMDB ${metadata.id}），并替换这些文件原有的匹配规则。'),
+                  const SizedBox(height: 12),
+                  for (final change in changes)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(change,
+                          style: Theme.of(context).textTheme.bodySmall),
+                    ),
+                  const Text('未选择的文件和网盘原文件不会改变。'),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('返回检查'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('确认更换'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
   }
 
   @override

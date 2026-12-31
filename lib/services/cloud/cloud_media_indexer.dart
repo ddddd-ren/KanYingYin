@@ -8,6 +8,7 @@ import 'package:kanyingyin/modules/cloud/cloud_episode_match_rule.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_tree.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
+import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/modules/media/media_name_analysis.dart';
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 import 'package:kanyingyin/repositories/cloud_episode_match_rule_repository.dart';
@@ -523,9 +524,10 @@ class CloudMediaIndexer {
       final episodeIdentity = resolvedEpisode?.episode;
       final hasEpisodeEvidence = episodeIdentity != null ||
           (pathMatch.isEpisode && !trustStandaloneWork);
-      final isSpecial = episodeIdentity?.seasonNumber == 0 ||
-          pathMatch.seasonNumber == 0 ||
-          TmdbEpisodeMatcher.isSpecial(entry.remotePath);
+      final isSpecial = !trustStandaloneWork &&
+          (episodeIdentity?.seasonNumber == 0 ||
+              pathMatch.seasonNumber == 0 ||
+              TmdbEpisodeMatcher.isSpecial(entry.remotePath));
       final standaloneReleaseTags =
           standaloneWork?.releaseTagsFor(entry) ?? const MediaReleaseTags();
       items[normalizedPath] = CloudMediaIndexItem(
@@ -571,12 +573,31 @@ class CloudMediaIndexer {
       final old = previousByPath[path];
       final current = items[path]!;
       if (old == null || old.remoteId != current.remoteId) continue;
-      if (current.absoluteEpisodeNumber != null &&
+      // 逐文件拆分的作品以同来源、同路径和同远端 ID 为界，重扫只更新文件信息。
+      if (old.hasIndependentBinding) {
+        items[path] = old.copyWith(
+          size: current.size,
+          modifiedAt: current.modifiedAt,
+          subtitleRefs: current.subtitleRefs,
+          releaseTags: current.releaseTags,
+          recognitionVersion: CloudMediaIndexItem.currentRecognitionVersion,
+        );
+        continue;
+      }
+      if (!old.manualEpisodeOverride &&
+          current.absoluteEpisodeNumber != null &&
           current.workKey != old.workKey) {
         continue;
       }
+      final staleType = old.needsRecognitionRefresh &&
+          (current.mediaType == CloudMediaType.movie ||
+              old.mediaType == CloudMediaType.special &&
+                  current.mediaType != CloudMediaType.special &&
+                  TmdbEpisodeMatcher.isMixedCollection(
+                      p.posix.basename(p.posix.dirname(path))));
       final keepSeason = old.manualEpisodeOverride ||
-          (current.workKey == old.workKey &&
+          (!staleType &&
+              current.workKey == old.workKey &&
               old.absoluteEpisodeNumber == current.absoluteEpisodeNumber &&
               (current.absoluteEpisodeNumber != null ||
                   (old.tmdbId != null &&
@@ -623,6 +644,7 @@ class CloudMediaIndexer {
         final item = items[path];
         if (rule == null ||
             item == null ||
+            item.hasIndependentBinding ||
             item.manualEpisodeOverride ||
             item.tmdbId != null ||
             !rule.accepts(entry.remotePath)) {
@@ -666,10 +688,15 @@ class CloudMediaIndexer {
           remoteId: item.remoteId,
           remotePath: item.remotePath,
         )];
+        final previousItem = previousByPath[entry.key];
         if (rule == null ||
-            (previousByPath[entry.key]?.remoteId == item.remoteId &&
-                previousByPath[entry.key]?.tmdbId != null &&
-                previousByPath[entry.key]?.tmdbId != rule.tmdbId)) {
+            rule.mediaType != TmdbMediaType.tv ||
+            item.hasIndependentBinding ||
+            (previousItem != null &&
+                previousItem.remoteId == item.remoteId &&
+                previousItem.tmdbId != null &&
+                (previousItem.tmdbId != rule.tmdbId ||
+                    previousItem.mediaType == CloudMediaType.movie))) {
           continue;
         }
         episodeRulesApplied = true;
@@ -747,6 +774,7 @@ class CloudMediaIndexer {
         fingerprints,
         directoryEntries,
         roots,
+        scanBaseline: previous.items,
       );
     }
     final changes = _buildChanges(previous.items, items.values, failedPaths);

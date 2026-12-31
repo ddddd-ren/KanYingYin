@@ -30,6 +30,7 @@ class TmdbMatchDialog<TResult> extends StatefulWidget {
     required this.initialOptions,
     required this.onSearch,
     required this.onApply,
+    this.fixedMediaTypeMode,
     this.onIdentify,
     this.errorMessageBuilder,
   });
@@ -40,6 +41,7 @@ class TmdbMatchDialog<TResult> extends StatefulWidget {
   final TmdbScrapeOptions initialOptions;
   final TmdbMatchSearchCallback onSearch;
   final TmdbMatchApplyCallback<TResult> onApply;
+  final TmdbMediaTypeMode? fixedMediaTypeMode;
   final TmdbMatchIdentifyCallback? onIdentify;
   final String Function(Object error)? errorMessageBuilder;
 
@@ -50,12 +52,14 @@ class TmdbMatchDialog<TResult> extends StatefulWidget {
 
 class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
   late final TextEditingController _titleController;
+  late final TextEditingController _tmdbIdController;
   late final TextEditingController _yearController;
   late TmdbMediaTypeMode _mediaTypeMode;
   late TmdbScrapeOptions _options;
   TmdbPreparedSearchOutcome? _outcome;
   TmdbRankedCandidate? _selected;
   String? _titleError;
+  String? _tmdbIdError;
   String? _yearError;
   String? _operationError;
   var _searching = false;
@@ -68,12 +72,13 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
   void initState() {
     super.initState();
     _titleController = TextEditingController(text: widget.draft.searchTitle);
+    _tmdbIdController = TextEditingController();
     _yearController = TextEditingController(
       text: widget.draft.year?.toString() ?? '',
     );
-    _mediaTypeMode = widget.draft.mediaTypeMode;
+    _mediaTypeMode = widget.fixedMediaTypeMode ?? widget.draft.mediaTypeMode;
     _options = widget.initialOptions.copyWith(
-      mediaTypeMode: widget.draft.mediaTypeMode,
+      mediaTypeMode: _mediaTypeMode,
     );
   }
 
@@ -81,6 +86,7 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
   void dispose() {
     _requestGeneration++;
     _titleController.dispose();
+    _tmdbIdController.dispose();
     _yearController.dispose();
     super.dispose();
   }
@@ -88,32 +94,51 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
   Future<void> _search() async {
     if (_searching || _saving) return;
     final query = _titleController.text.trim();
+    final tmdbIdText = _tmdbIdController.text.trim();
+    final tmdbId = tmdbIdText.isEmpty ? null : int.tryParse(tmdbIdText);
     final yearText = _yearController.text.trim();
     final year = yearText.isEmpty ? null : int.tryParse(yearText);
-    final invalidYear = yearText.isNotEmpty &&
+    final invalidYear = tmdbId == null &&
+        yearText.isNotEmpty &&
         (yearText.length != 4 || year == null || year < 1000 || year > 9999);
-    if (query.isEmpty || invalidYear) {
+    final invalidTmdbId =
+        tmdbIdText.isNotEmpty && (tmdbId == null || tmdbId <= 0);
+    final mediaTypeMode = widget.fixedMediaTypeMode ?? _mediaTypeMode;
+    if (invalidTmdbId ||
+        invalidYear ||
+        (query.isEmpty && tmdbIdText.isEmpty) ||
+        (tmdbId != null && mediaTypeMode == TmdbMediaTypeMode.auto)) {
       setState(() {
-        _titleError = query.isEmpty ? '请输入搜索词' : null;
+        _titleError =
+            query.isEmpty && tmdbIdText.isEmpty ? '请输入搜索词或 TMDB ID' : null;
+        _tmdbIdError = invalidTmdbId
+            ? '请输入大于 0 的 TMDB ID'
+            : tmdbId != null && mediaTypeMode == TmdbMediaTypeMode.auto
+                ? '按 ID 搜索时请先选择电影或电视剧 / 综艺'
+                : null;
         _yearError = invalidYear ? '请输入四位年份' : null;
       });
       return;
     }
     final generation = ++_requestGeneration;
-    final effectiveOptions = _options.copyWith(mediaTypeMode: _mediaTypeMode);
     setState(() {
       _titleError = null;
+      _tmdbIdError = null;
       _yearError = null;
       _operationError = null;
       _searching = true;
       _selected = null;
     });
     try {
+      final effectiveOptions = _options.copyWith(
+        mediaTypeMode: mediaTypeMode,
+      );
       final outcome = await widget.onSearch(
         TmdbPreparedSearchRequest(
           queryTitle: query,
           queryYear: year,
-          mediaTypeMode: _mediaTypeMode,
+          queryTmdbId: tmdbId,
+          mediaTypeMode: mediaTypeMode,
           options: effectiveOptions,
           skipVisionAssist: _identifiedByVision,
         ),
@@ -134,9 +159,14 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
   Future<void> _identify() async {
     final identify = widget.onIdentify;
     if (identify == null || _identifying || _searching || _saving) return;
+    if (_tmdbIdController.text.trim().isNotEmpty) {
+      setState(() => _operationError = '按 TMDB ID 查询时请直接搜索');
+      return;
+    }
     final previousTitle = _titleController.text;
     final previousYear = _yearController.text;
     final previousType = _mediaTypeMode;
+    final previousTmdbId = _tmdbIdController.text;
     final generation = _requestGeneration;
     setState(() {
       _identifying = true;
@@ -148,7 +178,8 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
       if (generation != _requestGeneration ||
           _titleController.text != previousTitle ||
           _yearController.text != previousYear ||
-          _mediaTypeMode != previousType) {
+          _mediaTypeMode != previousType ||
+          _tmdbIdController.text != previousTmdbId) {
         return;
       }
       if (suggestion == null) {
@@ -158,7 +189,8 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
       _titleController.text = suggestion.title;
       _yearController.text = suggestion.year?.toString() ?? '';
       _identifiedByVision = true;
-      if (_mediaTypeMode == widget.draft.mediaTypeMode) {
+      if (widget.fixedMediaTypeMode == null &&
+          _mediaTypeMode == widget.draft.mediaTypeMode) {
         if (suggestion.mediaType == 'tv') {
           _mediaTypeMode = TmdbMediaTypeMode.tv;
         }
@@ -346,6 +378,21 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
           },
           onSubmitted: (_) => _search(),
         ),
+        const SizedBox(height: 10),
+        TextField(
+          key: const ValueKey<String>('tmdb-search-id'),
+          controller: _tmdbIdController,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(
+            labelText: 'TMDB ID（可选）',
+            helperText: '填写后按 ID 直接读取详情',
+            errorText: _tmdbIdError,
+          ),
+          onChanged: (_) {
+            if (_tmdbIdError != null) setState(() => _tmdbIdError = null);
+          },
+          onSubmitted: (_) => _search(),
+        ),
         if (widget.onIdentify != null) ...[
           const SizedBox(height: 10),
           Align(
@@ -365,30 +412,41 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
           ),
         ],
         const SizedBox(height: 14),
-        DropdownButtonFormField<TmdbMediaTypeMode>(
-          key: const ValueKey<String>('tmdb-media-type'),
-          initialValue: _mediaTypeMode,
-          decoration: const InputDecoration(labelText: '媒体类型'),
-          items: const [
-            DropdownMenuItem(
-              value: TmdbMediaTypeMode.auto,
-              child: Text('自动判断'),
-            ),
-            DropdownMenuItem(
-              value: TmdbMediaTypeMode.movie,
-              child: Text('电影'),
-            ),
-            DropdownMenuItem(
-              value: TmdbMediaTypeMode.tv,
-              child: Text('电视剧 / 综艺'),
-            ),
-          ],
-          onChanged: _searching || _saving
-              ? null
-              : (value) {
-                  if (value != null) setState(() => _mediaTypeMode = value);
-                },
-        ),
+        if (widget.fixedMediaTypeMode case final fixedMode?)
+          InputDecorator(
+            decoration: const InputDecoration(labelText: '媒体类型'),
+            child: Text(_mediaTypeLabel(fixedMode)),
+          )
+        else
+          DropdownButtonFormField<TmdbMediaTypeMode>(
+            key: const ValueKey<String>('tmdb-media-type'),
+            initialValue: _mediaTypeMode,
+            decoration: const InputDecoration(labelText: '媒体类型'),
+            items: const [
+              DropdownMenuItem(
+                value: TmdbMediaTypeMode.auto,
+                child: Text('自动判断'),
+              ),
+              DropdownMenuItem(
+                value: TmdbMediaTypeMode.movie,
+                child: Text('电影'),
+              ),
+              DropdownMenuItem(
+                value: TmdbMediaTypeMode.tv,
+                child: Text('电视剧 / 综艺'),
+              ),
+            ],
+            onChanged: _searching || _saving
+                ? null
+                : (value) {
+                    if (value != null) {
+                      setState(() {
+                        _mediaTypeMode = value;
+                        _tmdbIdError = null;
+                      });
+                    }
+                  },
+          ),
         const SizedBox(height: 14),
         TextField(
           key: const ValueKey<String>('tmdb-year'),
@@ -670,6 +728,12 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
       ),
     );
   }
+
+  static String _mediaTypeLabel(TmdbMediaTypeMode mode) => switch (mode) {
+        TmdbMediaTypeMode.movie => '电影',
+        TmdbMediaTypeMode.tv => '电视剧 / 综艺',
+        TmdbMediaTypeMode.auto => '自动判断',
+      };
 
   static String _errorMessage(Object error) {
     final text = error.toString();

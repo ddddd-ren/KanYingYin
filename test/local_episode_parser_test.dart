@@ -4,6 +4,27 @@ import 'package:kanyingyin/services/local_episode_parser.dart';
 void main() {
   final parser = LocalEpisodeParser();
 
+  test('演出文件的画质与宽高不作集号，保留明确的三位集号', () {
+    const title = '[DAY][侍戦隊シンケンジャー　ファイナルライブツアー２０１０]';
+    for (final token in ['480P', '720p', '852x480', '852 × 480', '576i']) {
+      final name = '$title[WEBrip][$token][X264 FLAC].mkv';
+      expect(parser.parse(name), isNull, reason: name);
+      expect(parser.parse('演出 - $token.mkv'), isNull, reason: token);
+      final episode = parser.parse('作品 S01E480 [$token].mkv');
+      expect(episode?.episodeNumber, 480, reason: token);
+      expect(episode?.resolution, isNotNull, reason: token);
+    }
+  });
+
+  test('混合目录不标记整季为 OVA，文件内的 OVA 仍生效', () {
+    const root = r'D:\动漫\[DBD-Raws][魔神英雄传][01-45TV全集+OVA][1080P]';
+    final tv = parser.parse('$root\\[DBD-Raws][魔神英雄传][20][1080P].mkv');
+    expect(tv?.episodeNumber, 20);
+    expect(tv?.seasonNumber, isNot(0));
+    final ova = parser.parse('$root\\[DBD-Raws][魔神英雄传][OVA][02].mkv');
+    expect((ova?.seasonNumber, ova?.episodeNumber), (0, 2));
+  });
+
   test('LocalEpisodeParser parses SxxExx names', () {
     final info = parser.parse('Frieren S01E12 The Real Hero.mkv');
 

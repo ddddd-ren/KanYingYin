@@ -6,6 +6,40 @@ import 'package:kanyingyin/features/episode_matching/presentation/manual_episode
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 
 void main() {
+  testWidgets('更换作品列出影响文件，返回检查不会保存，确认后只保存一次', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(380, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final controller = _controller();
+    var saved = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: ManualEpisodeMatchDialog<void>(
+        controller: controller,
+        workChanges: (_, assignments) => [
+          for (final assignment in assignments)
+            '/作品/${assignment.resourceId}.mkv（原 TMDB 剧集 19612）',
+        ],
+        onSave: (_, __, ___) async => saved++,
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1 个文件'), findsOneWidget);
+    expect(find.textContaining('TMDB 196285'), findsOneWidget);
+    expect(find.textContaining('video-1.mkv'), findsOneWidget);
+    expect(saved, 0);
+    await tester.tap(find.text('返回检查'));
+    await tester.pumpAndSettle();
+    expect(saved, 0);
+    expect(find.text('匹配剧集'), findsOneWidget);
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认更换'));
+    await tester.pumpAndSettle();
+    expect(saved, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('窄屏切换第 0 季失败可以重试，错误在对话框内展示', (tester) async {
     await tester.binding.setSurfaceSize(const Size(380, 640));
     addTearDown(() => tester.binding.setSurfaceSize(null));

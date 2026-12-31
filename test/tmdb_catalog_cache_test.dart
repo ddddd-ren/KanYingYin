@@ -8,6 +8,7 @@ import 'package:kanyingyin/services/tmdb/tmdb_catalog_cache.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client_capabilities.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_engine.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 
 void main() {
   test('按完整目录抓取含特别篇的所有季，合并并发请求，失败和缺集只重试当季', () async {
@@ -17,7 +18,7 @@ void main() {
     final engine = TmdbScrapeEngine(client: client);
     final details = _show({for (var i = 0; i < 8; i++) i: 1});
     final results = await Future.wait([
-      engine.hydrateSeasons(details, seasonNumbers: [1, 9]),
+      engine.hydrateSeasons(details, seasonNumbers: [1, 7]),
       engine.hydrateSeasons(details),
     ]);
     expect(client.requests.map((item) => item.$2),
@@ -52,6 +53,42 @@ void main() {
     expect(client.requests.map((item) => item.$2), [0, 2]);
     expect(hydrated.seasons.first.seasonNumber, 0);
     expect(hydrated.seasons.last.needsRetry, isTrue);
+  });
+
+  test('目录摘要已有季度时仍补抓文件识别出的缺失季度', () async {
+    final client = _CatalogClient();
+    final engine = TmdbScrapeEngine(client: client);
+
+    final hydrated = await engine.hydrateSeasons(
+      _show({1: 1}),
+      seasonNumbers: const <int>[2],
+    );
+
+    expect(client.requests.map((item) => item.$2), [1, 2]);
+    expect(hydrated.seasons.map((season) => season.seasonNumber), [1, 2]);
+    expect(hydrated.seasons.last.episodes, hasLength(1));
+  });
+
+  test('作品识别出的缺失季度详情失败后可单季重试', () async {
+    final client = _CatalogClient()..failing.add(2);
+    final engine = TmdbScrapeEngine(client: client);
+    const subject = TmdbScrapeSubject(
+      stableKey: 'cloud-work',
+      titleCandidates: <String>['测试剧'],
+      seasonNumbers: <int>{2},
+    );
+
+    final partial =
+        await engine.hydrateSeasons(_show({1: 1}), subject: subject);
+    expect(partial.seasons.map((season) => season.seasonNumber), [1, 2]);
+    expect(partial.seasons.last.needsRetry, isTrue);
+
+    client.failing.clear();
+    final retried =
+        await engine.hydrateSeasons(_show({1: 1}), subject: subject);
+    expect(client.requests.map((item) => item.$2), [1, 2, 2]);
+    expect(retried.seasons.last.needsRetry, isFalse);
+    expect(retried.seasons.last.episodes, hasLength(1));
   });
 
   test('官方空季无需重试，集数变化只刷新变化的季，语言与作品相互隔离', () async {

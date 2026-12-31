@@ -82,6 +82,7 @@ Future<void> openLocalEpisodeTmdbDialog({
           episode.id,
           TmdbPreparedSearchRequest(
             queryTitle: request.queryTitle,
+            queryTmdbId: request.queryTmdbId,
             queryYear: request.queryYear,
             mediaTypeMode: request.mediaTypeMode,
             options: request.options,

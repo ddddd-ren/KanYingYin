@@ -498,7 +498,7 @@ class TmdbClient
   }) async {
     final primary = await _detailsForLanguage(id, mediaType, language);
     if (language == 'en-US') {
-      return primary;
+      return _completeOriginalLanguagePoster(primary, language);
     }
     TmdbMetadata fallback;
     try {
@@ -506,9 +506,9 @@ class TmdbClient
       fallback = await _detailsForLanguage(id, mediaType, 'en-US');
     } on Object {
       // 中文详情已经可用时，英文补充失败不能阻断本地播放和刮削。
-      return primary;
+      return _completeOriginalLanguagePoster(primary, language);
     }
-    return primary.copyWith(
+    final merged = primary.copyWith(
       title: _hasText(primary.title) ? primary.title : fallback.title,
       aliases: _titleAliases(
           primary.title, fallback.title, primary.aliases, fallback.aliases),
@@ -527,6 +527,37 @@ class TmdbClient
       popularity: primary.popularity ?? fallback.popularity,
       voteCount: primary.voteCount ?? fallback.voteCount,
     );
+    return _completeOriginalLanguagePoster(merged, language);
+  }
+
+  Future<TmdbMetadata> _completeOriginalLanguagePoster(
+    TmdbMetadata metadata,
+    String requestedLanguage,
+  ) async {
+    if (_hasText(metadata.posterUrl)) return metadata;
+    final originalLanguage = metadata.originalLanguage?.trim();
+    if (!_hasText(originalLanguage) ||
+        originalLanguage!.toLowerCase() ==
+            requestedLanguage.split('-').first.toLowerCase()) {
+      return metadata;
+    }
+    try {
+      final original = await _detailsForLanguage(
+        metadata.id,
+        metadata.mediaType,
+        originalLanguage,
+      );
+      if (_hasText(original.posterUrl)) {
+        return metadata.copyWith(posterUrl: original.posterUrl);
+      }
+    } on Object catch (error) {
+      // 原语言海报是可选补充，查询失败不应中断已经读取成功的详情。
+      AppLogger().w(
+        'TMDB: 原语言海报补充失败 id=${metadata.id} '
+        'errorType=${error.runtimeType}',
+      );
+    }
+    return metadata;
   }
 
   Future<TmdbSeasonMetadata> _seasonDetailsForLanguage(

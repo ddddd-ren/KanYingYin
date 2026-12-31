@@ -15,6 +15,7 @@ import 'package:kanyingyin/repositories/cloud_work_tmdb_repository.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_search.dart';
 import 'package:kanyingyin/services/cloud/cloud_background_work.dart';
 import 'package:kanyingyin/services/cloud/cloud_work_tmdb_service.dart';
+import 'package:kanyingyin/services/cloud/cloud_work_selection.dart';
 import 'package:kanyingyin/services/local_episode_parser.dart';
 import 'package:kanyingyin/services/media_name_analyzer.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_matcher.dart';
@@ -239,6 +240,7 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
   ) {
     final migrations = <CloudWorkTmdbRecord>[];
     for (final work in works) {
+      if (work.workKey.startsWith('${work.sourceId}|work|bound-')) continue;
       final existing = _records[work.workKey];
       if (existing?.status == CloudWorkTmdbStatus.matched ||
           existing?.status == CloudWorkTmdbStatus.conflict) {
@@ -260,6 +262,7 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
       final candidates = stored.where((record) {
         final metadata = record.metadata;
         if (record.workKey == work.workKey ||
+            record.workKey.startsWith('${work.sourceId}|work|bound-') ||
             record.status != CloudWorkTmdbStatus.matched ||
             metadata?.mediaType != expectedMediaType) {
           return false;
@@ -472,7 +475,8 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
               : current.posterCachePath,
         );
     try {
-      await _repository.upsert(updated);
+      await _repository.patchRecords({work.workKey: updated},
+          originals: {work.workKey: current});
       _records[work.workKey] = updated;
       _markRecordsChanged();
       notifyListeners();
@@ -569,7 +573,8 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
     final updated =
         current.withMetadata(metadata.copyWith(imageOverride: override));
     try {
-      await _repository.upsert(updated);
+      await _repository.patchRecords({work.workKey: updated},
+          originals: {work.workKey: current});
       _records[work.workKey] = updated;
       _markRecordsChanged();
       notifyListeners();
@@ -740,6 +745,33 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
     return selectCandidate(work, candidate.metadata, options: options);
   }
 
+  Future<CloudWorkTmdbSelectionOutcome> selectFiles(
+    CloudWorkSelection selection,
+    TmdbMetadata candidate, {
+    required TmdbScrapeOptions options,
+    required bool Function() isCurrent,
+    bool alreadyMapped = false,
+  }) {
+    final apiKey = _requiredApiKey();
+    final work = selection.forCandidate(candidate);
+    return _tracked(work, () async {
+      final service = await _serviceFor(apiKey);
+      final outcome = await service.selectFiles(
+        selection,
+        candidate,
+        isCurrent: isCurrent,
+        alreadyMapped: alreadyMapped,
+        options: options,
+      );
+      if (isCurrent()) {
+        _records[work.workKey] = outcome.record;
+        _markRecordsChanged();
+        notifyListeners();
+      }
+      return outcome;
+    });
+  }
+
   Future<CloudWorkTmdbSelectionOutcome> selectCandidate(
     CloudWorkIdentity work,
     TmdbMetadata candidate, {
@@ -775,7 +807,10 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
       roots[path] = (roots[path] ?? 0) + 1;
     }
     for (final work in works) {
-      if (_records.containsKey(work.workKey)) continue;
+      if (_records.containsKey(work.workKey) ||
+          work.workKey.startsWith('$sourceId|work|bound-')) {
+        continue;
+      }
       final rootPath = _normalizePath(work.root.remotePath);
       final files = {
         for (final entry in [
@@ -793,7 +828,11 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
                   work.seasons.expand((season) => season.remoteDirectories)
                       .any((directory) => _normalizePath(directory.remotePath) == path));
         }
-        if (!files.contains((path, record.remoteId))) return false;
+        // 旧单文件记录不能凭所在目录升级成其他分集的整剧绑定。
+        if (!files.contains((path, record.remoteId)) ||
+            (files.length > 1 && record.mediaType == TmdbMediaType.movie)) {
+          return false;
+        }
         return !work.usesAbsoluteNumbers ||
             (record.mediaType == TmdbMediaType.tv &&
                 work.titleCandidates.map(_normalizeTitle)

@@ -45,6 +45,11 @@ class MediaNameAnalyzer {
     caseSensitive: false,
     unicode: true,
   );
+  static final directorySeasonPattern = RegExp(
+    r'(?<![a-z0-9])(?:season|s)[ ._-]*(\d{1,2})(?![a-z0-9])|'
+    r'第\s*([零〇一二两三四五六七八九十百\d]+)\s*[季部]',
+    caseSensitive: false,
+  );
   static final RegExp _chineseEpisodePattern = RegExp(
     r'第\s*([零〇一二两三四五六七八九十\d]{1,4})'
     r'(?:\s*[-~至]\s*([零〇一二两三四五六七八九十\d]{1,4}))?'
@@ -72,9 +77,14 @@ class MediaNameAnalyzer {
     r'^(.+?[A-Za-z\u3400-\u9FFF])(\d{2})$',
     unicode: true,
   );
+  static const _dimensions =
+      r'\d{3,4}\s*[x×]\s*\d{3,4}|\d{3,4}[pi](?:\d{2,3})?';
+  static final RegExp _videoDimensions = RegExp(
+    '(?<![a-z0-9])(?:$_dimensions)(?![a-z0-9])',
+    caseSensitive: false,
+  );
   static final RegExp _resolutionPattern = RegExp(
-    r'(?<![A-Za-z0-9])(360p|480p|576p|720p|1080p|1440p|2160p|4K|8K|UHD|'
-    r'3840\s*[x×]\s*2160|2160\s*[x×]\s*3840)(?![A-Za-z0-9])',
+    '(?<![a-z0-9])($_dimensions|4K|8K|UHD)(?![a-z0-9])',
     caseSensitive: false,
   );
   static final RegExp _sourcePattern = RegExp(
@@ -174,8 +184,9 @@ class MediaNameAnalyzer {
 
     final releaseTags = _releaseTags(normalized);
     final contentHint = _contentHint(normalized);
+    final episodeText = withoutVideoDimensions(normalized);
     final sharedEpisode = _episodeNameParser.parse(
-      normalized,
+      episodeText,
       isDirectory: isDirectory,
     );
     final transparentDirectory =
@@ -184,10 +195,12 @@ class MediaNameAnalyzer {
     final seasonEpisode = _seasonEpisodePattern.firstMatch(normalized);
     final chineseSeasonEpisode =
         _chineseSeasonEpisodePattern.firstMatch(normalized);
-    final season = _seasonPattern.firstMatch(normalized);
+    final season = isDirectory && isMultiSeasonDirectory(normalized)
+        ? null
+        : _seasonPattern.firstMatch(normalized);
     final chineseEpisode = _chineseEpisodePattern.firstMatch(normalized);
-    final englishEpisode = _englishEpisodePattern.firstMatch(normalized);
-    final delimitedEpisode = _delimitedEpisodePattern.firstMatch(normalized);
+    final englishEpisode = _englishEpisodePattern.firstMatch(episodeText);
+    final delimitedEpisode = _delimitedEpisodePattern.firstMatch(episodeText);
     final bracketedEpisode = _bracketedEpisodePattern.firstMatch(normalized);
     final standaloneEpisode = _standaloneEpisodePattern.firstMatch(normalized);
     final hasExplicitEpisode = seasonEpisode != null ||
@@ -278,6 +291,31 @@ class MediaNameAnalyzer {
       },
       evidence: evidence,
     );
+  }
+
+  static String withoutVideoDimensions(String value) =>
+      value.replaceAll(_videoDimensions, ' ');
+
+  // 合季目录中的多个季号只说明收录范围，不能当作单个文件的季度。
+  static bool isMultiSeasonDirectory(String name) {
+    int? first;
+    for (final match in directorySeasonPattern.allMatches(name)) {
+      final season = EpisodeNameParser.parseNumber(match[1] ?? match[2]);
+      if (season == null) continue;
+      first ??= season;
+      if (first != season) return true;
+    }
+    return false;
+  }
+
+  static String? dimensionForNumber(String value, int number) {
+    for (final match in _videoDimensions.allMatches(value)) {
+      final tag = match[0]!;
+      if (tag.split(RegExp(r'\D+')).any((n) => int.tryParse(n) == number)) {
+        return tag;
+      }
+    }
+    return null;
   }
 
   String cleanReleaseTokens(String value) {

@@ -9,6 +9,7 @@ import 'package:kanyingyin/modules/cloud/cloud_file_entry.dart';
 import 'package:kanyingyin/modules/cloud/cloud_resource_tmdb_record.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_card_view_data.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_collection.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_group_poster.dart';
 import 'package:kanyingyin/pages/local/tmdb_match_sheet.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
@@ -23,6 +24,7 @@ Future<CloudFileEntry?> showCloudResourceEpisodeSheet({
   String? initialVersionKey,
   CloudResourceMediaGroup Function()? groupProvider,
   Listenable? groupListenable,
+  ValueChanged<CloudFileEntry>? onRematchVideo,
   Set<String> subtitleVideoKeys = const <String>{},
   String sourceName = '',
   AppPlatformCapabilities? capabilities,
@@ -45,6 +47,7 @@ Future<CloudFileEntry?> showCloudResourceEpisodeSheet({
           sourceId: sourceId,
           group: currentGroup,
           initialVersionKey: initialVersionKey,
+          onRematchVideo: onRematchVideo,
           subtitleVideoKeys: subtitleVideoKeys,
           sourceName: sourceName,
           capabilities: capabilities,
@@ -72,6 +75,7 @@ class _CloudResourceEpisodeSheet extends StatefulWidget {
     required this.sourceId,
     required this.group,
     this.initialVersionKey,
+    this.onRematchVideo,
     required this.subtitleVideoKeys,
     required this.sourceName,
     required this.capabilities,
@@ -83,6 +87,7 @@ class _CloudResourceEpisodeSheet extends StatefulWidget {
   final String sourceId;
   final CloudResourceMediaGroup group;
   final String? initialVersionKey;
+  final ValueChanged<CloudFileEntry>? onRematchVideo;
   final Set<String> subtitleVideoKeys;
   final String sourceName;
   final AppPlatformCapabilities? capabilities;
@@ -100,6 +105,7 @@ class _CloudResourceEpisodeSheetState
   final Map<int?, String> _selectedVersionKeys = <int?, String>{};
   String get sourceId => widget.sourceId;
   CloudResourceMediaGroup get group => widget.group;
+  ValueChanged<CloudFileEntry>? get onRematchVideo => widget.onRematchVideo;
   Set<String> get subtitleVideoKeys => widget.subtitleVideoKeys;
   String get sourceName => widget.sourceName;
   AppPlatformCapabilities? get capabilities => widget.capabilities;
@@ -475,12 +481,29 @@ class _CloudResourceEpisodeSheetState
             Text('共享自${video.sharedFromVersionLabel ?? '其他版本'}'),
         ],
       ),
-      trailing: hasSubtitle
-          ? const Tooltip(
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (hasSubtitle)
+            const Tooltip(
               message: '有字幕',
               child: Icon(Icons.closed_caption_outlined),
-            )
-          : null,
+            ),
+          if (onRematchVideo != null)
+            PopupMenuButton<String>(
+              tooltip: '单视频操作',
+              onSelected: (action) {
+                if (action == 'rematch') onRematchVideo?.call(video);
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'rematch',
+                  child: Text('重新刮削此视频'),
+                ),
+              ],
+            ),
+        ],
+      ),
       onTap: isTv ? null : () => Navigator.of(context).pop(video),
     );
     if (!isTv) return tile;
@@ -496,23 +519,11 @@ class _CloudResourceEpisodeSheetState
     CloudResourceSeasonGroup season,
     TvImageDecodeSize? decodeSize,
   ) {
-    final seasonNumber = group.seasonNumber ?? season.seasonNumber;
-    final posterOverride = group.workRecord?.metadata?.imageOverride
-            .posterForSeason(seasonNumber) ??
-        group.record?.imageOverride.posterForSeason(seasonNumber);
+    final poster = cloudGroupPoster(group,
+        season: season.metadata, seasonNumber: season.seasonNumber);
     return CloudPosterImage(
-      cachePath: posterOverride == null
-          ? season.metadata?.posterCachePath ??
-              group.workRecord?.posterCachePath ??
-              group.record?.posterCachePath
-          : null,
-      url: TmdbMatchSheet.imageUrl(
-        posterOverride ??
-            season.metadata?.posterUrl ??
-            group.workRecord?.metadata?.posterUrl ??
-            group.record?.posterUrl,
-        size: 'w500',
-      ),
+      cachePath: poster.cachePath,
+      url: TmdbMatchSheet.imageUrl(poster.url, size: 'w500'),
       fit: BoxFit.cover,
       cacheWidth: decodeSize?.width,
       cacheHeight: decodeSize?.height,

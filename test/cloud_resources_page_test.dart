@@ -207,7 +207,7 @@ CloudResourceMediaGroup _variantMediaGroup() {
   );
 }
 
-CloudResourceMediaGroup _indexedVariantMediaGroup() {
+CloudResourceMediaGroup _indexedVariantMediaGroup({required int? tmdbId}) {
   const sourceId = 'source';
   const workKey = 'source|work|duplicate-episodes';
   const root = CloudFileEntry(
@@ -266,6 +266,7 @@ CloudResourceMediaGroup _indexedVariantMediaGroup() {
           name: '$token.mkv',
           remoteName: '$token.mkv',
           displayName: '测试剧 S03E$token.mkv',
+          tmdbId: tmdbId,
           workKey: workKey,
           workRootId: root.id,
           workRootPath: root.remotePath,
@@ -583,6 +584,7 @@ void main() {
       selectedSeries: _seasonOneManualEpisodeMetadata(summaryOnly: true),
     );
     await matchController.initialize();
+    await matchController.selectSeason(1);
     matchController.assignEpisode('episode-1', 1);
 
     await controller.saveManualEpisodeAssignments(
@@ -1187,8 +1189,16 @@ void main() {
     expect(find.byType(ListTile), findsNWidgets(3));
   });
 
+  test('只有目录和画质差异、尚未确认作品的重复集号不自动拆版', () {
+    final group = _indexedVariantMediaGroup(tmdbId: null);
+    expect(group.videos, hasLength(12));
+    expect(group.versions, isEmpty);
+    expect(group.seasons.single.versions, isEmpty);
+    expect(group.videos.any((video) => video.isShared), isFalse);
+  });
+
   testWidgets('不同资源的重复集号使用索引身份且保留全部版本', (tester) async {
-    final group = _indexedVariantMediaGroup();
+    final group = _indexedVariantMediaGroup(tmdbId: 42);
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(

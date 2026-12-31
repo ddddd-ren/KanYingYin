@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_matcher.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 
@@ -27,15 +28,23 @@ class TmdbPreparedSearchRequest {
     required this.queryTitle,
     required this.mediaTypeMode,
     required this.options,
+    this.queryTmdbId,
     this.queryYear,
     this.skipVisionAssist = false,
   });
 
   final String queryTitle;
+  final int? queryTmdbId;
   final int? queryYear;
   final TmdbMediaTypeMode mediaTypeMode;
   final TmdbScrapeOptions options;
   final bool skipVisionAssist;
+
+  TmdbMediaType? get tmdbIdMediaType => switch (mediaTypeMode) {
+        TmdbMediaTypeMode.movie => TmdbMediaType.movie,
+        TmdbMediaTypeMode.tv => TmdbMediaType.tv,
+        TmdbMediaTypeMode.auto => null,
+      };
 }
 
 @immutable

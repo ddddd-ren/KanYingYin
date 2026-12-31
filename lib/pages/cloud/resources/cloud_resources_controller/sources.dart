@@ -193,8 +193,7 @@ mixin _CloudSourcesMixin on _CloudResourcesControllerBase {
             if (record.sourceId == source.id) record.workKey: record,
         };
         // 分类页可以先于网盘页打开，不能只依赖当前网盘已加载的文件记录。
-        if (fileRecords == null &&
-            items.any((item) => item.workKey?.isNotEmpty != true)) {
+        if (fileRecords == null && items.isNotEmpty) {
           try {
             fileRecords =
                 await _tmdbCoordinator?.readStoredFiles() ?? tmdbRecords;

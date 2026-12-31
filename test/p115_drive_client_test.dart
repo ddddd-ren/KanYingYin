@@ -233,12 +233,20 @@ void main() {
     queue('https://cdnfhnfile.115cdn.net/movie.mkv');
     expect(
         (await client.resolvePlayback(file)).uri.host, 'cdnfhnfile.115cdn.net');
+    queue('https://cdnfhnfdfs.115cdn.net/movie.mkv');
+    expect(
+        (await client.resolvePlayback(file)).uri.host, 'cdnfhnfdfs.115cdn.net');
     for (final url in [
       'https://cdnfhnfile.115cdn.net.example.org/a',
       'https://edge.cdnfhnfile.115cdn.net/a',
+      'https://cdnfhnfdfs.115cdn.net.example.org/a',
+      'https://edge.cdnfhnfdfs.115cdn.net/a',
       'https://cdnfhnfile.115cdn.net:8443/a',
       'https://user@cdnfhnfile.115cdn.net/a',
       'https://cdnfhnfile.115cdn.net/a#fragment',
+      'https://cdnfhnfdfs.115cdn.net:8443/a',
+      'https://user@cdnfhnfdfs.115cdn.net/a',
+      'https://cdnfhnfdfs.115cdn.net/a#fragment',
       'https://edge.115cdn.net/a',
       'https://115cdn.net.example.org/a',
       'https://fake115cdn.net/a',

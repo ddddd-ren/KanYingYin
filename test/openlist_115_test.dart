@@ -312,7 +312,11 @@ void main() {
     expect(remote.requests, isEmpty);
   });
 
-  for (final host in ['115cdn.net', 'cdnfhnfile.115cdn.net']) {
+  for (final host in [
+    '115cdn.net',
+    'cdnfhnfile.115cdn.net',
+    'cdnfhnfdfs.115cdn.net',
+  ]) {
     test('本机和服务器 OpenList 均支持 $host 原画直链与分段读取', () async {
       remote.url = 'https://$host/original.mkv?part=1';
       for (final source in [_source, _server]) {

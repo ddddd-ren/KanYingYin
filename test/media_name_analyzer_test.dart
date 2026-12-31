@@ -7,6 +7,15 @@ void main() {
   const analyzer = MediaNameAnalyzer();
 
   group('MediaNameAnalyzer', () {
+    test('尺寸标记不会经短横线分隔规则变为集号', () {
+      for (final token in ['480P', '720P', '852x480', '852 × 480']) {
+        final item = analyzer.analyze('舞台演出 - $token.mkv', isDirectory: false);
+        expect(item.role, MediaNodeRole.work, reason: token);
+        expect(item.episodeNumber, isNull, reason: token);
+        expect(item.releaseTags.resolution, isNotNull, reason: token);
+      }
+    });
+
     test('带发布规格的季度目录不产生剧名', () {
       final first = analyzer.analyze(
         '第 3 季 - 2160p WEB-DL H265 DDP 5.1 Atmos',

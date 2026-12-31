@@ -4,21 +4,48 @@ part of '../cloud_resources_controller.dart';
 mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
   Future<List<ManualEpisodeMatchItem>> manualEpisodeItemsForGroup(
     CloudResourceMediaGroup group,
+  ) async =>
+      (await _manualEpisodeSnapshot(group)).items;
+
+  Future<CloudEpisodeMatchSnapshot> _manualEpisodeSnapshot(
+    CloudResourceMediaGroup group,
   ) async {
     final source = selectedSource;
     if (source == null) throw StateError('尚未选择网盘来源');
     final resourceIds =
         group.videos.map((video) => video.id).toSet().toList(growable: false);
     if (resourceIds.isEmpty) throw StateError('当前分组没有可匹配的视频');
-    return _episodeMatchService.loadMatchItems(
+    final snapshot = await _episodeMatchService.loadSnapshot(
       sourceId: source.id,
       resourceIds: resourceIds,
       expectedSeriesName: group.seriesName,
       selectedSeasonNumber: group.seasonNumber,
     );
+    final paths = {
+      for (final item in snapshot.items) item.resourceId: item.originalPath
+    };
+    if (selectedSource?.id != source.id ||
+        group.videos.any((file) => paths[file.id] != file.remotePath)) {
+      throw StateError('网盘文件已变化，请刷新后再匹配');
+    }
+    return snapshot;
   }
 
   Future<ManualEpisodeMatchController> manualEpisodeMatchControllerForGroup({
+    required CloudResourceMediaGroup group,
+    required TmdbMetadata selectedSeries,
+  }) async =>
+      (await manualEpisodeMatchSessionForGroup(
+        group: group,
+        selectedSeries: selectedSeries,
+      ))
+          .controller;
+
+  Future<
+      ({
+        ManualEpisodeMatchController controller,
+        CloudEpisodeMatchSnapshot snapshot,
+      })> manualEpisodeMatchSessionForGroup({
     required CloudResourceMediaGroup group,
     required TmdbMetadata selectedSeries,
   }) async {
@@ -36,12 +63,19 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
     }
     final capabilities = client as ITmdbClientCapabilities;
     final engine = TmdbScrapeEngine(client: client, cache: context.cache);
-    return ManualEpisodeMatchController(
+    final snapshot = await _manualEpisodeSnapshot(group);
+    final controller = ManualEpisodeMatchController(
       selectedSeries: selectedSeries,
-      items: await manualEpisodeItemsForGroup(group),
+      items: snapshot.items,
       loadDetails: (id, mediaType, language) async {
         final details = await engine.details(id, mediaType, language: language);
-        return engine.hydrateSeasons(details, language: language);
+        final seasonNumber = group.seasonNumber;
+        return engine.hydrateSeasons(
+          details,
+          seasonNumbers:
+              seasonNumber == null ? const <int>[] : <int>[seasonNumber],
+          language: language,
+        );
       },
       loadSeason: (id, seasonNumber, language) => capabilities.seasonDetails(
         id,
@@ -49,6 +83,7 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
         language: language,
       ),
     );
+    return (controller: controller, snapshot: snapshot);
   }
 
   Future<CloudEpisodeMatchSaveOutcome> saveManualEpisodeAssignments({
@@ -56,15 +91,19 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
     required List<ManualEpisodeAssignment> assignments,
     required TmdbMetadata metadata,
     required int selectedSeasonNumber,
+    CloudEpisodeMatchSnapshot? snapshot,
+    bool confirmWorkChange = false,
   }) async {
     final source = selectedSource;
     if (source == null) throw StateError('尚未选择网盘来源');
-    final outcome = await _episodeMatchService.save(
+    var outcome = await _episodeMatchService.save(
       sourceId: source.id,
       resourceIds: group.videos.map((video) => video.id).toSet(),
       assignments: assignments,
       metadata: metadata,
       selectedSeasonNumber: selectedSeasonNumber,
+      snapshot: snapshot,
+      confirmWorkChange: confirmWorkChange,
     );
     if (selectedSource?.id != source.id) return outcome;
 
@@ -74,23 +113,47 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
           assignment.resourceId,
     };
     final workCoordinator = _workTmdbCoordinator;
+    final changed = {
+      for (final assignment in assignments)
+        if (snapshot?.workChanges(metadata, [assignment]).isNotEmpty == true)
+          assignment.resourceId,
+    };
+    final remaining = <String>{
+      ...mapped,
+      for (final assignment in assignments)
+        if (assignment.mode == ManualEpisodeAssignmentMode.keepOriginal &&
+            changed.contains(assignment.resourceId))
+          assignment.resourceId,
+    };
+    void markWorkSyncFailed() {
+      outcome = CloudEpisodeMatchSaveOutcome(
+        rulesSaved: outcome.rulesSaved,
+        indexSynced: outcome.indexSynced,
+        workSynced: false,
+      );
+    }
+
     // 卡片可能合并多个原始目录。只有整部作品的文件全部被明确选中时，才允许整部同步。
-    final works = _works.where((work) {
-      if (work.sourceId != source.id ||
-          !group.workKeys.contains(work.workKey)) {
-        return false;
-      }
-      final ids = {
-        for (final season in work.seasons)
-          for (final episode in season.episodes) episode.entry.id,
-        for (final video in work.standaloneVideos) video.id,
-      };
-      return ids.isNotEmpty && mapped.containsAll(ids);
-    }).toList(growable: false);
     try {
-      if (outcome.indexSynced && workCoordinator != null && works.isNotEmpty) {
-        for (final work in works) {
+      if (outcome.indexSynced && workCoordinator != null) {
+        for (final work in _works) {
           if (selectedSource?.id != source.id) return outcome;
+          if (work.sourceId != source.id ||
+              !group.workKeys.contains(work.workKey)) {
+            continue;
+          }
+          final ids = {
+            for (final season in work.seasons)
+              for (final episode in season.episodes) episode.entry.id,
+            for (final video in work.standaloneVideos) video.id,
+            for (final file in _indexedItems.values)
+              if (file.workKey == work.workKey) file.remoteId,
+          };
+          if (ids.isEmpty ||
+              !mapped.containsAll(ids) ||
+              ids.any(changed.contains)) {
+            continue;
+          }
           final existing =
               workCoordinator.recordsByWorkKey[work.workKey]?.metadata;
           if (existing != null &&
@@ -98,7 +161,7 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
                   existing.mediaType != metadata.mediaType)) {
             continue;
           }
-          await workCoordinator.selectCandidate(
+          final result = await workCoordinator.selectCandidate(
             _workForManualEpisodeSelection(
               work,
               assignments: assignments,
@@ -109,6 +172,13 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
               mediaTypeMode: TmdbMediaTypeMode.tv,
             ),
           );
+          if (!result.indexSynced) markWorkSyncFailed();
+          remaining.removeAll(ids);
+        }
+        if (remaining.isNotEmpty && selectedSource?.id == source.id) {
+          await _bindMappedWork(source, group, remaining, metadata);
+          // 选中文件写入独立作品时已同时刷新索引和分类快照。
+          return outcome;
         }
       } else if (outcome.indexSynced &&
           _tmdbCoordinator != null &&
@@ -124,6 +194,7 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
         );
       }
     } on Object catch (error, stackTrace) {
+      markWorkSyncFailed();
       AppLogger().w(
         'CloudResourcesController: 作品元数据同步失败，已保留剧集匹配结果',
         error: error,

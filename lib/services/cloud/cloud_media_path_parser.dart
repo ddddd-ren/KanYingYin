@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:kanyingyin/services/local_episode_parser.dart';
+import 'package:kanyingyin/services/media_name_analyzer.dart';
 import 'package:path/path.dart' as p;
 
 @immutable
@@ -94,6 +95,7 @@ class CloudMediaPathParser {
   }
 
   (String?, int?) _parseFolder(String parentName, String remotePath) {
+    if (MediaNameAnalyzer.isMultiSeasonDirectory(parentName)) return (null, null);
     final match = _folderSeasonPattern.firstMatch(parentName.trim());
     if (match == null) return (null, null);
     final season = _parseSeasonNumber(

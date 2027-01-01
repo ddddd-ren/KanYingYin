@@ -35,8 +35,8 @@ final class CloudEpisodeMatchRule {
     required DateTime updatedAt,
     TmdbMediaType mediaType = TmdbMediaType.tv,
   }) {
-    if (seasonNumber <= 0 || episodeNumber <= 0) {
-      throw ArgumentError('网盘剧集映射的季号和集号必须为正整数');
+    if (seasonNumber < 0 || episodeNumber <= 0) {
+      throw ArgumentError('网盘剧集映射的季号不能为负，集号必须为正整数');
     }
     return CloudEpisodeMatchRule._(
       sourceId: _requiredText(sourceId, '来源 ID'),
@@ -90,7 +90,7 @@ final class CloudEpisodeMatchRule {
         remotePath: json['remotePath']?.toString() ?? '',
         mediaType: mediaType,
         tmdbId: tmdbId,
-        seasonNumber: seasonNumber ?? 0,
+        seasonNumber: seasonNumber ?? -1,
         episodeNumber: episodeNumber ?? 0,
         updatedAt: DateTime.fromMillisecondsSinceEpoch(
           updatedAtMillis,
@@ -198,6 +198,5 @@ int _jsonInt(Object? value) {
 
 int? _nullableJsonInt(Object? value) {
   if (value == null) return null;
-  final parsed = _jsonInt(value);
-  return parsed > 0 ? parsed : null;
+  return int.tryParse(value.toString());
 }

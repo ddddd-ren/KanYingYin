@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:kanyingyin/features/episode_matching/presentation/manual_episode_match_dialog.dart';
+import 'package:kanyingyin/modules/local/local_media_index_item.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/pages/local/local_controller.dart';
 import 'package:kanyingyin/pages/tmdb_match_dialog.dart';
@@ -24,11 +25,13 @@ Future<void> openLocalManualEpisodeMatch({
       originalName: originalName,
       paths: paths,
     );
+    final itemIds = paths.map(LocalMediaIndexItem.normalizePath).toSet();
     final selected = await showDialog<TmdbMetadata>(
       context: context,
       builder: (_) => TmdbMatchDialog<TmdbMetadata>(
-        title: '选择 TMDB 电视剧',
-        safetyText: '仅更新看影音中的资料，不会修改本地文件',
+        title: '选择 TMDB 电视剧或综艺',
+        safetyText: '确认一集后，可自动匹配同目录下同剧同季的其他文件。原文件保持原样。',
+        fixedMediaTypeMode: TmdbMediaTypeMode.tv,
         draft: TmdbMatchDraft(
           originalName: draft.originalName,
           searchTitle: draft.searchTitle,
@@ -40,21 +43,24 @@ Future<void> openLocalManualEpisodeMatch({
         initialOptions: controller.tmdbScrapeOptions.copyWith(
           mediaTypeMode: TmdbMediaTypeMode.tv,
         ),
-        onIdentify: () => controller.identifyLocalTmdb(seriesName),
+        onIdentify: () =>
+            controller.identifyLocalTmdb(seriesName, itemIds: itemIds),
         onSearch: (request) => controller.searchLocalTmdb(
           seriesName,
           TmdbPreparedSearchRequest(
             queryTitle: request.queryTitle,
+            queryTmdbId: request.queryTmdbId,
             queryYear: request.queryYear,
             mediaTypeMode: TmdbMediaTypeMode.tv,
             options: request.options.copyWith(
               mediaTypeMode: TmdbMediaTypeMode.tv,
             ),
           ),
+          itemIds: itemIds,
         ),
         onApply: (candidate, _) async {
           if (candidate.metadata.mediaType != TmdbMediaType.tv) {
-            throw StateError('请选择电视剧作品');
+            throw StateError('请选择电视剧或综艺节目');
           }
           return candidate.metadata;
         },

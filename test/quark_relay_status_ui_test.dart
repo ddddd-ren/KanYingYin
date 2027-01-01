@@ -1,8 +1,9 @@
 import 'dart:io';
-import 'dart:ui' show SemanticsAction;
+import 'dart:ui' show PointerDeviceKind, SemanticsAction;
 
 import 'package:audio_video_progress_bar/audio_video_progress_bar.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
@@ -22,7 +23,9 @@ import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_transport.dart';
 import 'package:kanyingyin/shaders/shaders_controller.dart';
+import 'package:kanyingyin/theme/app_theme.dart';
 import 'package:kanyingyin/utils/storage.dart';
+import 'package:media_kit/media_kit.dart' show AudioTrack, SubtitleTrack;
 import 'package:mobx/mobx.dart';
 
 void main() {
@@ -176,6 +179,96 @@ void main() {
     });
 
     for (final compact in <bool>[false, true]) {
+      testWidgets('${compact ? '紧凑' : '完整'}播放栏标记当前字幕和音轨，菜单关闭后恢复自动隐藏',
+          (tester) async {
+        installAppPlatformCapabilities(AppPlatformCapabilities.windows);
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize =
+            compact ? const Size(480, 320) : const Size(1280, 720);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        final animationController =
+            AnimationController(vsync: tester, value: 1);
+        final keyboardFocus = FocusNode();
+        addTearDown(animationController.dispose);
+        addTearDown(keyboardFocus.dispose);
+        final subtitle = EmbeddedTrackInfo.fromSubtitle(
+          const SubtitleTrack('sub', '简中', 'chi', codec: 'srt'),
+        );
+        final audio = EmbeddedTrackInfo.fromAudio(
+          AudioTrack('audio', '导演评论音轨的详细说明' * 18, 'ja', codec: 'aac'),
+        );
+        playerController.loading = false;
+        playerController.availableEmbeddedSubtitleTracks.add(subtitle);
+        playerController.availableAudioTracks.add(audio);
+        playerController.selectedEmbeddedSubtitleTrackId = subtitle.id;
+        playerController.selectedAudioTrackId = audio.id;
+        await tester.pumpWidget(MaterialApp(
+          theme: compact ? AppTheme.dark() : AppTheme.light(),
+          home: Scaffold(
+            body: compact
+                ? _compactPanel(animationController, keyboardFocus)
+                : _fullPanel(animationController, keyboardFocus),
+          ),
+        ));
+        await tester.pump();
+        final progress = tester.widget<ProgressBar>(find.byType(ProgressBar));
+        expect(progress.progressBarColor, const Color(0xFF74CBFF));
+        expect(progress.thumbColor, progress.progressBarColor);
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer();
+        addTearDown(mouse.removePointer);
+        for (final (label, track) in [('字幕', subtitle), ('配音/音轨', audio)]) {
+          await tester.tap(find.text(label));
+          await tester.pumpAndSettle();
+          expect(playerController.canHidePlayerPanel, isFalse);
+          final trigger = find.widgetWithText(TextButton, label);
+          Color? triggerColor() => tester
+              .widget<TextButton>(trigger)
+              .style
+              ?.backgroundColor
+              ?.resolve({});
+          expect(triggerColor(), isNot(Colors.transparent));
+          final selected =
+              find.widgetWithText(MenuItemButton, track.primaryLabel);
+          expect(selected, findsOneWidget);
+          expect(
+              find.descendant(
+                  of: selected, matching: find.byIcon(Icons.check_rounded)),
+              findsOneWidget);
+          expect(
+              tester
+                  .widget<MenuItemButton>(selected)
+                  .style
+                  ?.backgroundColor
+                  ?.resolve({}),
+              isNotNull);
+          expect(find.byTooltip('${track.primaryLabel}\n${track.detailLabel}'),
+              findsOneWidget);
+          await mouse.moveTo(tester.getCenter(selected));
+          await tester.pump();
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+          expect(selected, findsNothing);
+          expect(playerController.canHidePlayerPanel, isTrue);
+          expect(triggerColor(), Colors.transparent);
+          await mouse.moveTo(Offset.zero);
+          final focus = Focus.of(tester.element(find.text(label)));
+          focus.requestFocus();
+          await tester.pumpAndSettle();
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pumpAndSettle();
+          expect(selected, findsOneWidget);
+          expect(playerController.canHidePlayerPanel, isFalse);
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+          expect(selected, findsNothing);
+          expect(focus.hasFocus, isTrue);
+          expect(playerController.canHidePlayerPanel, isTrue);
+          expect(tester.takeException(), isNull);
+        }
+      });
+
       testWidgets(
         '${compact ? '紧凑' : '完整'}控制栏在窄宽度中将网速放在进度条下方',
         (tester) async {

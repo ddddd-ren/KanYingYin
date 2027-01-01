@@ -54,6 +54,9 @@ void main() {
         final info = UnifiedMediaCardInfoBuilder.forSeries(series);
 
         expect(info.title, title);
+        expect(info.posterSummary.titleFor(title),
+            title.endsWith(' S01') ? '光阴之外' : title);
+        expect(info.posterSummary.metadataParts, ['第 1 季', '第 1 集', '8.7 ★']);
       });
     }
   }
@@ -89,6 +92,11 @@ void main() {
 
     expect(localInfo.subtitle, '2 集 · 第 1-2 集');
     expect(cloudInfo.subtitle, localInfo.subtitle);
+    expect(localInfo.posterSummary.metadataParts, ['第 1 季', '2 集', '8.7 ★']);
+    expect(cloudInfo.posterSummary.metadataParts,
+        localInfo.posterSummary.metadataParts);
+    expect(localInfo.posterSummary.format, 'MKV');
+    expect(cloudInfo.posterSummary.format, 'MKV');
     expect(localInfo.details, contains('113.0 GB'));
     expect(cloudInfo.details, localInfo.details.replaceFirst('本地', ''));
     expect(

@@ -46,8 +46,9 @@ class _MyPageState extends State<MyPage> {
         onBackPressed(context);
       },
       child: Scaffold(
-        appBar: const SysAppBar(
-          title: Text('设置'),
+        appBar: SysAppBar(
+          title: Text('设置', style: Theme.of(context).textTheme.headlineSmall),
+          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
           needTopOffset: false,
           showDesktopWindowControls: false,
         ),
@@ -107,7 +108,7 @@ class SettingsHubContent extends StatelessWidget {
               onPressed: (_) => onOpenPath('/settings/cloud-sources'),
               leading: const Icon(Icons.cloud_outlined),
               title: text('网盘数据源'),
-              description: text('添加和管理 OpenList、夸克与百度网盘媒体来源'),
+              description: text('添加和管理夸克、115、百度、迅雷与 OpenList 网盘媒体来源'),
             ),
             KSettingsTile<void>.navigation(
               onPressed: (_) => onOpenPath('/settings/media-recognition'),
@@ -147,7 +148,7 @@ class SettingsHubContent extends StatelessWidget {
               onPressed: (_) => onOpenPath('/settings/theme'),
               leading: const Icon(Icons.palette_outlined),
               title: text('外观设置'),
-              description: text('管理主题、字体、OLED 与屏幕刷新率'),
+              description: text('调整配色、字体、OLED 与桌面标题栏'),
             ),
             KSettingsTile<void>.navigation(
               onPressed: (_) => onOpenPath('/settings/interface'),

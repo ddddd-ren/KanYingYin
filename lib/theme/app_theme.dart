@@ -3,12 +3,12 @@ import 'package:kanyingyin/utils/constants.dart';
 
 /// 看影音统一主题入口，集中维护品牌颜色和桌面控件外观。
 abstract final class AppTheme {
-  static const Color brandBlue = Color(0xFF78A9D4);
-  static const Color lightBrandBlue = Color(0xFF416F98);
-  static const Color darkBackground = Color(0xFF0D1117);
-  static const Color darkSurface = Color(0xFF151B24);
-  static const Color darkRaisedSurface = Color(0xFF1D2632);
-  static const Color lightBackground = Color(0xFFF4F6F8);
+  static const Color brandBlue = Color(0xFF9DCEFF);
+  static const Color lightBrandBlue = Color(0xFF356DA5);
+  static const Color darkBackground = Color(0xFF101216);
+  static const Color darkSurface = Color(0xFF191D23);
+  static const Color darkRaisedSurface = Color(0xFF222932);
+  static const Color lightBackground = Color(0xFFF5F6F8);
   static const Color lightRaisedSurface = Color(0xFFFFFFFF);
 
   // 暖色调深色主题变体
@@ -23,9 +23,10 @@ abstract final class AppTheme {
       brightness: Brightness.light,
     ).copyWith(
       primary: usesBrandColor ? lightBrandBlue : null,
+      onPrimary: usesBrandColor ? Colors.white : null,
       surface: lightBackground,
       surfaceContainerLowest: lightRaisedSurface,
-      surfaceContainerLow: const Color(0xFFF0F3F6),
+      surfaceContainerLow: lightRaisedSurface,
       surfaceContainer: const Color(0xFFE9EDF1),
       surfaceContainerHigh: const Color(0xFFE2E7EC),
       surfaceContainerHighest: const Color(0xFFD9E0E6),
@@ -44,12 +45,13 @@ abstract final class AppTheme {
       brightness: Brightness.dark,
     ).copyWith(
       primary: usesBrandColor ? brandBlue : null,
+      onPrimary: usesBrandColor ? const Color(0xFF0D2840) : null,
       surface: darkSurface,
       surfaceContainerLowest: darkBackground,
-      surfaceContainerLow: const Color(0xFF111720),
+      surfaceContainerLow: const Color(0xFF15191F),
       surfaceContainer: darkSurface,
       surfaceContainerHigh: darkRaisedSurface,
-      surfaceContainerHighest: const Color(0xFF26313E),
+      surfaceContainerHighest: const Color(0xFF2D3642),
     );
     return _build(
       colorScheme: scheme,
@@ -74,6 +76,15 @@ abstract final class AppTheme {
     required Color scaffoldBackgroundColor,
   }) {
     final textTheme = _buildTextTheme(fontFamily);
+    final menuColor = colorScheme.brightness == Brightness.dark
+        ? colorScheme.surfaceContainerHigh
+        : lightRaisedSurface;
+    final line = colorScheme.outlineVariant.withValues(alpha: 0.48);
+    final selection = colorScheme.primary.withValues(alpha: 0.16);
+    const controlRadius = BorderRadius.all(Radius.circular(8));
+    const menuShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.all(Radius.circular(12)),
+    );
     final base = ThemeData(
       useMaterial3: true,
       fontFamily: fontFamily,
@@ -87,8 +98,7 @@ abstract final class AppTheme {
     );
     return base.copyWith(
       appBarTheme: AppBarThemeData(
-        backgroundColor:
-            colorScheme.surfaceContainerLow.withValues(alpha: 0.82),
+        backgroundColor: scaffoldBackgroundColor,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
@@ -96,47 +106,89 @@ abstract final class AppTheme {
       ),
       cardTheme: CardThemeData(
         margin: EdgeInsets.zero,
+        elevation: 0,
         color: colorScheme.surfaceContainerLow,
         clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12), // 从 8 增加到 12
-        ),
+        shape: menuShape,
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor:
-            colorScheme.surfaceContainerHigh.withValues(alpha: 0.86),
+        backgroundColor: colorScheme.brightness == Brightness.dark
+            ? colorScheme.surface
+            : lightRaisedSurface,
         surfaceTintColor: Colors.transparent,
         shadowColor: colorScheme.shadow.withValues(alpha: 0.28),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16), // 从 12 增加到 16
+          borderRadius: BorderRadius.circular(16),
+        ),
+      ),
+      dividerTheme: DividerThemeData(color: line, thickness: 1),
+      popupMenuTheme: PopupMenuThemeData(
+        color: menuColor,
+        surfaceTintColor: Colors.transparent,
+        shadowColor: Colors.black.withValues(alpha: 0.42),
+        elevation: 8,
+        menuPadding: const EdgeInsets.symmetric(vertical: 6),
+        shape: menuShape.copyWith(side: BorderSide(color: line)),
+        labelTextStyle: WidgetStateProperty.resolveWith((states) {
+          final disabled = states.contains(WidgetState.disabled);
+          return base.textTheme.bodyMedium?.copyWith(
+            color: colorScheme.onSurface.withValues(alpha: disabled ? 0.42 : 1),
+          );
+        }),
+      ),
+      menuTheme: MenuThemeData(
+        style: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(menuColor),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+          shape: const WidgetStatePropertyAll(menuShape),
+          side: WidgetStatePropertyAll(BorderSide(color: line)),
+          padding: const WidgetStatePropertyAll(EdgeInsets.all(6)),
+        ),
+      ),
+      menuButtonTheme: MenuButtonThemeData(
+        style: ButtonStyle(
+          shape: const WidgetStatePropertyAll(
+            RoundedRectangleBorder(borderRadius: controlRadius),
+          ),
+          overlayColor: WidgetStatePropertyAll(selection),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: colorScheme.surfaceContainerHigh,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12), // 从 8 增加到 12
+        fillColor: colorScheme.surfaceContainer,
+        hoverColor: colorScheme.onSurface.withValues(alpha: 0.04),
+        border: const OutlineInputBorder(
+          borderRadius: controlRadius,
           borderSide: BorderSide.none,
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: controlRadius,
+          borderSide: BorderSide(color: colorScheme.primary, width: 2),
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: colorScheme.surfaceContainerLow,
         elevation: 0,
-        indicatorShape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12), // 从 8 增加到 12
+        indicatorColor: selection,
+        indicatorShape: const RoundedRectangleBorder(
+          borderRadius: controlRadius,
         ),
       ),
       navigationRailTheme: NavigationRailThemeData(
         backgroundColor: colorScheme.surfaceContainerLow,
         elevation: 0,
-        indicatorShape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12), // 从 8 增加到 12
+        indicatorColor: selection,
+        selectedIconTheme: IconThemeData(color: colorScheme.primary),
+        indicatorShape: const RoundedRectangleBorder(
+          borderRadius: controlRadius,
         ),
       ),
       tooltipTheme: TooltipThemeData(
+        waitDuration: const Duration(milliseconds: 420),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           color: colorScheme.inverseSurface,
-          borderRadius: BorderRadius.circular(8), // 从 6 增加到 8
+          borderRadius: controlRadius,
         ),
         textStyle: base.textTheme.bodySmall?.copyWith(
           color: colorScheme.onInverseSurface,

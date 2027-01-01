@@ -176,6 +176,7 @@ class KSettingsNavigationTile extends StatelessWidget {
                 ExcludeSemantics(
                   child: Icon(
                     Icons.chevron_right_rounded,
+                    size: 20,
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                 ),
@@ -209,6 +210,8 @@ class KSettingsSwitchTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     void toggle() => onChanged(!value);
+    final scheme = Theme.of(context).colorScheme;
+    final highContrast = MediaQuery.highContrastOf(context);
     return MergeSemantics(
       child: Semantics(
         container: true,
@@ -224,9 +227,22 @@ class KSettingsSwitchTile extends StatelessWidget {
             leading: leading,
             enabled: enabled,
             trailing: ExcludeSemantics(
-              child: Switch(
-                value: value,
-                onChanged: enabled ? onChanged : null,
+              child: ExcludeFocus(
+                child: Switch(
+                  value: value,
+                  activeTrackColor: scheme.primary,
+                  activeThumbColor: scheme.onPrimary,
+                  inactiveTrackColor: highContrast
+                      ? scheme.outline
+                      : scheme.brightness == Brightness.dark
+                          ? const Color(0xFF515D6B)
+                          : const Color(0xFFC4CCD6),
+                  inactiveThumbColor: Colors.white,
+                  trackOutlineColor: highContrast
+                      ? null
+                      : const WidgetStatePropertyAll(Colors.transparent),
+                  onChanged: enabled ? onChanged : null,
+                ),
               ),
             ),
           ),
@@ -269,6 +285,7 @@ class KSettingsRadioTile<T> extends StatelessWidget {
         onTap: enabled ? select : null,
         child: _InteractiveSettingsTile(
           enabled: enabled,
+          selected: selected,
           onPressed: select,
           child: _SettingsTileContent(
             title: title,
@@ -324,11 +341,13 @@ class _InteractiveSettingsTile extends StatefulWidget {
     required this.enabled,
     required this.onPressed,
     required this.child,
+    this.selected = false,
   });
 
   final bool enabled;
   final VoidCallback onPressed;
   final Widget child;
+  final bool selected;
 
   @override
   State<_InteractiveSettingsTile> createState() =>
@@ -338,6 +357,13 @@ class _InteractiveSettingsTile extends StatefulWidget {
 class _InteractiveSettingsTileState extends State<_InteractiveSettingsTile> {
   bool _hovered = false;
   bool _pressed = false;
+  bool _focused = false;
+
+  @override
+  void didUpdateWidget(_InteractiveSettingsTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled) _pressed = _hovered = _focused = false;
+  }
 
   void _setHovered(bool value) {
     if (_hovered == value) return;
@@ -352,46 +378,45 @@ class _InteractiveSettingsTileState extends State<_InteractiveSettingsTile> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final reduced = SettingsMotion.isReduced(context);
-    final scale = reduced ? 1.0 : (_pressed ? 0.99 : 1.0);
+    final tint = widget.selected ? scheme.primary : scheme.onSurface;
+    final alpha = _pressed
+        ? 0.12
+        : _hovered
+            ? (widget.selected ? 0.14 : 0.055)
+            : widget.selected
+                ? 0.09
+                : 0.0;
     return TvSettingsFocusSurface(
       enabled: widget.enabled,
       onPressed: widget.onPressed,
-      child: MouseRegion(
-        cursor: widget.enabled
-            ? SystemMouseCursors.click
-            : SystemMouseCursors.basic,
-        onEnter: widget.enabled ? (_) => _setHovered(true) : null,
-        onExit: widget.enabled ? (_) => _setHovered(false) : null,
-        child: AnimatedScale(
-          scale: scale,
-          duration: SettingsMotion.duration(
-            context,
-            _pressed
-                ? SettingsMotion.pressDuration
-                : SettingsMotion.hoverDuration,
-          ),
-          curve: SettingsMotion.hoverCurve,
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: widget.enabled ? widget.onPressed : null,
-              onHighlightChanged: widget.enabled ? _setPressed : null,
-              focusColor: scheme.primary.withValues(alpha: 0.12),
-              hoverColor: Colors.transparent,
-              splashColor: scheme.primary.withValues(alpha: 0.12),
-              child: AnimatedContainer(
-                duration: SettingsMotion.duration(
-                  context,
-                  SettingsMotion.hoverDuration,
-                ),
-                curve: SettingsMotion.hoverCurve,
-                color: _hovered
-                    ? scheme.primary.withValues(alpha: 0.075)
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: widget.enabled ? widget.onPressed : null,
+          onHover: widget.enabled ? _setHovered : null,
+          onHighlightChanged: widget.enabled ? _setPressed : null,
+          onFocusChange: (value) => setState(() => _focused = value),
+          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+          splashFactory: NoSplash.splashFactory,
+          child: AnimatedContainer(
+            duration: SettingsMotion.duration(
+              context,
+              _pressed
+                  ? SettingsMotion.pressDuration
+                  : SettingsMotion.hoverDuration,
+            ),
+            curve: SettingsMotion.hoverCurve,
+            color: tint.withValues(alpha: alpha),
+            foregroundDecoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                width: 2,
+                color: _focused && widget.enabled
+                    ? scheme.primary
                     : Colors.transparent,
-                child: widget.child,
               ),
             ),
+            child: widget.child,
           ),
         ),
       ),
@@ -418,64 +443,74 @@ class _SettingsTileContent extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final opacity = enabled ? 1.0 : 0.45;
+    final opacity = enabled ? 1.0 : 0.55;
     return Opacity(
       opacity: opacity,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 66),
+        constraints: BoxConstraints(minHeight: description == null ? 56 : 68),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-          child: Row(
-            children: [
-              if (leading != null) ...[
-                Container(
-                  width: 36,
-                  height: 36,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: scheme.primaryContainer.withValues(alpha: 0.62),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: IconTheme.merge(
-                    data: IconThemeData(
-                      size: 20,
-                      color: scheme.onPrimaryContainer,
-                    ),
-                    child: leading!,
-                  ),
-                ),
-                const SizedBox(width: 12),
-              ],
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    DefaultTextStyle.merge(
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        fontWeight: FontWeight.w600,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: LayoutBuilder(builder: (context, constraints) {
+            return Row(
+              children: [
+                if (leading != null) ...[
+                  SizedBox.square(
+                    dimension: 24,
+                    child: IconTheme.merge(
+                      data: IconThemeData(
+                        size: 20,
+                        color: scheme.onSurfaceVariant,
                       ),
-                      child: title,
+                      child: Center(child: leading!),
                     ),
-                    if (description != null) ...[
-                      const SizedBox(height: 3),
+                  ),
+                  const SizedBox(width: 16),
+                ],
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       DefaultTextStyle.merge(
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          height: 1.25,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: scheme.onSurface,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                          height: 1.4,
                         ),
-                        child: description!,
+                        child: title,
                       ),
+                      if (description != null) ...[
+                        const SizedBox(height: 3),
+                        DefaultTextStyle.merge(
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontSize: 13,
+                            height: 1.4,
+                          ),
+                          child: description!,
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
-              if (trailing != null) ...[
-                const SizedBox(width: 12),
-                Flexible(child: trailing!),
+                if (trailing != null) ...[
+                  const SizedBox(width: 12),
+                  ConstrainedBox(
+                    constraints:
+                        BoxConstraints(maxWidth: constraints.maxWidth * 0.44),
+                    child: DefaultTextStyle.merge(
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      textAlign: TextAlign.end,
+                      child: trailing!,
+                    ),
+                  ),
+                ],
               ],
-            ],
-          ),
+            );
+          }),
         ),
       ),
     );

@@ -27,7 +27,11 @@ final class CloudSourceRootRefreshCoordinator {
   final CloudLibraryReload _reloadCloudResources;
   final CloudSourceScan _scanSource;
 
-  Future<void> refreshSource(String sourceId) async {
+  Future<void> reloadSources() async {
+    await Future.wait([_reloadLocalLibrary(), _reloadCloudResources()]);
+  }
+
+  Future<void> refreshSource(String sourceId, {CloudSourceScan? scan}) async {
     Object? firstError;
     StackTrace? firstStackTrace;
 
@@ -43,7 +47,7 @@ final class CloudSourceRootRefreshCoordinator {
     await attempt(_reloadLocalLibrary);
     await attempt(_reloadCloudResources);
     await attempt(() async {
-      final result = await _scanSource(sourceId);
+      final result = await (scan ?? _scanSource)(sourceId);
       if (result.cancelled) {
         throw StateError('网盘媒体扫描已取消');
       }

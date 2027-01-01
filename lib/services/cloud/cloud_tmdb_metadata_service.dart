@@ -1,3 +1,4 @@
+import 'package:kanyingyin/services/cloud/cloud_episode_binding.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
@@ -8,6 +9,7 @@ import 'package:kanyingyin/services/tmdb/tmdb_scrape_engine.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_cache.dart';
+import 'package:path/path.dart' as p;
 
 class CloudTmdbMatchOutcome {
   const CloudTmdbMatchOutcome({required this.candidates, this.selected});
@@ -45,12 +47,19 @@ class CloudTmdbMetadataService {
     if (!outcome.ranked.shouldAutoMatch || best == null) {
       return CloudTmdbMatchOutcome(candidates: candidates);
     }
-    final selected = await select(
-      sourceId: sourceId,
-      seriesName: seriesName,
-      candidate: best.metadata,
-      options: options,
-    );
+    final TmdbMetadata selected;
+    try {
+      selected = await _select(
+        sourceId: sourceId,
+        seriesName: seriesName,
+        candidate: best.metadata,
+        confidence: best.score,
+        options: options,
+        preserveExisting: true,
+      );
+    } on CloudEpisodeCatalogConflict {
+      return CloudTmdbMatchOutcome(candidates: candidates);
+    }
     return CloudTmdbMatchOutcome(candidates: candidates, selected: selected);
   }
 
@@ -73,16 +82,36 @@ class CloudTmdbMetadataService {
     required String seriesName,
     required TmdbMetadata candidate,
     TmdbScrapeOptions options = const TmdbScrapeOptions.defaults(),
+  }) =>
+      _select(
+        sourceId: sourceId,
+        seriesName: seriesName,
+        candidate: candidate,
+        confidence: 1,
+        options: options,
+      );
+
+  Future<TmdbMetadata> _select({
+    required String sourceId,
+    required String seriesName,
+    required TmdbMetadata candidate,
+    required double confidence,
+    required TmdbScrapeOptions options,
+    bool preserveExisting = false,
   }) async {
     final items = await _repository.getBySource(sourceId);
     final normalizedSeries = seriesName.trim().toLowerCase();
-    final existing = items
+    final scoped = items
         .where(
-          (item) => item.seriesName.trim().toLowerCase() == normalizedSeries,
-        )
-        .map(_metadataFromItem)
-        .nonNulls
-        .firstOrNull;
+            (item) => item.seriesName.trim().toLowerCase() == normalizedSeries)
+        .toList();
+    final identities = scoped
+        .map((item) => item.workKey ?? p.posix.dirname(item.remotePath))
+        .toSet();
+    if (identities.length > 1) {
+      throw StateError('多个目录存在同名剧集，请在网盘中选择具体作品');
+    }
+    final existing = scoped.map(_metadataFromItem).nonNulls.firstOrNull;
     final details = await _engine.details(
       candidate.id,
       candidate.mediaType,
@@ -99,11 +128,12 @@ class CloudTmdbMetadataService {
       seasonNumbers: subject.seasonNumbers,
       language: options.language,
     );
+    CloudEpisodeBinding.checkIndexedCatalog(scoped, metadata);
     final merged = const TmdbMetadataMergePolicy().merge(
       existing: existing,
       fetched: metadata,
       options: options,
-      matchConfidence: candidate.matchConfidence,
+      matchConfidence: confidence,
       existingSeasons: const <int>{},
     );
     String? cachePath;
@@ -116,20 +146,15 @@ class CloudTmdbMetadataService {
       );
       if (cachePath == _imageUrl(poster)) cachePath = null;
     }
-    final matchedCount = await _repository.updateMatching(
+    final matchedCount = await _repository.updateMatchingBatch(
       sourceId,
-      (item) => item.seriesName.trim().toLowerCase() == normalizedSeries,
-      (item) => item.replaceTmdb(
-        tmdbId: merged.id,
-        tmdbTitle: merged.title,
-        tmdbOriginalTitle: merged.originalTitle,
-        tmdbOverview: merged.overview,
-        tmdbRating: merged.rating,
-        tmdbPosterUrl: merged.posterUrl,
-        tmdbBackdropUrl: merged.backdropUrl,
-        posterCachePath: cachePath,
-        tmdbGenres: merged.genres,
-      ),
+      (item) =>
+          item.seriesName.trim().toLowerCase() == normalizedSeries &&
+          identities
+              .contains(item.workKey ?? p.posix.dirname(item.remotePath)) &&
+          (item.tmdbId == null || item.tmdbId == merged.id),
+      (batch) => CloudEpisodeBinding.sync(batch, merged, cachePath,
+          preserveExisting: preserveExisting),
     );
     if (matchedCount == 0) {
       throw StateError('网盘系列已变化，请刷新媒体库后重试');
@@ -176,7 +201,7 @@ class CloudTmdbMetadataService {
     final seasons = items
         .map((item) => item.seasonNumber)
         .whereType<int>()
-        .where((number) => number > 0)
+        .where((number) => number >= 0)
         .toSet();
     final episodes = items
         .map((item) => item.episodeNumber)

@@ -207,7 +207,7 @@ CloudResourceMediaGroup _variantMediaGroup() {
   );
 }
 
-CloudResourceMediaGroup _indexedVariantMediaGroup() {
+CloudResourceMediaGroup _indexedVariantMediaGroup({required int? tmdbId}) {
   const sourceId = 'source';
   const workKey = 'source|work|duplicate-episodes';
   const root = CloudFileEntry(
@@ -266,6 +266,7 @@ CloudResourceMediaGroup _indexedVariantMediaGroup() {
           name: '$token.mkv',
           remoteName: '$token.mkv',
           displayName: '测试剧 S03E$token.mkv',
+          tmdbId: tmdbId,
           workKey: workKey,
           workRootId: root.id,
           workRootPath: root.remotePath,
@@ -330,7 +331,9 @@ CloudResourceMediaGroup _conflictMediaGroup() {
 Future<void> _openCloudMoreActions(WidgetTester tester) async {
   await tester.tap(find.byTooltip('更多网盘操作'));
   await tester.pump();
-  await tester.pump(const Duration(milliseconds: 250));
+  // 等菜单完整展开，避免最后一项仍在动画裁剪区域内。
+  final route = ModalRoute.of(tester.element(find.text('移除当前来源')));
+  await tester.pump(route!.transitionDuration);
 }
 
 void main() {
@@ -581,6 +584,7 @@ void main() {
       selectedSeries: _seasonOneManualEpisodeMetadata(summaryOnly: true),
     );
     await matchController.initialize();
+    await matchController.selectSeason(1);
     matchController.assignEpisode('episode-1', 1);
 
     await controller.saveManualEpisodeAssignments(
@@ -653,6 +657,115 @@ void main() {
     expect(message, isNot(contains('secret')));
   });
 
+  testWidgets('长片名网盘海报保留季号、详细资料和标签，贴边浮窗不超过半张海报', (tester) async {
+    const title = 'Re：从零开始的异世界生活';
+    final videos = [
+      for (var i = 1; i <= 19; i++)
+        CloudFileEntry(
+          id: 'episode-$i',
+          remotePath: '/测试/$i.mkv',
+          name: '第 $i 集.mkv',
+          size: 1400000000,
+          modifiedAt: DateTime(2026, 12, 31),
+          isDirectory: false,
+          seasonNumber: 4,
+          episodeNumber: i,
+          releaseTags: const MediaReleaseTags(
+            codec: 'HEVC',
+            releaseGroup: 'Almighty',
+          ),
+        ),
+    ];
+    final group = CloudResourceMediaGroup(
+      stableKey: 'test-season-4',
+      seriesName: title,
+      displayName: '$title 第 4 季',
+      seasonNumber: 4,
+      isSeries: true,
+      isWorkScoped: true,
+      videos: videos,
+      seasons: [CloudResourceSeasonGroup(seasonNumber: 4, videos: videos)],
+      seasonMetadata: TmdbSeasonMetadata(
+        id: 4,
+        seasonNumber: 4,
+        name: '第 4 季',
+        episodeCount: videos.length,
+        episodes: [
+          for (var i = 1; i <= videos.length; i++)
+            TmdbEpisodeMetadata(id: i, episodeNumber: i, name: '第 $i 集'),
+        ],
+      ),
+      record: null,
+      workRecord: CloudWorkTmdbRecord.matched(
+        sourceId: 'source',
+        workKey: 'series',
+        workRootId: 'test',
+        workRootPath: '/测试',
+        remoteName: title,
+        metadata: TmdbMetadata(
+          id: 42,
+          mediaType: TmdbMediaType.tv,
+          title: title,
+          rating: 8.1,
+          language: 'zh-CN',
+          matchedAt: DateTime.utc(2026, 12, 31),
+          matchConfidence: 1,
+        ),
+        checkedAt: DateTime.utc(2026, 12, 31),
+      ),
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: CloudResourcePosterWall(
+          sourceId: 'source',
+          sourceName: '115',
+          collection: CloudResourceCollection(groups: [group]),
+          scrapingKeys: const {},
+          subtitleVideoKeys: {
+            cloudResourceTmdbKey(
+              sourceId: 'source',
+              remoteId: videos.first.id,
+              remotePath: videos.first.remotePath,
+            ),
+          },
+          onOpenGroup: (_) {},
+          onEditTitle: (_) {},
+          onScrape: (_) {},
+          onRematch: (_) {},
+        ),
+      ),
+    ));
+    final card = find.byType(ImmersiveMediaCard);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(tester.getCenter(card));
+    await tester.pumpAndSettle();
+    final panel = find.byKey(const ValueKey('poster-information'));
+    final bounds = tester.getRect(panel);
+    final cover = tester.getRect(find.byKey(const ValueKey('poster-surface')));
+    expect(cover.top, tester.getRect(card).top - 4);
+    expect(bounds.left, cover.left);
+    expect(bounds.right, cover.right);
+    expect(bounds.bottom, cover.bottom);
+    expect(bounds.height, lessThanOrEqualTo(cover.height * 0.5));
+    expect(tester.widget<Text>(find.text('$title 第 4 季')).style?.fontSize, 16);
+    expect(find.text('19 集'), findsOneWidget);
+    final metadata = tester.widget<Text>(find.textContaining('8.1 ★'));
+    for (final detail in ['第 1-19 集', 'MKV', 'GB', '2026-12-31']) {
+      expect(metadata.data, contains(detail));
+    }
+    for (final tag in ['来源：115', '有字幕', 'HEVC', 'Almighty', '已刮削']) {
+      expect(
+          find.descendant(of: panel, matching: find.text(tag)), findsOneWidget);
+    }
+    expect(tester.getBottomLeft(find.text('HEVC')).dy,
+        lessThan(tester.getTopLeft(find.text('来源：115')).dy));
+    expect(find.descendant(of: panel, matching: find.byType(Scrollable)),
+        findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('季度海报墙和选集只显示当前季度虚拟名称', (tester) async {
     final group = _seasonMediaGroup();
     await tester.pumpWidget(
@@ -691,6 +804,7 @@ void main() {
       find.ancestor(of: resourceAction, matching: find.byType(IconButton)),
     );
     expect(actionButton.iconSize, 16);
+    expect(find.byIcon(Icons.more_vert), findsOneWidget);
     final actionSurface = tester.widget<Material>(
       find.byKey(const ValueKey<String>('cloud-resource-action-surface')),
     );
@@ -793,6 +907,40 @@ void main() {
     expect(find.text('重新刮削本季'), findsOneWidget);
     expect(find.text('TMDB 刮削'), findsNothing);
     expect(find.text('重新匹配'), findsNothing);
+  });
+
+  testWidgets('未匹配的连号剧集只需点击一次匹配整剧', (tester) async {
+    final base = _variantMediaGroup();
+    final numbered = CloudResourceMediaGroup(
+      stableKey: 'source|work|numbered-demo|season:1',
+      workKey: 'source|work|numbered-demo',
+      seriesName: '示例剧',
+      isSeries: true,
+      seasonNumber: 1,
+      videos: base.videos,
+      seasons: base.seasons,
+      record: null,
+      isWorkScoped: true,
+    );
+    final calls = <CloudResourceMediaGroup>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: CloudResourcePosterWall(
+          sourceId: 'source',
+          collection: CloudResourceCollection(groups: [numbered]),
+          scrapingKeys: const <String>{},
+          onOpenGroup: (_) {},
+          onEditTitle: (_) {},
+          onScrape: calls.add,
+          onRematch: (_) => fail('不应进入逐季重刮'),
+        ),
+      ),
+    ));
+    await tester.tap(find.byTooltip('资源操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('一键匹配整剧'));
+    await tester.pumpAndSettle();
+    expect(calls, [numbered]);
   });
 
   testWidgets('未匹配资源菜单只显示 TMDB 刮削动作', (tester) async {
@@ -1151,8 +1299,16 @@ void main() {
     expect(find.byType(ListTile), findsNWidgets(3));
   });
 
+  test('只有目录和画质差异、尚未确认作品的重复集号不自动拆版', () {
+    final group = _indexedVariantMediaGroup(tmdbId: null);
+    expect(group.videos, hasLength(12));
+    expect(group.versions, isEmpty);
+    expect(group.seasons.single.versions, isEmpty);
+    expect(group.videos.any((video) => video.isShared), isFalse);
+  });
+
   testWidgets('不同资源的重复集号使用索引身份且保留全部版本', (tester) async {
-    final group = _indexedVariantMediaGroup();
+    final group = _indexedVariantMediaGroup(tmdbId: 42);
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -1317,7 +1473,11 @@ void main() {
 
     expect(controller.hiddenIds, <String>{'video-b'});
     expect(find.text('已隐藏 1 个视频'), findsOneWidget);
-    expect(find.text('示例电影 [A 版本].mkv'), findsOneWidget);
+    expect(
+        tester
+            .widget<ImmersiveMediaCard>(find.byType(ImmersiveMediaCard))
+            .subtitle,
+        '示例电影 [A 版本].mkv');
     controller.dispose();
   });
 
@@ -1360,6 +1520,40 @@ void main() {
     );
   });
 
+  testWidgets('网盘刷新不覆盖未提交的拼音和短英文，回车可立即查', (tester) async {
+    final controller = _HideVideoPageController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: CloudResourcesPage(controller: controller)),
+    );
+    await tester.pumpAndSettle();
+    final field = find.byKey(const ValueKey('cloud-resource-search'));
+    await tester.showKeyboard(field);
+    const draft = TextEditingValue(
+      text: 'zhong',
+      selection: TextSelection.collapsed(offset: 5),
+      composing: TextRange(start: 0, end: 5),
+    );
+    tester.testTextInput.updateEditingValue(draft);
+    controller.emitProgress();
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.widget<TextField>(field).controller!.value, draft);
+    expect(controller.query, isEmpty);
+    await tester.enterText(field, 'zh');
+    controller.emitProgress();
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.widget<TextField>(field).controller!.text, 'zh');
+    expect(controller.query, isEmpty);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    expect(controller.query, 'zh');
+    expect(find.text('没有找到匹配的视频'), findsOneWidget);
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pump();
+    expect(controller.query, isEmpty);
+    expect(find.text('没有找到匹配的视频'), findsNothing);
+  });
+
   testWidgets('搜索无匹配结果时不误报视频已隐藏', (tester) async {
     final controller = _HideVideoPageController(
       hasHistoricalHiddenVideo: true,
@@ -1373,7 +1567,7 @@ void main() {
       find.widgetWithText(TextField, '搜索全部网盘资源'),
       'zho',
     );
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 280));
 
     expect(find.text('没有找到匹配的视频'), findsOneWidget);
     expect(find.text('视频已隐藏，可从更多网盘操作中恢复'), findsNothing);
@@ -1488,7 +1682,7 @@ void main() {
         ['all']);
   });
 
-  testWidgets('无来源时显示四种网盘添加入口', (tester) async {
+  testWidgets('Windows 无来源时显示六种网盘添加入口', (tester) async {
     final fixture = await _PageFixture.create();
 
     await tester.pumpWidget(
@@ -1500,14 +1694,16 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('还没有可用的网盘来源'), findsOneWidget);
+    expect(find.text('添加 115 网盘'), findsOneWidget);
     expect(find.text('添加夸克网盘'), findsOneWidget);
     expect(find.text('添加百度网盘'), findsOneWidget);
     expect(find.text('添加迅雷网盘'), findsOneWidget);
-    expect(find.text('添加 OpenList'), findsOneWidget);
+    expect(find.text('添加本机 OpenList'), findsOneWidget);
+    expect(find.text('添加服务器 OpenList'), findsOneWidget);
     fixture.controller.dispose();
   });
 
-  testWidgets('工具栏在宽窄窗口中靠右排列并保留长来源名称与数量', (tester) async {
+  testWidgets('工具栏在宽窄窗口中靠右排列并保留排序及数量', (tester) async {
     final fixture = await _PageFixture.create(
       source: _quarkSource.copyWith(name: '这是一个很长很长的个人网盘媒体来源名称'),
       entries: [_pageVideo('toolbar-video', '/影视/测试.mkv', '测试.mkv')],
@@ -1523,7 +1719,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('1 部'), findsOneWidget);
       expect(find.byTooltip('识别任务与变动记录').hitTestable(), findsOneWidget);
-      final source = find.byKey(const ValueKey('cloud-source-selector'));
+      final source = find.byKey(const ValueKey('cloud-sort-selector'));
       final refresh = find.byTooltip('刷新当前来源');
       final more = find.byTooltip('更多网盘操作');
       expect(tester.getCenter(refresh).dx,
@@ -1684,7 +1880,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('已有来源时更多菜单保留四种添加入口', (tester) async {
+  testWidgets('Windows 已有来源时更多菜单保留六种添加入口', (tester) async {
     final fixture = await _PageFixture.create(source: _quarkSource);
 
     await tester.pumpWidget(
@@ -1696,12 +1892,14 @@ void main() {
 
     await tester.tap(find.byTooltip('更多网盘操作'));
     await tester.pumpAndSettle();
+    expect(find.text('添加 115 网盘'), findsOneWidget);
     expect(find.text('添加夸克网盘'), findsOneWidget);
     expect(find.text('添加百度网盘'), findsOneWidget);
     expect(find.text('添加迅雷网盘'), findsOneWidget);
-    expect(find.text('添加 OpenList'), findsOneWidget);
+    expect(find.text('添加本机 OpenList'), findsOneWidget);
+    expect(find.text('添加服务器 OpenList'), findsOneWidget);
     expect(find.text('管理网盘来源'), findsOneWidget);
-    expect(find.text('调试中'), findsOneWidget);
+    expect(find.text('调试中'), findsNothing);
     fixture.controller.dispose();
   });
 
@@ -1748,7 +1946,7 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('添加 OpenList'));
+    await tester.tap(find.text('添加服务器 OpenList'));
     await tester.pumpAndSettle();
     expect(openListFixture.controller.selectedSource?.id, openList.id);
     openListFixture.controller.dispose();
@@ -1802,14 +2000,17 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('网盘媒体库'), findsOneWidget);
+    expect(find.byKey(const ValueKey('cloud-quick-夸克')), findsOneWidget);
+    expect(find.byKey(const ValueKey('cloud-quick-动漫')), findsOneWidget);
     expect(
         find.descendant(
-          of: find.byKey(const ValueKey('cloud-source-selector')),
-          matching: find.text('夸克媒体库'),
-        ),
-        findsOneWidget);
-    expect(find.text('动漫'), findsNothing);
-    expect(find.text('第01集.mkv'), findsOneWidget);
+            of: find.byType(ImmersiveMediaCard), matching: find.text('动漫')),
+        findsNothing);
+    expect(
+        tester
+            .widget<ImmersiveMediaCard>(find.byType(ImmersiveMediaCard))
+            .subtitle,
+        '第01集.mkv');
     expect(find.text('第01集.ass'), findsNothing);
     expect(find.textContaining('700.0 MB'), findsOneWidget);
     expect(find.textContaining('2026-07-19'), findsOneWidget);
@@ -1880,12 +2081,15 @@ void main() {
     );
     expect(find.text('已汇总全部媒体根目录'), findsNothing);
     expect(find.byTooltip('返回上级'), findsNothing);
-    expect(find.text('影片 A.mkv'), findsOneWidget);
-    expect(find.text('剧集 B.mkv'), findsOneWidget);
+    expect(
+        tester
+            .widgetList<ImmersiveMediaCard>(find.byType(ImmersiveMediaCard))
+            .map((card) => card.subtitle),
+        unorderedEquals(['影片 A.mkv', '剧集 B.mkv']));
     fixture.controller.dispose();
   });
 
-  testWidgets('当前网盘名称右侧的类型菜单支持多选任一匹配和清除', (tester) async {
+  testWidgets('排序菜单右侧的类型菜单支持多选任一匹配和清除', (tester) async {
     final entries = <CloudFileEntry>[
       _pageVideo('science-fiction', '/影视/科幻作品.mkv', '科幻作品.mkv'),
       _pageVideo('documentary', '/影视/纪录片作品.mkv', '纪录片作品.mkv'),
@@ -1912,7 +2116,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final sourceSelector = find.byKey(
-      const ValueKey<String>('cloud-source-selector'),
+      const ValueKey<String>('cloud-sort-selector'),
     );
     final filter = find.byKey(const ValueKey<String>('cloud-resource-filter'));
     expect(filter, findsOneWidget);
@@ -2063,7 +2267,11 @@ void main() {
     expect(find.text('自定义标签'), findsOneWidget);
     await tester.tap(_checkedCloudGenreItem('收藏'));
     await tester.pumpAndSettle();
-    expect(find.text('收藏.mkv'), findsOneWidget);
+    expect(
+        tester
+            .widget<ImmersiveMediaCard>(find.byType(ImmersiveMediaCard))
+            .subtitle,
+        '收藏.mkv');
     fixture.controller.dispose();
   });
 
@@ -2154,14 +2362,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(
-      find
-          .ancestor(
-            of: find.text('第01集.mkv'),
-            matching: find.byType(InkWell),
-          )
-          .first,
-    );
+    await tester.tap(find.byType(ImmersiveMediaCard));
     await tester.pump();
 
     expect(playbackRequest?.targets, hasLength(1));
@@ -2209,7 +2410,8 @@ void main() {
       const ValueKey<String>('cloud-resource-episode-sheet'),
     );
     expect(sheet, findsOneWidget);
-    expect(find.text('安卓电影.mkv'), findsNWidgets(2));
+    expect(find.descendant(of: sheet, matching: find.text('安卓电影.mkv')),
+        findsOneWidget);
     expect(playbackRequest, isNull);
 
     await tester.tap(
@@ -2261,7 +2463,9 @@ void main() {
     fixture.controller.dispose();
   });
 
-  testWidgets('网盘目录按作品显示海报墙并从选集播放真实分集', (tester) async {
+  testWidgets('海报墙默认分季，切换合集或分集后仍按本季播放', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1360, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     CloudResourcePlaybackRequest? playbackRequest;
     final fixture = await _PageFixture.create(
       source: _quarkSource,
@@ -2341,33 +2545,42 @@ void main() {
       findsNothing,
     );
     expect(find.text('子目录'), findsNothing);
-    expect(find.byType(ImmersiveMediaCard), findsNWidgets(2));
+    expect(find.byType(ImmersiveMediaCard), findsNWidgets(3));
     expect(find.text('Show.S01E02.mkv'), findsNothing);
     expect(find.text('Show.S01E02.ass'), findsNothing);
     expect(find.text('样片.mkv'), findsNothing);
-    expect(find.text('3 集'), findsOneWidget);
+    expect(find.text('2 集'), findsOneWidget);
+    expect(find.text('分季显示'), findsOneWidget);
+    Future<void> display(String name) async {
+      await tester.tap(find.byKey(const ValueKey('cloud-display-mode')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey('cloud-display-$name')));
+      await tester.pumpAndSettle();
+    }
 
-    await tester.tap(
-      find.ancestor(
-        of: find.text('3 集'),
-        matching: find.byType(ImmersiveMediaCard),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await display('episode');
+    expect(find.byType(ImmersiveMediaCard), findsNWidgets(4));
+    await tester.tap(find.ancestor(
+        of: find.text('Show.S02E01'),
+        matching: find.byType(ImmersiveMediaCard)));
+    await tester.pumpAndSettle();
+    expect(playbackRequest?.targets.single.remoteId, 'episode-s2');
+    playbackRequest = null;
+    await display('collection');
+    expect(find.byType(ImmersiveMediaCard), findsNWidgets(2));
+    await tester.tap(find.ancestor(
+        of: find.text('2 季 · 3 集'), matching: find.byType(ImmersiveMediaCard)));
+    await tester.pumpAndSettle();
+    expect(find.text('选择季度'), findsOneWidget);
+    expect(find.textContaining('未刮削'), findsAtLeastNWidgets(2));
+    await tester.tap(find.widgetWithText(ListTile, '第 1 季 · Show'));
+    await tester.pumpAndSettle();
     expect(
-      find.byKey(const ValueKey<String>('cloud-season-1')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const ValueKey<String>('cloud-season-2')),
-      findsOneWidget,
-    );
-    expect(find.text('第 1 季'), findsOneWidget);
-    expect(find.text('第 2 季'), findsOneWidget);
+        find.byKey(const ValueKey<String>('cloud-season-1')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('cloud-season-2')), findsNothing);
     expect(find.text('S01E01'), findsOneWidget);
     expect(find.text('S01E02'), findsOneWidget);
-    expect(find.text('S02E01'), findsOneWidget);
+    expect(find.text('S02E01'), findsNothing);
 
     await tester.tap(find.text('Show.S01E02.mkv'));
     await tester.pump();
@@ -2536,10 +2749,11 @@ void main() {
     expect(
       tester
           .widget<DropdownButton<String>>(
-            find.byKey(const ValueKey<String>('cloud-source-selector')),
+            find.byKey(const ValueKey<String>('cloud-sort-selector')),
           )
           .onChanged,
-      isNull,
+      isNotNull,
+      reason: '排序只影响显示，整理期间仍能切换',
     );
     final refreshButton = find
         .ancestor(
@@ -2633,7 +2847,7 @@ void main() {
     );
     final cardOpacity = find.descendant(
       of: find.byType(ImmersiveMediaCard),
-      matching: find.byType(AnimatedOpacity),
+      matching: find.byKey(const ValueKey('poster-overlay')),
     );
     expect(tester.widget<AnimatedOpacity>(cardOpacity).opacity, 0);
     expect(find.byTooltip('资源操作'), findsOneWidget);
@@ -2701,7 +2915,13 @@ void main() {
     );
     expect(find.byIcon(Icons.folder_outlined), findsNothing);
     expect(find.text('普通目录'), findsNothing);
+    expect(
+        tester
+            .widget<ImmersiveMediaCard>(find.byType(ImmersiveMediaCard))
+            .subtitle,
+        '电影.mkv');
     expect(find.text('电影.mkv'), findsOneWidget);
+    expect(find.textContaining('MKV'), findsOneWidget);
   });
 
   testWidgets('网盘资源网格保持海报尺寸并随宽度增加列数', (tester) async {
@@ -2773,10 +2993,10 @@ void main() {
     final regular = await layoutAt(1320);
     final maximized = await layoutAt(1920);
 
-    expect(narrow.columns, lessThan(regular.columns));
-    expect(maximized.columns, greaterThan(regular.columns));
-    expect(regular.cardWidth, lessThanOrEqualTo(300));
-    expect(maximized.cardWidth, lessThanOrEqualTo(300));
+    expect([narrow.columns, regular.columns, maximized.columns], [2, 5, 7]);
+    expect(narrow.cardWidth, 292);
+    expect(regular.cardWidth, inInclusiveRange(225, 300));
+    expect(maximized.cardWidth, inInclusiveRange(225, 300));
   });
 
   testWidgets('刮削遮罩只覆盖目标媒体卡且另一张仍可播放', (tester) async {
@@ -2916,6 +3136,30 @@ void main() {
       find.text('已保存“候选片名”，并自动匹配同目录 3 个分集'),
       findsOneWidget,
     );
+    fixture.controller.dispose();
+  });
+
+  testWidgets('来源批量刮削只请求新文件，单独保留已有索引资料', (tester) async {
+    final old = _pageVideo('old', '/影视/已匹配.mkv', '已匹配.mkv');
+    final added = _pageVideo('added', '/影视/新增.mkv', '新增.mkv');
+    final coordinator = _ManualTmdbCoordinator();
+    final fixture = await _PageFixture.create(
+      source: _quarkSource,
+      entries: [added, old],
+      indexedItems: [
+        _pageIndexedVideo(old, []).copyWith(tmdbId: 42, tmdbTitle: '保留原名'),
+      ],
+      tmdbCoordinator: coordinator,
+    );
+    await tester.pumpWidget(
+      MaterialApp(home: CloudResourcesPage(controller: fixture.controller)),
+    );
+    await tester.pumpAndSettle();
+    await _openCloudMoreActions(tester);
+    await tester.tap(find.text('刮削当前来源'));
+    await tester.pumpAndSettle();
+    expect(coordinator.scrapedTarget?.remote.id, 'added');
+    expect(find.textContaining('无结果 1 项，失败 0 项，已保留 1 项已有资料'), findsOneWidget);
     fixture.controller.dispose();
   });
 
@@ -3108,7 +3352,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('新剧名'), findsOneWidget);
-    expect(find.text('动漫.mkv'), findsOneWidget);
+    expect(
+        tester
+            .widget<ImmersiveMediaCard>(find.byType(ImmersiveMediaCard))
+            .subtitle,
+        '动漫.mkv');
     fixture.controller.dispose();
   });
 
@@ -3140,7 +3388,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('中文片名'), findsOneWidget);
-    expect(find.text('动漫.mkv'), findsOneWidget);
+    expect(
+        tester
+            .widget<ImmersiveMediaCard>(find.byType(ImmersiveMediaCard))
+            .subtitle,
+        '动漫.mkv');
     fixture.controller.dispose();
   });
 
@@ -3237,6 +3489,8 @@ class _HideVideoPageController extends CloudResourcesController {
 
   final Set<String> hiddenIds = <String>{};
   final bool hasHistoricalHiddenVideo;
+
+  void emitProgress() => notifyListeners();
 
   @override
   List<CloudHiddenVideo> get hiddenVideos => hasHistoricalHiddenVideo
@@ -3609,6 +3863,15 @@ class _ManualTmdbCoordinator extends CloudResourceTmdbCoordinator {
       candidates: <TmdbMetadata>[],
     );
   }
+
+  @override
+  Future<CloudResourceTmdbOutcome> scrapeWithPropagation(
+    CloudResourceTmdbTarget target, {
+    TmdbScrapeOptions? options,
+    List<CloudResourceTmdbTarget> propagationCandidates =
+        const <CloudResourceTmdbTarget>[],
+  }) =>
+      scrape(target, options: options);
 
   @override
   Future<CloudResourceTmdbOutcome> rematch(

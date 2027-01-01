@@ -21,6 +21,7 @@ class CloudSeriesMatchRule {
     required this.metadata,
     required this.updatedAt,
     this.posterCachePath,
+    this.numberingPattern,
   });
 
   factory CloudSeriesMatchRule.fromJson(Map<String, Object?> json) {
@@ -51,6 +52,7 @@ class CloudSeriesMatchRule {
         normalizedSeriesName,
       ),
       metadata: parsedMetadata,
+      numberingPattern: _stringOrNull(json['numberingPattern']),
       posterCachePath: _stringOrNull(json['posterCachePath']),
       updatedAt: DateTime.fromMillisecondsSinceEpoch(
         updatedAtMillis.toInt(),
@@ -65,6 +67,14 @@ class CloudSeriesMatchRule {
   final TmdbMetadata metadata;
   final String? posterCachePath;
   final DateTime updatedAt;
+  final String? numberingPattern;
+
+  bool accepts(String remotePath) {
+    final pattern = CloudSeriesIdentityResolver.numberingPattern(remotePath);
+    return numberingPattern == null
+        ? !pattern.endsWith('|0')
+        : numberingPattern == pattern;
+  }
 
   String get stableKey => cloudSeriesMatchRuleKey(
         sourceId: sourceId,
@@ -78,6 +88,7 @@ class CloudSeriesMatchRule {
       parentPath: parentPath,
       normalizedSeriesName: normalizedSeriesName,
       metadata: metadata,
+      numberingPattern: numberingPattern,
       posterCachePath: posterCachePath,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -94,6 +105,7 @@ class CloudSeriesMatchRule {
       parentPath: parentPath,
       normalizedSeriesName: normalizedSeriesName,
       metadata: metadata,
+      numberingPattern: numberingPattern,
       posterCachePath: posterCachePath,
       updatedAt: updatedAt,
     );
@@ -104,6 +116,7 @@ class CloudSeriesMatchRule {
         'parentPath': parentPath,
         'normalizedSeriesName': normalizedSeriesName,
         'metadata': metadata.toJson(),
+        if (numberingPattern != null) 'numberingPattern': numberingPattern,
         if (posterCachePath != null) 'posterCachePath': posterCachePath,
         'updatedAtMillis': updatedAt.millisecondsSinceEpoch,
       };
@@ -115,6 +128,7 @@ class CloudSeriesMatchRule {
             sourceId == other.sourceId &&
             parentPath == other.parentPath &&
             normalizedSeriesName == other.normalizedSeriesName &&
+            numberingPattern == other.numberingPattern &&
             _metadataEquals(metadata, other.metadata) &&
             posterCachePath == other.posterCachePath &&
             updatedAt.millisecondsSinceEpoch ==
@@ -126,6 +140,7 @@ class CloudSeriesMatchRule {
         sourceId,
         parentPath,
         normalizedSeriesName,
+        numberingPattern,
         metadata.id,
         metadata.mediaType,
         metadata.title,

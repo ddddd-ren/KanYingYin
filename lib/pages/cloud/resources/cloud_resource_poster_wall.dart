@@ -1,15 +1,21 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:kanyingyin/features/library/application/media_card_info.dart';
+import 'package:kanyingyin/features/library/application/media_poster_summary.dart';
 import 'package:kanyingyin/bean/widget/empty_state.dart';
 import 'package:kanyingyin/features/library/application/media_library_classification.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
+import 'package:kanyingyin/features/library/application/media_watch_state.dart';
 import 'package:kanyingyin/features/library/presentation/immersive_media_card.dart';
 import 'package:kanyingyin/modules/cloud/cloud_file_entry.dart';
 import 'package:kanyingyin/modules/cloud/cloud_resource_tmdb_record.dart';
 import 'package:kanyingyin/modules/cloud/cloud_work_tmdb_record.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_card_view_data.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_collection.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_unified_collection.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_version_info.dart';
+import 'package:kanyingyin/repositories/cloud_video_info_repository.dart';
 import 'package:kanyingyin/pages/local/tmdb_match_sheet.dart';
 import 'package:kanyingyin/features/tv/presentation/tv_image_decode_policy.dart';
 import 'package:kanyingyin/features/tv/presentation/tv_layout_policy.dart';
@@ -17,6 +23,8 @@ import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
 import 'package:kanyingyin/widgets/cloud_poster_image.dart';
 import 'package:kanyingyin/widgets/poster_cover.dart';
+import 'package:kanyingyin/theme/desktop_controls.dart';
+import 'package:kanyingyin/utils/constants.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
 
 typedef CloudResourceGroupAction = FutureOr<void> Function(
@@ -28,6 +36,8 @@ class CloudResourcePosterWall extends StatefulWidget {
     super.key,
     required this.sourceId,
     this.sourceName = '',
+    this.cards = const {},
+    this.scrollKey,
     required this.collection,
     required this.scrapingKeys,
     this.searchQuery = '',
@@ -44,18 +54,24 @@ class CloudResourcePosterWall extends StatefulWidget {
     required this.onScrape,
     required this.onRematch,
     this.onRescrapeWork,
+    this.onChooseScope,
     this.onManualMatch,
     this.onMatchEpisodes,
     this.onDetails,
+    this.videoInfo,
+    this.onReadMediaInfo,
     this.onHide,
     this.capabilities,
     this.userStates = const {},
+    this.watchStates = const {},
     this.classificationMode = MediaClassificationMode.conservative,
     this.classificationSeriesForGroup,
   });
 
   final String sourceId;
   final String sourceName;
+  final Map<CloudResourceMediaGroup, CloudWallCard> cards;
+  final PageStorageKey<String>? scrollKey;
   final CloudResourceCollection collection;
   final Set<String> scrapingKeys;
   final String searchQuery;
@@ -72,12 +88,16 @@ class CloudResourcePosterWall extends StatefulWidget {
   final CloudResourceGroupAction onScrape;
   final CloudResourceGroupAction onRematch;
   final CloudResourceGroupAction? onRescrapeWork;
+  final CloudResourceGroupAction? onChooseScope;
   final CloudResourceGroupAction? onManualMatch;
   final CloudResourceGroupAction? onMatchEpisodes;
   final CloudResourceGroupAction? onDetails;
+  final CloudVideoInfoRepository? videoInfo;
+  final CloudResourceGroupAction? onReadMediaInfo;
   final CloudResourceGroupAction? onHide;
   final AppPlatformCapabilities? capabilities;
   final Map<String, MediaLibraryUserState> userStates;
+  final Map<String, MediaWatchState> watchStates;
   final MediaClassificationMode classificationMode;
   final MediaLibrarySeries? Function(CloudResourceMediaGroup)?
       classificationSeriesForGroup;
@@ -89,6 +109,7 @@ class CloudResourcePosterWall extends StatefulWidget {
 
 class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
   String? _warmupIdentity;
+  final _menus = Expando<GlobalKey<PopupMenuButtonState<_ResourceAction>>>();
 
   String get sourceId => widget.sourceId;
   String get sourceName => widget.sourceName;
@@ -130,7 +151,7 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
     );
     final limit = cloudPosterWarmupLimit(
       MediaQuery.sizeOf(context),
-      maxCrossAxisExtent: 300,
+      maxCrossAxisExtent: posterGridExtent,
       childAspectRatio: posterAspectRatio,
     );
     final paths = collection.groups
@@ -195,9 +216,10 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
     return FocusTraversalGroup(
       key: const ValueKey<String>('cloud-resource-poster-focus-group'),
       child: GridView.builder(
-        padding: policy.gridPadding(const EdgeInsets.all(12)),
+        key: widget.scrollKey,
+        padding: policy.gridPadding(posterGridInsets),
         gridDelegate: policy.posterGridDelegate(
-          fallbackMaxCrossAxisExtent: 300,
+          fallbackMaxCrossAxisExtent: posterGridExtent,
           fallbackChildAspectRatio: posterAspectRatio,
         ),
         itemCount: collection.groups.length,
@@ -217,15 +239,26 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
                   data.unifiedSubtitle.indexOf(' · ') + 3,
                 )
               : '';
-          final displaySubtitle = !group.isSeries && group.videos.length <= 1
-              ? anchor.name
-              : group.isSeries
-                  ? '${group.uniqueEpisodeCount} 集'
-                  : data.unifiedSubtitle.isNotEmpty
-                      ? data.unifiedSubtitle
-                      : group.videos.length > 1
-                          ? '${group.videos.length} 个版本'
-                          : anchor.name;
+          final card = widget.cards[group];
+          final multiple =
+              card != null && !card.isCollection && card.versionCount > 1;
+          final info = card != null && card.versionsForDisplay.length == 1
+              ? CloudVersionInfo(
+                  card.versionsForDisplay.single, widget.videoInfo)
+              : null;
+          final menuKey = _menus[group] ??=
+              GlobalKey<PopupMenuButtonState<_ResourceAction>>();
+          final displaySubtitle = multiple
+              ? '${group.isSeries ? '${group.uniqueEpisodeCount} 集 · ' : ''}${card.versionCount} 个版本'
+              : !group.isSeries && group.videos.length <= 1
+                  ? anchor.name
+                  : group.isSeries
+                      ? '${group.uniqueEpisodeCount} 集'
+                      : data.unifiedSubtitle.isNotEmpty
+                          ? data.unifiedSubtitle
+                          : group.videos.length > 1
+                              ? '${group.videos.length} 个版本'
+                              : anchor.name;
           final displayDetails = data.unifiedDetails.isNotEmpty
               ? [
                   if (range.isNotEmpty) range,
@@ -235,17 +268,47 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
           return ImmersiveMediaCard(
             key: ValueKey<String>(group.stableKey),
             cover: _mediaPoster(context, group, data, decodeSize),
-            title: group.isWorkScoped
-                ? group.displayName
-                : group.record?.effectiveTitle ?? group.seriesName,
-            subtitle: displaySubtitle,
-            details: displayDetails,
+            posterSummary: _posterSummary(group, data, card),
+            title: card?.isCollection == true
+                ? card!.seriesTitle
+                : card?.isEpisode == true
+                    ? group.displayName
+                    : data.title,
+            subtitle: card?.isCollection == true
+                ? '${card!.seasonCount} 季 · ${card.episodeCount} 集'
+                : displaySubtitle,
+            details: card?.isCollection == true
+                ? UnifiedMediaCardInfoBuilder.formatBytes(card!.totalBytes)
+                : multiple
+                    ? card.commonDetails
+                    : [
+                        if (info?.sample != null) info!.sampleLabel,
+                        if (displayDetails.isNotEmpty) displayDetails,
+                      ].join(' · '),
             capabilities: capabilities ?? detectAppPlatform(),
             badges: _badges(group, data),
-            technicalBadges: data.technicalBadges,
+            watchProgress: multiple || card?.isCollection == true
+                ? null
+                : posterWatchProgress(
+                    widget.watchStates,
+                    group.videos.map((video) => (
+                          key: mediaWatchKey(
+                            sourceId: card?.first.source.id ?? sourceId,
+                            remoteId:
+                                video.id.isEmpty ? video.remotePath : video.id,
+                          ),
+                          modified: video.modifiedAt,
+                        )),
+                  ),
+            technicalBadges: multiple || card?.isCollection == true
+                ? const []
+                : info?.sample != null
+                    ? info!.badges
+                    : data.technicalBadges,
             loading: data.isScraping,
             overlayMode: ImmersiveMediaCardOverlayMode.hover,
-            trailing: _resourceMenu(context, group),
+            trailing: _resourceMenu(context, group, menuKey),
+            onSecondaryTap: () => menuKey.currentState?.showButtonMenu(),
             onTap: () => onOpenGroup(group),
           );
         },
@@ -253,20 +316,56 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
     );
   }
 
+  MediaPosterSummary _posterSummary(CloudResourceMediaGroup group,
+      CloudResourceCardViewData data, CloudWallCard? card) {
+    if (card != null && card.isCollection) {
+      return MediaPosterSummary(
+          description: '${card.seasonCount} 季 · ${card.episodeCount} 集');
+    }
+    final multiple = card != null && card.versionCount > 1;
+    final episode = card?.isEpisode == true
+        ? group.displayEpisodeNumber(group.anchor)
+        : null;
+    final summary = data.posterSummary;
+    // 合并卡不借用某一版本的评分或封装格式，分集卡也不显示整季的集数。
+    return MediaPosterSummary(
+      seasonNumber: group.isSeries
+          ? group.displaySeasonNumber ?? summary?.seasonNumber
+          : null,
+      description: [
+        if (episode != null)
+          '第 $episode 集'
+        else if (group.isSeries)
+          '${group.uniqueEpisodeCount} 集'
+        else if (!multiple && summary != null)
+          summary.description,
+        if (multiple) '${card.versionCount} 个版本',
+      ].join(' · '),
+      rating: multiple ? null : summary?.rating,
+      format: multiple ? null : summary?.format,
+    );
+  }
+
   CloudResourceCardViewData _cardData(CloudResourceMediaGroup group) {
+    final card = widget.cards[group];
+    final sourceId = card?.first.source.id ?? this.sourceId;
+    final sourceName = card?.first.label ?? this.sourceName;
     final scraping = group.isWorkScoped
         ? group.workKeys.any((key) =>
             scrapingKeys.contains(key) ||
             (group.seasonNumber != null &&
                 scrapingKeys.contains('$key|season:${group.seasonNumber}')))
         : group.videos.any(
-            (video) => scrapingKeys.contains(_resourceKey(video)),
+            (video) => scrapingKeys.contains(_resourceKey(sourceId, video)),
           );
     final hasSubtitle = group.videos.any(
-      (video) => subtitleVideoKeys.contains(_resourceKey(video)),
+      (video) => subtitleVideoKeys.contains(_resourceKey(sourceId, video)),
     );
-    final librarySeries = widget.classificationSeriesForGroup?.call(group);
-    final userState = widget.userStates[group.stableKey];
+    final librarySeries = card?.isEpisode == true
+        ? card!.first.series
+        : widget.classificationSeriesForGroup?.call(group);
+    final userState = widget.userStates[
+        card?.first.seasonResource?.group.stableKey ?? group.stableKey];
     return group.isWorkScoped
         ? CloudResourceCardViewData.fromGroup(
             group: group,
@@ -279,7 +378,9 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
           )
         : CloudResourceCardViewData.fromEntry(
             entry: group.anchor,
+            group: group,
             record: group.record,
+            fallbackTitle: group.displayName,
             scraping: scraping,
             hasSubtitle: hasSubtitle,
             sourceName: sourceName,
@@ -289,24 +390,25 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
           );
   }
 
-  Widget _resourceMenu(BuildContext context, CloudResourceMediaGroup group) {
+  Widget _resourceMenu(BuildContext context, CloudResourceMediaGroup group,
+      GlobalKey<PopupMenuButtonState<_ResourceAction>> menuKey) {
     return Material(
       key: const ValueKey<String>('cloud-resource-action-surface'),
       type: MaterialType.transparency,
       shape: const CircleBorder(),
       child: PopupMenuButton<_ResourceAction>(
+        key: menuKey,
         tooltip: '资源操作',
         padding: EdgeInsets.zero,
         iconSize: 16,
-        style: IconButton.styleFrom(
-          minimumSize: const Size.square(32),
-          maximumSize: const Size.square(32),
-          padding: EdgeInsets.zero,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
+        style: DesktopControls.posterMenuStyle(context),
+        popUpAnimationStyle: AppMotion.menuAnimation(context),
         icon: const Icon(Icons.more_vert),
         onSelected: (action) {
           switch (action) {
+            case _ResourceAction.readMediaInfo:
+              widget.onReadMediaInfo?.call(group);
+              return;
             case _ResourceAction.editTitle:
               onEditTitle(group);
               return;
@@ -321,6 +423,9 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
               return;
             case _ResourceAction.rescrapeWork:
               onRescrapeWork?.call(group);
+              return;
+            case _ResourceAction.chooseScope:
+              widget.onChooseScope?.call(group);
               return;
             case _ResourceAction.manualMatch:
               onManualMatch?.call(group);
@@ -371,10 +476,20 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
               value: _ResourceAction.matchEpisodes,
               child: Text('匹配剧集'),
             ),
+          if (widget.onChooseScope != null)
+            const PopupMenuItem(
+              value: _ResourceAction.chooseScope,
+              child: Text('选择刮削范围或拆分作品'),
+            ),
           const PopupMenuItem(
             value: _ResourceAction.details,
             child: Text('媒体详情'),
           ),
+          if (widget.onReadMediaInfo != null)
+            const PopupMenuItem(
+              value: _ResourceAction.readMediaInfo,
+              child: Text('读取媒体信息'),
+            ),
           if (onHide != null) ...[
             const PopupMenuDivider(),
             const PopupMenuItem(
@@ -391,11 +506,43 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
     CloudResourceMediaGroup group,
     CloudResourceCardViewData data,
   ) {
+    final card = widget.cards[group];
     final source = <ImmersiveMediaCardBadge>[
-      ...data.unifiedBadges,
+      if (card != null) ...[
+        for (final label in card.labels)
+          ImmersiveMediaCardBadge(
+              icon: Icons.cloud_outlined,
+              label: label,
+              tooltip: card.tooltipFor(label)),
+        if (card.unavailable)
+          const ImmersiveMediaCardBadge(
+              icon: Icons.cloud_off_outlined, label: '来源不可用'),
+      ],
+      for (final badge in data.unifiedBadges)
+        if (card == null ||
+            (badge.icon != Icons.cloud_outlined &&
+                badge.icon != Icons.cloud_off_outlined &&
+                (card.versionCount <= 1 ||
+                    badge.icon != Icons.closed_caption_outlined)))
+          badge,
       for (final badge in data.badges)
-        if (!data.unifiedBadges.any((item) => item.label == badge.label)) badge,
+        if (!data.unifiedBadges.any((item) => item.label == badge.label) &&
+            ((card?.versionCount ?? 0) <= 1 ||
+                badge.icon != Icons.closed_caption_outlined))
+          badge,
     ];
+    if (card != null && card.isCollection) {
+      final labels = card.resources
+          .map((resource) =>
+              CloudResourceCardViewData.scrapeLabel(resource.group))
+          .toSet();
+      source.removeWhere((b) =>
+          b.icon == Icons.image_search_outlined ||
+          b.icon == Icons.closed_caption_outlined);
+      source.add(ImmersiveMediaCardBadge(
+          icon: Icons.image_search_outlined,
+          label: labels.length == 1 ? labels.single : '部分刮削'));
+    }
     if (!_needsManualConfirmation(group) || onManualMatch == null) {
       return source;
     }
@@ -415,13 +562,14 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
   }
 
   bool _needsManualConfirmation(CloudResourceMediaGroup group) =>
-      group.isWorkScoped
+      group.hasConflictingWork ||
+      (group.isWorkScoped
           ? group.workRecord?.status == CloudWorkTmdbStatus.conflict
-          : group.record?.status == CloudResourceTmdbStatus.conflict;
+          : group.record?.status == CloudResourceTmdbStatus.conflict);
 
-  bool _isMatched(CloudResourceMediaGroup group) => group.isWorkScoped
-      ? group.workRecord?.status == CloudWorkTmdbStatus.matched
-      : group.record?.status == CloudResourceTmdbStatus.matched;
+  bool _isMatched(CloudResourceMediaGroup group) =>
+      group.workRecord?.status == CloudWorkTmdbStatus.matched ||
+      group.record?.status == CloudResourceTmdbStatus.matched;
 
   _ResourceAction _matchAction(CloudResourceMediaGroup group) {
     if (_needsManualConfirmation(group) && onManualMatch != null) {
@@ -435,7 +583,8 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
       _ResourceAction.manualMatch => '手动确认匹配',
       _ResourceAction.rematch =>
         group.isWorkScoped && group.seasonNumber != null ? '重新刮削本季' : '重新匹配',
-      _ResourceAction.scrape => 'TMDB 刮削',
+      _ResourceAction.scrape =>
+        group.usesAbsoluteNumbers ? '一键匹配整剧' : 'TMDB 刮削',
       _ => 'TMDB 刮削',
     };
   }
@@ -464,7 +613,8 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
     );
   }
 
-  String _resourceKey(CloudFileEntry entry) => cloudResourceTmdbKey(
+  String _resourceKey(String sourceId, CloudFileEntry entry) =>
+      cloudResourceTmdbKey(
         sourceId: sourceId,
         remoteId: entry.id,
         remotePath: entry.remotePath,
@@ -472,11 +622,13 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
 }
 
 enum _ResourceAction {
+  readMediaInfo,
   editTitle,
   editTags,
   scrape,
   rematch,
   rescrapeWork,
+  chooseScope,
   manualMatch,
   matchEpisodes,
   details,

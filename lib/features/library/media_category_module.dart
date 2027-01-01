@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:kanyingyin/features/cloud/presentation/openlist_playback_dialog.dart';
+import 'package:kanyingyin/features/history/application/playback_history_reader.dart';
 import 'package:kanyingyin/features/library/application/media_ai_classifier.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:flutter/foundation.dart';
@@ -17,11 +19,12 @@ class MediaCategoryModule extends Module {
 
   @override
   void routes(r) {
-    r.child('/', child: (_) {
+    r.child('/', child: (context) {
       final localLibrary = Modular.get<LocalLibraryPort>();
       final cloudLibrary = Modular.get<CloudLibraryPort>();
       final runtime = MediaCategoryRuntime(
         includeUnavailable: category == null,
+        playbackResolver: () => openListPlaybackResolver(context),
         localLibrary: localLibrary,
         cloudLibrary: cloudLibrary,
         playback: Modular.get<PlaybackPort>(),
@@ -49,6 +52,7 @@ class MediaCategoryModule extends Module {
         reconcileUserStates: runtime.reconcileUserStates,
         onRelinkUserState: runtime.relinkUserState,
         watchStatesProvider: () => runtime.watchStates,
+        playbackHistory: Modular.get<PlaybackHistoryReader>(),
         onWatchedChanged: runtime.setWatched,
         classificationModeProvider: () => runtime.classificationMode,
         onDispose: runtime.dispose,

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:kanyingyin/features/library/application/media_poster_summary.dart';
 import 'package:kanyingyin/features/library/application/media_technical_badges.dart';
 import 'package:kanyingyin/features/library/presentation/immersive_media_card.dart';
 import 'package:kanyingyin/features/tv/presentation/tv_image_decode_policy.dart';
@@ -34,6 +35,7 @@ class LibraryMediaItemViewData {
     this.mediaInfoText = '',
     this.unifiedSubtitle = '',
     this.unifiedDetails = '',
+    this.posterSummary,
     this.unifiedBadges = const <ImmersiveMediaCardBadge>[],
     this.technicalBadges = const <MediaTechnicalBadge>[],
     this.localCoverPath,
@@ -43,6 +45,7 @@ class LibraryMediaItemViewData {
     this.heroTag,
     this.networkCoverProvider,
     this.localCoverProvider,
+    this.watchProgress,
   });
 
   final String id;
@@ -56,6 +59,7 @@ class LibraryMediaItemViewData {
   final String scrapeLabel;
   final String unifiedSubtitle;
   final String unifiedDetails;
+  final MediaPosterSummary? posterSummary;
   final List<ImmersiveMediaCardBadge> unifiedBadges;
   final List<MediaTechnicalBadge> technicalBadges;
   final String? localCoverPath;
@@ -65,6 +69,7 @@ class LibraryMediaItemViewData {
   final Object? heroTag;
   final ImageProvider<Object>? networkCoverProvider;
   final ImageProvider<Object>? localCoverProvider;
+  final double? watchProgress;
 }
 
 class LibraryMediaGridViewData {
@@ -72,6 +77,8 @@ class LibraryMediaGridViewData {
     List<LibraryMediaItemViewData> items = const [],
     this.currentPath = '',
     this.isLoading = false,
+    this.scanStopped = false,
+    this.hasUnscannedDirectories = false,
     this.errorMessage,
     this.hasSearchFilter = false,
     this.recognitionDescription = '视频大小限制可在识别设置中调整',
@@ -82,6 +89,8 @@ class LibraryMediaGridViewData {
   final List<LibraryMediaItemViewData> items;
   final String currentPath;
   final bool isLoading;
+  final bool scanStopped;
+  final bool hasUnscannedDirectories;
   final String? errorMessage;
   final bool hasSearchFilter;
   final String recognitionDescription;
@@ -203,7 +212,7 @@ class MediaCardSkeletonGrid extends StatelessWidget {
   const MediaCardSkeletonGrid({
     super.key,
     this.capabilities,
-    this.fallbackMaxCrossAxisExtent = 300,
+    this.fallbackMaxCrossAxisExtent = posterGridExtent,
   });
 
   final AppPlatformCapabilities? capabilities;
@@ -217,7 +226,7 @@ class MediaCardSkeletonGrid extends StatelessWidget {
     return FocusTraversalGroup(
       key: const ValueKey<String>('media-card-skeleton-grid'),
       child: GridView.builder(
-        padding: policy.gridPadding(const EdgeInsets.all(12)),
+        padding: policy.gridPadding(posterGridInsets),
         gridDelegate: policy.posterGridDelegate(
           fallbackMaxCrossAxisExtent: fallbackMaxCrossAxisExtent,
           fallbackChildAspectRatio: posterAspectRatio,
@@ -239,6 +248,7 @@ class LibraryMediaGrid extends StatelessWidget {
     this.onPickDirectory,
     this.onRetry,
     this.onClearSearch,
+    this.onResetDirectoryFilter,
     this.onRecognitionSettings,
     this.trailingBuilder,
     this.capabilities,
@@ -252,6 +262,7 @@ class LibraryMediaGrid extends StatelessWidget {
   final FutureOr<void> Function()? onPickDirectory;
   final FutureOr<void> Function()? onRetry;
   final VoidCallback? onClearSearch;
+  final VoidCallback? onResetDirectoryFilter;
   final VoidCallback? onRecognitionSettings;
   final LibraryMediaTrailingBuilder? trailingBuilder;
   final AppPlatformCapabilities? capabilities;
@@ -260,7 +271,28 @@ class LibraryMediaGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final content = _buildContent(context);
-    if (data.errorMessage == null || data.items.isEmpty) return content;
+    if (data.items.isEmpty) return content;
+    if (data.errorMessage == null) {
+      if (!data.hasUnscannedDirectories || data.isLoading || data.scanStopped) {
+        return content;
+      }
+      return Column(children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(children: [
+            Expanded(
+              child: Text('子文件夹仅显示已缓存的视频',
+                  style: Theme.of(context).textTheme.bodySmall),
+            ),
+            TextButton(
+              onPressed: onRetry == null ? null : () async => await onRetry!(),
+              child: const Text('扫描子文件夹'),
+            ),
+          ]),
+        ),
+        Expanded(child: content),
+      ]);
+    }
     return Column(
       children: [
         MaterialBanner(
@@ -292,6 +324,16 @@ class LibraryMediaGrid extends StatelessWidget {
     if (data.isLoading && data.items.isEmpty) {
       return MediaCardSkeletonGrid(capabilities: capabilities);
     }
+    if (data.scanStopped && data.items.isEmpty) {
+      return EmptyState(
+        icon: Icons.stop_circle_outlined,
+        title: '已停止扫描',
+        description: '可以在上方切换目录，或重新扫描当前文件夹。',
+        actionLabel: '重新扫描',
+        actionIcon: Icons.refresh,
+        action: onRetry == null ? null : () async => await onRetry!(),
+      );
+    }
     if (data.errorMessage != null && data.items.isEmpty) {
       return EmptyState(
         icon: Icons.error_outline,
@@ -307,6 +349,17 @@ class LibraryMediaGrid extends StatelessWidget {
       );
     }
     if (data.items.isEmpty) {
+      if (onResetDirectoryFilter != null) {
+        return EmptyState(
+          icon: Icons.filter_alt_off_outlined,
+          title: '没有符合筛选条件的作品',
+          description:
+              data.hasSearchFilter ? '可以重置筛选，保留当前搜索内容。' : '可以更换筛选条件或显示全部作品。',
+          actionLabel: '重置筛选',
+          actionIcon: Icons.filter_list_off,
+          action: onResetDirectoryFilter,
+        );
+      }
       if (data.hasSearchFilter) {
         return EmptyState(
           icon: Icons.search_off,
@@ -321,12 +374,24 @@ class LibraryMediaGrid extends StatelessWidget {
         return EmptyState(
           icon: Icons.folder_open,
           title: '请先设置本地文件目录',
-          description: '设置 → 界面 → 本地文件默认路径',
+          description: '在地址栏粘贴路径并回车即可浏览，点“添加文件夹”保存为媒体源。',
           actionLabel: '选择文件夹',
           actionIcon: Icons.folder_outlined,
           action: onPickDirectory == null
               ? null
               : () async => await onPickDirectory!(),
+        );
+      }
+      if (data.hasUnscannedDirectories) {
+        return EmptyState(
+          icon: Icons.folder_open,
+          title: '子文件夹尚未扫描',
+          description: data.filteredBySizeCount > 0
+              ? '当前目录有 ${data.filteredBySizeCount} 个视频未达到大小要求。可继续扫描子文件夹。'
+              : '当前目录没有可显示的视频，可继续扫描子文件夹。',
+          actionLabel: '扫描子文件夹',
+          actionIcon: Icons.manage_search,
+          action: onRetry == null ? null : () async => await onRetry!(),
         );
       }
       return EmptyState(
@@ -350,9 +415,9 @@ class LibraryMediaGrid extends StatelessWidget {
       key: const ValueKey<String>('library-media-grid-focus-group'),
       child: GridView.builder(
         controller: scrollController,
-        padding: policy.gridPadding(const EdgeInsets.all(12)),
+        padding: policy.gridPadding(posterGridInsets),
         gridDelegate: policy.posterGridDelegate(
-          fallbackMaxCrossAxisExtent: 300,
+          fallbackMaxCrossAxisExtent: posterGridExtent,
           fallbackChildAspectRatio: posterAspectRatio,
         ),
         itemCount: data.items.length,
@@ -436,11 +501,13 @@ class _LibraryMediaTileState extends State<_LibraryMediaTile> {
       title: item.title,
       subtitle: displaySubtitle,
       details: displayDetails,
+      posterSummary: item.posterSummary,
       capabilities: widget.capabilities,
       overlayMode: ImmersiveMediaCardOverlayMode.hover,
       trailing: widget.trailingBuilder?.call(context, item),
       badges: badges,
       technicalBadges: item.technicalBadges,
+      watchProgress: item.watchProgress,
       onLongPress: widget.onShowActions == null
           ? null
           : () async => await widget.onShowActions!(item),

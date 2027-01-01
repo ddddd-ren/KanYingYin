@@ -21,12 +21,121 @@ import 'package:kanyingyin/services/tmdb/local_tmdb_image_selection_service.dart
 import 'package:kanyingyin/modules/local/tmdb_image_metadata.dart';
 
 void main() {
+  test('资料刷新等待索引写锁时取消，获得写锁后仍不能提交', () async {
+    final storage = _Storage([_item('a')]);
+    final repository = LocalMediaIndexRepository(storage: storage);
+    final item = repository.getAll().single;
+    final snapshot = repository.captureSource(item.sourceLocation);
+    final gate = Completer<void>();
+    storage.gate = gate;
+    final writing = repository.updateItem(item.copyWith(cover: 'new.jpg'));
+    await storage.started.future;
+    var cancelled = false;
+    final refresh = repository.commitSource(
+      snapshot,
+      [item.copyWith(seriesName: '已取消的解析结果')],
+      isCancelled: () => cancelled,
+    );
+    cancelled = true;
+    gate.complete();
+    await writing;
+    expect(await refresh, isFalse);
+    expect(repository.getAll().single.seriesName, item.seriesName);
+    expect(repository.getAll().single.cover, 'new.jpg');
+  });
+
   test('空增量不读取或写入本地索引', () async {
     final storage = _Storage([_item('a')])..failReads = true;
     final repository = LocalMediaIndexRepository(storage: storage);
     await repository.patchItems({}, originals: {});
     expect(storage.started.isCompleted, isFalse);
     expect(storage.values[SettingBoxKey.localMediaIndex], hasLength(1));
+  });
+
+  test('自动刮削等待写锁时手动匹配优先，旧任务不写缓存、封面或分类', () async {
+    final item = _item('影片');
+    final storage = _Storage([item]);
+    final repository = LocalMediaIndexRepository(storage: storage);
+    final original = repository.getAll().single;
+    final client = _PausedTmdbClient();
+    final cache = _MetadataRepository();
+    var effects = 0;
+    final service = LocalTmdbScrapeService(
+      indexRepository: repository,
+      metadataRepository: cache,
+      clientFactory: (_) => client,
+      posterDownloader: (url, path) async {
+        effects++;
+        return path;
+      },
+      visionClassificationApply: (_, items, metadata) async => effects++,
+    );
+    final scraping = service.scrapeSeries(
+      apiKey: 'fixture',
+      seriesName: item.seriesName,
+      mediaType: TmdbMediaType.movie,
+    );
+    await client.started.future.timeout(const Duration(seconds: 2));
+    final gate = Completer<void>();
+    storage.gate = gate;
+    final edited = original.copyWith(
+      tmdb: _metadata().copyWith(title: '锁定的标题'),
+      titleLocked: true,
+      manualOverride: true,
+      seasonNumber: 5,
+      scrapeStatus: TmdbScrapeStatus.matched,
+    );
+    final editing = repository.patchItem(original, edited);
+    await storage.started.future;
+    client.resume.complete();
+    await Future<void>.delayed(Duration.zero);
+    gate.complete();
+    await editing;
+    final result = await scraping;
+    expect(result.status, TmdbScrapeStatus.pending);
+    expect(repository.getAll().single, same(edited));
+    expect(cache.values, isEmpty);
+    expect(effects, 0);
+  });
+
+  test('派生解析期间新写入的匹配保护整组季集，旧任务也不能给替换文件写回资料', () async {
+    final storage = _Storage([_item('a').copyWith(episodeNumber: 3)]);
+    final repository = LocalMediaIndexRepository(storage: storage);
+    final original = repository.getAll().single;
+    final snapshot = repository.captureSource(original.sourceLocation);
+    await repository.patchItem(
+      original,
+      original.copyWith(
+        tmdb: _metadata(),
+        scrapeStatus: TmdbScrapeStatus.matched,
+      ),
+    );
+    final parsed = original.copyWith(
+      seriesName: '错误重解析',
+      seasonNumber: 2,
+      episodeNumber: 99,
+      episodeTitle: '自动集名',
+      codec: 'HEVC',
+    );
+    await repository.commitSource(snapshot, [parsed]);
+    final matched = repository.getAll().single;
+    expect(matched.seriesName, original.seriesName);
+    expect(matched.episodeNumber, 3);
+    expect(matched.seasonNumber, isNull);
+    expect(matched.episodeTitle, isNull);
+    expect(matched.tmdb?.id, 1);
+    expect(matched.codec, 'HEVC');
+
+    final replacement = original.copyWith(size: 88, pathFingerprint: 'new');
+    await repository.saveForSource(original.sourcePath, [replacement]);
+    await repository.patchItem(matched, matched.copyWith(cover: 'stale.jpg'));
+    await repository.commitSource(snapshot, [parsed]);
+    final current = repository.getAll().single;
+    expect(current.size, 88);
+    expect(current.cover, isNull);
+    expect(current.tmdb, isNull);
+    expect(current.seriesName, original.seriesName);
+    expect(current.codec, isNull);
   });
 
   test('阈值调高再调低保留人工匹配且真实删除仍移除', () async {
@@ -237,6 +346,37 @@ void main() {
     client.resume.complete();
     await scraping;
     expect(repository.getAll(), isEmpty);
+  });
+
+  test('等待详情时删除后重新导入完全相同的文件，旧刮削不能写入新来源', () async {
+    for (final single in [true, false]) {
+      final repository =
+          LocalMediaIndexRepository(storage: _Storage([_item('a')]));
+      final original = repository.getAll().single;
+      final client = _PausedTmdbClient();
+      final cache = _MetadataRepository();
+      final service = LocalTmdbScrapeService(
+        indexRepository: repository,
+        metadataRepository: cache,
+        clientFactory: (_) => client,
+      );
+      final scraping = single
+          ? service.selectItemCandidate(
+              apiKey: 'fixture', itemId: original.id, candidate: _metadata())
+          : service.selectCandidate(
+              apiKey: 'fixture',
+              seriesName: original.seriesName,
+              candidate: _metadata());
+      await client.started.future;
+      await repository.removeSourceLocation(original.sourceLocation);
+      await repository
+          .saveForSourceLocation(original.sourceLocation, [original]);
+      client.resume.complete();
+      final result = await scraping;
+      expect(result.status, TmdbScrapeStatus.pending);
+      expect(repository.getAll().single.tmdb, isNull);
+      expect(cache.values, isEmpty);
+    }
   });
 
   test('扫描提交指纹可重复读取，移除来源清除兼容键', () async {

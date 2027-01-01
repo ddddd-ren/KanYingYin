@@ -35,6 +35,17 @@ void main() {
     );
   });
 
+  test('综艺分类目录不能充当节目名进行自动预匹配', () {
+    expect(
+      matcher.match(
+        originalName: 'S01E02.mkv',
+        parentName: '综艺',
+        expectedSeriesName: '周末综艺',
+      ),
+      isNull,
+    );
+  });
+
   test('泛目录中的纯数字文件名保持未匹配', () {
     expect(
       matcher.match(

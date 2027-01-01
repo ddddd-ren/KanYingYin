@@ -22,6 +22,26 @@ abstract interface class ITmdbClientCapabilities {
   });
 }
 
+/// 直接获取指定语言、英文和原语言的资料，缓存由全季刮削入口管理。
+abstract interface class ITmdbSeasonCatalogCapabilities {
+  Future<TmdbSeasonMetadata> seasonCatalog(
+    int id,
+    int seasonNumber, {
+    String language = 'zh-CN',
+    String? originalLanguage,
+  });
+}
+
+/// 分组接口独立于普通剧集接口，缺少该能力时仍可使用标准季集号。
+abstract interface class ITmdbEpisodeGroupCapabilities {
+  Future<List<TmdbEpisodeGroup>> episodeGroups(int seriesId);
+
+  Future<TmdbEpisodeGroup> episodeGroupDetails(
+    int seriesId,
+    TmdbEpisodeGroup group,
+  );
+}
+
 /// TMDB 图片接口的可选能力，独立于基础客户端接口，避免破坏现有测试客户端。
 abstract interface class ITmdbImageCapabilities {
   Future<TmdbImageSet> images(

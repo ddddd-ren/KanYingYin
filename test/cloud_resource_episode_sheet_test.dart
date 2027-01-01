@@ -141,6 +141,54 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('已刮削剧集的单个视频菜单可单独重新刮削', (tester) async {
+    final group = _episodeGroup(
+      record: CloudResourceTmdbRecord(
+        sourceId: 'source',
+        remoteId: 'series',
+        remotePath: '/影视/示例',
+        displayName: '示例',
+        resourceKind: CloudResourceKind.directory,
+        status: CloudResourceTmdbStatus.matched,
+        checkedAt: DateTime.utc(2026, 8, 23),
+        tmdbId: 42,
+        mediaType: TmdbMediaType.tv,
+        title: '示例',
+      ),
+    );
+    CloudFileEntry? selectedForRematch;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => FilledButton(
+              onPressed: () => showCloudResourceEpisodeSheet(
+                context: context,
+                sourceId: 'source',
+                group: group,
+                onRematchVideo: (video) => selectedForRematch = video,
+              ),
+              child: const Text('打开选集'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('打开选集'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('单视频操作'), findsNWidgets(2));
+    await tester.tap(find.byTooltip('单视频操作').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重新刮削此视频'));
+    await tester.pumpAndSettle();
+
+    expect(selectedForRematch?.id, 'episode-1');
+    expect(find.byKey(const ValueKey<String>('cloud-resource-episode-sheet')),
+        findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('单季作品选集页不显示第一季标题', (tester) async {
     await tester.pumpWidget(
       MaterialApp(

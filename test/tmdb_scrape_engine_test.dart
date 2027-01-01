@@ -8,6 +8,33 @@ import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_client.dart';
 
 void main() {
+  test('特别篇仅有编号时 AI 不能自动确认，同名电影建议也要遵守原始季集证据', () async {
+    final client = _RecordingClient({
+      '三体|movie': [_metadata(id: 1, title: '三体')],
+      '三体|tv': [_metadata(id: 2, title: '三体', type: TmdbMediaType.tv)],
+    });
+    final engine = TmdbScrapeEngine(
+      client: client,
+      identify: (_) async => const TmdbVisionSuggestion(
+        title: '三体',
+        confidence: 1,
+        mediaType: 'movie',
+      ),
+    );
+    final outcome = await engine.search(
+      const TmdbScrapeSubject(
+        stableKey: 'special',
+        titleCandidates: ['OVA 01'],
+        sourceNames: ['Specials', 'OVA 01.mkv'],
+        mediaEvidence: TmdbMediaEvidence.movie,
+      ),
+      const TmdbScrapeOptions.defaults(),
+    );
+    expect(outcome.ranked.best?.metadata.id, 2);
+    expect(outcome.ranked.shouldAutoMatch, isFalse);
+    expect(client.calls, ['三体|tv']);
+  });
+
   test('AI 服务异常保留已有候选，无候选时上报失败以允许重试', () async {
     for (final hasCandidates in [false, true]) {
       final engine = TmdbScrapeEngine(
@@ -224,7 +251,23 @@ void main() {
     expect(client.aliasCalls, <int>[1, 2]);
   });
 
-  test('只为实际季度补充逐集详情并在失败时保留摘要', () async {
+  test('TMDB ID 查询直接读取详情并返回精确候选', () async {
+    final client = _IdClient();
+    final engine = TmdbScrapeEngine(client: client);
+
+    final result = await engine.searchById(977142, TmdbMediaType.movie);
+
+    expect(client.requestedId, 977142);
+    expect(client.requestedType, TmdbMediaType.movie);
+    expect(result.shouldAutoMatch, isTrue);
+    expect(result.candidates, hasLength(1));
+    expect(result.best?.metadata.title, '假面骑士欧兹 10周年 诞骑X诞生秘话');
+    expect(result.best?.metadata.id, 977142);
+    expect(result.best?.score, 1);
+    expect(result.best?.matchReason, 'TMDB ID 精确匹配');
+  });
+
+  test('补充逐集详情并在失败时保留摘要', () async {
     final client = _SeasonClient();
     final metadata = _metadata(
       id: 9,
@@ -282,6 +325,34 @@ class _RecordingClient implements ITmdbClient {
   }) {
     throw UnimplementedError();
   }
+}
+
+class _IdClient implements ITmdbClient {
+  int? requestedId;
+  TmdbMediaType? requestedType;
+
+  @override
+  Future<TmdbMetadata> details(
+    int id,
+    TmdbMediaType mediaType, {
+    String language = 'zh-CN',
+  }) async {
+    requestedId = id;
+    requestedType = mediaType;
+    return _metadata(
+      id: id,
+      title: '假面骑士欧兹 10周年 诞骑X诞生秘话',
+      type: mediaType,
+    );
+  }
+
+  @override
+  Future<List<TmdbMetadata>> search(
+    String query,
+    TmdbMediaType mediaType, {
+    String language = 'zh-CN',
+  }) =>
+      throw StateError('按 ID 查询不应执行片名搜索');
 }
 
 class _ThrowingClient implements ITmdbClient {

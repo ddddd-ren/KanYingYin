@@ -20,6 +20,8 @@ class LocalMediaIndexMetadataRefreshResult {
 }
 
 typedef LocalMediaIndexMetadataRefreshCancelChecker = bool Function();
+typedef LocalMediaIndexMetadataProgress = void Function(
+    int current, int total, String fileName);
 
 class LocalMediaIndexMetadataRefresher {
   LocalMediaIndexMetadataRefresher({
@@ -38,12 +40,17 @@ class LocalMediaIndexMetadataRefresher {
   Future<LocalMediaIndexItem> refreshItem(
     LocalMediaIndexItem item, {
     DateTime? indexedAt,
+    LocalSubtitleScanSession? scanSession,
   }) async {
     if (!needsRefresh(item)) return item;
 
     final parsedInfo =
         item.manualOverride ? null : _episodeParser.parse(item.path);
-    final subtitlePath = await _subtitleMatcher.findForVideo(item.path);
+    final preserveMapping = !item.canAutoScrapeTmdb || item.episodeMatchPending;
+    final subtitlePath = await _subtitleMatcher.findForVideo(
+      item.path,
+      scanSession: scanSession,
+    );
     return LocalMediaIndexItem(
       path: item.path,
       name: item.name,
@@ -56,22 +63,24 @@ class LocalMediaIndexMetadataRefresher {
       durationMillis: item.durationMillis,
       videoWidth: item.videoWidth,
       videoHeight: item.videoHeight,
-      seriesName: item.manualOverride
+      seriesName: preserveMapping
           ? _manualSeriesNameFor(item)
           : _autoSeriesNameFor(item, parsedInfo?.seriesName),
       seasonNumber:
-          item.manualOverride ? item.seasonNumber : parsedInfo?.seasonNumber,
+          preserveMapping ? item.seasonNumber : parsedInfo?.seasonNumber,
       episodeNumber:
-          item.manualOverride ? item.episodeNumber : parsedInfo?.episodeNumber,
+          preserveMapping ? item.episodeNumber : parsedInfo?.episodeNumber,
       episodeTitle:
-          item.manualOverride ? item.episodeTitle : parsedInfo?.episodeTitle,
+          preserveMapping ? item.episodeTitle : parsedInfo?.episodeTitle,
       releaseGroup:
           item.manualOverride ? item.releaseGroup : parsedInfo?.releaseGroup,
       resolution:
           item.manualOverride ? item.resolution : parsedInfo?.resolution,
       source: item.manualOverride ? item.source : parsedInfo?.source,
       codec: item.manualOverride ? item.codec : parsedInfo?.codec,
+      originalNames: item.originalNames,
       tmdb: item.tmdb,
+      tmdbIdentity: item.tmdbIdentity,
       titleLocked: item.titleLocked,
       posterLocked: item.posterLocked,
       overviewLocked: item.overviewLocked,
@@ -79,6 +88,7 @@ class LocalMediaIndexMetadataRefresher {
       tmdbMatchOrigin: item.tmdbMatchOrigin,
       tmdbRuleVersion: item.tmdbRuleVersion,
       manualOverride: item.manualOverride,
+      episodeMatchPending: item.episodeMatchPending,
       pathFingerprint: item.pathFingerprint,
       derivedMetadataVersion: LocalMediaIndexItem.currentDerivedMetadataVersion,
       indexedAt: indexedAt ?? item.indexedAt,
@@ -88,32 +98,51 @@ class LocalMediaIndexMetadataRefresher {
   Future<LocalMediaIndexMetadataRefreshResult> refreshRepository(
     ILocalMediaIndexRepository repository, {
     LocalMediaIndexMetadataRefreshCancelChecker? isCancelled,
+    LocalMediaIndexMetadataProgress? onProgress,
   }) async {
+    bool cancelled() => isCancelled?.call() ?? false;
+    if (cancelled()) {
+      return const LocalMediaIndexMetadataRefreshResult(
+        checkedCount: 0,
+        refreshedCount: 0,
+        skippedCount: 0,
+      );
+    }
     final items = repository.getAll();
-    final staleSources = {
-      for (final item in items)
-        if (needsRefresh(item)) item.sourceLocation,
-    };
+    final stale = items
+        .where((item) => item.location.isFile && needsRefresh(item))
+        .toList(growable: false);
+    final staleSources = stale.map((item) => item.sourceLocation).toSet();
     // 首次异步读盘前固定来源版本，期间被移除的来源不会被旧任务写回。
     final snapshots = [
       for (final source in staleSources) repository.captureSource(source),
     ];
     var refreshedCount = 0;
     var skippedCount = 0;
+    var current = 0;
+    final scanSession = LocalSubtitleScanSession();
     final updates = <LocalMediaSourceSnapshot, List<LocalMediaIndexItem>>{};
+    final changedCounts = <LocalMediaSourceSnapshot, int>{};
     for (final snapshot in snapshots) {
+      if (cancelled()) break;
       for (var i = 0; i < snapshot.items.length; i++) {
         final item = snapshot.items[i];
-        if (!needsRefresh(item)) continue;
+        if (!item.location.isFile || !needsRefresh(item)) continue;
+        if (cancelled()) break;
+        onProgress?.call(++current, stale.length, item.name);
+        if (cancelled()) break;
         try {
           if (!await File(item.path).exists()) {
             skippedCount++;
             continue;
           }
-          final refreshed = await refreshItem(item, indexedAt: DateTime.now());
+          if (cancelled()) break;
+          final refreshed = await refreshItem(item,
+              indexedAt: DateTime.now(), scanSession: scanSession);
+          if (cancelled()) break;
           final next = updates.putIfAbsent(snapshot, snapshot.items.toList);
           next[i] = refreshed;
-          refreshedCount++;
+          changedCounts[snapshot] = (changedCounts[snapshot] ?? 0) + 1;
         } catch (e, stackTrace) {
           skippedCount++;
           AppLogger().w(
@@ -125,8 +154,13 @@ class LocalMediaIndexMetadataRefresher {
       }
     }
     for (final entry in updates.entries) {
-      if (isCancelled?.call() ?? false) break;
-      await repository.commitSource(entry.key, entry.value);
+      if (cancelled()) break;
+      final saved = await repository.commitSource(
+        entry.key,
+        entry.value,
+        isCancelled: isCancelled,
+      );
+      if (saved) refreshedCount += changedCounts[entry.key]!;
     }
 
     return LocalMediaIndexMetadataRefreshResult(

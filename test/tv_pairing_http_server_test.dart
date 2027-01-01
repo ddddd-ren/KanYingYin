@@ -188,7 +188,12 @@ void main() {
     expect(response.statusCode, HttpStatus.conflict);
     expect(
       received.configuration.cloudSources.map((record) => record.source.type),
-      CloudSourceType.values,
+      const [
+        CloudSourceType.openList,
+        CloudSourceType.quark,
+        CloudSourceType.baidu,
+        CloudSourceType.xunlei,
+      ],
     );
     final records = received.configuration.cloudSources;
     expect(records[0].source.rootPaths, <String>['/影视']);

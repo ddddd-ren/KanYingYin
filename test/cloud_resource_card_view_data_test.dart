@@ -6,6 +6,7 @@ import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/modules/local/tmdb_image_override.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_card_view_data.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_collection.dart';
+import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
 
 void main() {
   const directory = CloudFileEntry(
@@ -54,6 +55,9 @@ void main() {
     expect(data.title, 'TMDB 中文片名');
     expect(data.posterCachePath, r'C:\cache\poster.jpg');
     expect(data.badges.single.label, '需要确认');
+    expect(data.unifiedBadges.map((badge) => badge.label), contains('需要确认'));
+    expect(
+        data.unifiedBadges.map((badge) => badge.label), isNot(contains('已刮削')));
   });
 
   test('季度卡优先使用季度海报和季度名称', () {
@@ -226,6 +230,48 @@ void main() {
     expect(data.badges.map((badge) => badge.label), isNot(contains('无字幕')));
   });
 
+  test('文件记录尚未加载时可用索引海报，明确失败后不再显示旧匹配', () {
+    CloudResourceCardViewData build(CloudResourceTmdbRecord? record) =>
+        CloudResourceCardViewData.fromEntry(
+          entry: video,
+          record: record,
+          scraping: false,
+          hasSubtitle: false,
+          fallbackTitle: '文件名',
+          librarySeries: const MediaLibrarySeries(
+            key: 'source|video',
+            seriesKey: 'source|video',
+            title: '文件名',
+            sourceKind: MediaSourceKind.cloud,
+            sourceId: 'source',
+            sourceName: '网盘',
+            isAvailable: true,
+            episodes: [],
+            tmdbTitle: '索引片名',
+            tmdbPosterUrl: '/cached.jpg',
+            posterCachePath: 'cached.jpg',
+          ),
+        );
+    final cached = build(null);
+    expect(cached.title, '索引片名');
+    expect(cached.posterCachePath, 'cached.jpg');
+    expect(cached.posterUrl, '/cached.jpg');
+    expect(cached.unifiedBadges.last, same(cached.badges.single));
+    expect(cached.badges.single.label, '已刮削');
+    final failed = build(CloudResourceTmdbRecord.failed(
+      sourceId: 'source',
+      remoteId: video.id,
+      remotePath: video.remotePath,
+      displayName: video.name,
+      resourceKind: CloudResourceKind.standaloneVideo,
+      checkedAt: DateTime.utc(2026),
+    ));
+    expect(failed.title, '文件名');
+    expect(failed.posterCachePath, isNull);
+    expect(failed.posterUrl, isNull);
+    expect(failed.unifiedBadges.last.label, '刮削失败');
+  });
+
   test('网盘卡片汇总真实文件名中的最高技术规格', () {
     const taggedVideos = <CloudFileEntry>[
       CloudFileEntry(
@@ -306,6 +352,10 @@ void main() {
     expect(build(failed).badges.single.label, '刮削失败');
     expect(build(unchecked).badges.single.label, '未刮削');
     expect(build(null).badges.single.label, '未刮削');
+    for (final record in [unmatched, failed, unchecked, null]) {
+      final data = build(record);
+      expect(data.unifiedBadges.last, same(data.badges.single));
+    }
     final scraping = build(failed, scraping: true);
     expect(scraping.badges.single.label, '刮削中');
     expect(scraping.badges.single.loading, isTrue);

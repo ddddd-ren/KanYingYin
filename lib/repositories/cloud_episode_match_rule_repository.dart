@@ -99,9 +99,17 @@ final class CloudEpisodeMatchRuleRepository {
   Future<void> replaceItems({
     required Set<String> targetKeys,
     required Iterable<CloudEpisodeMatchRule> replacements,
+    Map<String, CloudEpisodeMatchRule>? expectedRules,
   }) {
     return _lock.synchronized(() async {
-      final next = (await _getAll())
+      final current = await _getAll();
+      if (expectedRules != null) {
+        final byKey = {for (final rule in current) rule.stableKey: rule};
+        if (targetKeys.any((key) => byKey[key] != expectedRules[key])) {
+          throw StateError('手动匹配规则已变化，请重新打开剧集匹配');
+        }
+      }
+      final next = current
           .where((rule) => !targetKeys.contains(rule.stableKey))
           .toList();
       for (final replacement in replacements) {

@@ -17,7 +17,8 @@ class CloudResourceTmdbFacade {
     CloudResourceTmdbRecord? record,
     CloudMediaIndexItem? indexed,
   }) {
-    final indexedEpisode = indexed?.mediaType == CloudMediaType.episode;
+    final indexedEpisode = indexed?.mediaType == CloudMediaType.episode ||
+        indexed?.mediaType == CloudMediaType.special;
     return CloudResourceTmdbTarget(
       sourceId: source.id,
       remote: CloudRemoteRef(id: entry.id, path: entry.remotePath),
@@ -27,8 +28,10 @@ class CloudResourceTmdbFacade {
           : CloudResourceKind.standaloneVideo,
       customTitle: record?.customTitle,
       matchingTitle: indexedEpisode ? indexed?.seriesName : null,
-      matchingSeasonNumber: indexedEpisode ? indexed?.seasonNumber : null,
-      matchingEpisodeNumber: indexedEpisode ? indexed?.episodeNumber : null,
+      matchingSeasonNumber:
+          (indexedEpisode ? indexed?.seasonNumber : null) ?? entry.seasonNumber,
+      matchingEpisodeNumber: (indexedEpisode ? indexed?.episodeNumber : null) ??
+          entry.episodeNumber,
       size: entry.isDirectory ? null : entry.size,
     );
   }
@@ -43,7 +46,9 @@ class CloudResourceTmdbFacade {
       isDirectory: entry.isDirectory,
       preferredTitle: record?.customTitle ?? record?.title,
     );
-    if (indexed == null || indexed.mediaType != CloudMediaType.episode) {
+    if (indexed == null ||
+        (indexed.mediaType != CloudMediaType.episode &&
+            indexed.mediaType != CloudMediaType.special)) {
       return parsed;
     }
     final preferredTitle = record?.customTitle ?? record?.title;

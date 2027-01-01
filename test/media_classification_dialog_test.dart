@@ -246,6 +246,31 @@ void main() {
         findsNothing);
   });
 
+  testWidgets('手动改为综艺时清除互斥选项，切回电视剧后可再次保存综艺', (tester) async {
+    MediaLibraryUserState? saved;
+    await _openEditor(tester,
+        state: const MediaLibraryUserState(categoryOverride: ['电影', '动漫']),
+        onSave: (state, _) async => saved = state);
+    Future<void> select(String label) async {
+      final tile = find.byKey(ValueKey('classification-category-$label'));
+      await tester.ensureVisible(tile);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+    }
+
+    await select('综艺');
+    expect(_selected(tester, '动漫'), isFalse);
+    expect(_selected(tester, '电影'), isFalse);
+    await select('电视剧');
+    expect(_selected(tester, '综艺'), isFalse);
+    await select('综艺');
+    expect(_selected(tester, '电视剧'), isFalse);
+    await tester.tap(find.byKey(const ValueKey('classification-save')));
+    await tester.pumpAndSettle();
+    expect(saved?.categoryOverride, ['综艺']);
+    expect(saved?.genreOverride, isNull);
+  });
+
   testWidgets('题材多选和自定义标签在一次保存中提交', (tester) async {
     MediaLibraryUserState? saved;
     List<String>? tags;

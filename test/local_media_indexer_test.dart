@@ -714,6 +714,87 @@ void main() {
     expect(updated.scrapeStatus, TmdbScrapeStatus.none);
   });
 
+  test('同路径替换后时长或分辨率冲突，不继承旧作品、手动季集、锁定和技术信息', () async {
+    final root = await Directory.systemTemp.createTemp('kyy_replace_');
+    addTearDown(() => root.delete(recursive: true));
+    final video = File(p.join(root.path, 'Show S01E01.mkv'));
+    final repository = _MemoryMediaIndexRepository();
+    final probes = <String, LocalMediaInfo>{};
+    final indexer = _testIndexer(
+      repository: repository,
+      mediaProbe: _FakeMediaProbe(probes),
+    );
+    const originalInfo = LocalMediaInfo(
+      duration: Duration(minutes: 20),
+      width: 1920,
+      height: 1080,
+    );
+    for (final replacement in const [
+      LocalMediaInfo(duration: Duration(minutes: 45)),
+      LocalMediaInfo(width: 1280, height: 720),
+    ]) {
+      await video.writeAsString('original');
+      probes[video.path] = originalInfo;
+      await indexer.indexSource(root.path, enrichMediaInfo: true);
+      await repository.updateItem(repository.getAll().single.copyWith(
+            tmdbIdentity: 'tv:42',
+            tmdbMatchOrigin: TmdbMatchOrigin.manual,
+            scrapeStatus: TmdbScrapeStatus.matched,
+            manualOverride: true,
+            overviewLocked: true,
+            posterLocked: true,
+            cover: 'old.jpg',
+            codec: '旧编码',
+          ));
+      await video.writeAsString('new video content');
+      probes[video.path] = replacement;
+      await indexer.indexSource(root.path, enrichMediaInfo: true);
+      final updated = repository.getAll().single;
+      expect(updated.effectiveTmdbIdentity, isNull);
+      expect(updated.scrapeStatus, TmdbScrapeStatus.none);
+      expect(updated.hasManualTmdbEdits, isFalse);
+      expect(updated.cover, isNull);
+      expect(updated.codec, isNot('旧编码'));
+      expect(updated.durationMillis, replacement.duration?.inMilliseconds);
+      expect(updated.videoWidth, replacement.width);
+    }
+  });
+
+  test('旧版路径指纹升级时保留已匹配的作品标题、待确认状态和季集', () async {
+    final root = await Directory.systemTemp.createTemp('kyy_legacy_index_');
+    addTearDown(() => root.delete(recursive: true));
+    final file =
+        await File(p.join(root.path, 'Show S01E01.mkv')).writeAsString('video');
+    final previous = LocalMediaIndexItem.fromFile(
+      file: file,
+      stat: await file.stat(),
+      sourcePath: root.path,
+    ).copyWith(
+      seriesName: '已确认剧名',
+      episodeNumber: 7,
+      seasonNumber: 3,
+      episodeTitle: '已确认标题',
+      episodeMatchPending: true,
+      tmdbIdentity: 'tv:42',
+      scrapeStatus: TmdbScrapeStatus.matched,
+      pathFingerprint: 'legacy',
+    );
+    final repository = _MemoryMediaIndexRepository();
+    await repository.saveForSource(root.path, [previous]);
+    await _testIndexer(
+      repository: repository,
+      mediaProbe: const _FakeMediaProbe({}),
+    ).indexSource(root.path);
+    final updated = repository.getAll().single;
+    expect(updated.seriesName, previous.seriesName);
+    expect(updated.episodeNumber, 7);
+    expect(updated.seasonNumber, 3);
+    expect(updated.episodeTitle, previous.episodeTitle);
+    expect(updated.effectiveTmdbIdentity, 'tv:42');
+    expect(updated.episodeMatchPending, isTrue);
+    expect(updated.pathFingerprint, isNot('legacy'));
+  });
+
   test('同路径文件更新探测失败时保留旧索引', () async {
     final tempDir =
         await Directory.systemTemp.createTemp('kanyingyin_probe_failure_');

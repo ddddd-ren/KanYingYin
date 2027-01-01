@@ -43,6 +43,28 @@ void main() {
         isFalse);
   });
 
+  test('已有明确综艺题材无需调用 AI，缺少题材时可由 AI 补充分类', () async {
+    final repository = MediaLibraryUserStateRepository(
+        storage: MemoryMediaLibraryUserStateStorage());
+    final gate = Completer<TmdbVisionClassification?>()
+      ..complete(
+          const TmdbVisionClassification(category: '综艺', confidence: .91));
+    final client = _Client(gate: gate);
+    final service = _service(client, repository);
+    await service
+        .process(() => _library(1, type: TmdbMediaType.tv, genres: ['真人秀']));
+    expect(client.calls, 0);
+    final library = _library(2, type: TmdbMediaType.tv, genres: []);
+    await service.process(() => library);
+    expect(client.calls, 1);
+    final saved = await repository.get('cloud:work');
+    expect(saved?.aiClassificationIdentity, 'tv:2');
+    final resolved = const MediaClassificationResolver()
+        .resolve(library.series.single, state: saved);
+    expect(resolved.categories, ['综艺']);
+    expect(resolved.isManual, isFalse);
+  });
+
   test('等待期间人工分类和作品身份改变时不被旧响应覆盖', () async {
     final repository = MediaLibraryUserStateRepository(
         storage: MemoryMediaLibraryUserStateStorage());
@@ -89,7 +111,9 @@ MediaAiClassifier _service(
       repository: repository,
     );
 
-CloudMediaLibrary _library(int id, {List<String> genres = const ['动画']}) =>
+CloudMediaLibrary _library(int id,
+        {List<String> genres = const ['动画'],
+        TmdbMediaType type = TmdbMediaType.movie}) =>
     CloudMediaLibrary(
       filters: [],
       series: [
@@ -102,10 +126,10 @@ CloudMediaLibrary _library(int id, {List<String> genres = const ['动画']}) =>
             sourceName: '网盘',
             isAvailable: true,
             episodes: [],
-            mediaType: TmdbMediaType.movie,
+            mediaType: type,
             tmdbMetadata: TmdbMetadata(
                 id: id,
-                mediaType: TmdbMediaType.movie,
+                mediaType: type,
                 title: '作品',
                 language: 'zh-CN',
                 matchedAt: DateTime(2026),

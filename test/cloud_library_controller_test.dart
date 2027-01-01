@@ -732,7 +732,7 @@ void main() {
         existingCredential.toJson());
   });
 
-  test('测试新地址时保留旧账号密码但不复用令牌且不持久化', () async {
+  test('测试和浏览新地址时不转发旧账号，切换地址后清除旧授权', () async {
     final sourceStorage = MemoryCloudSourceStorage();
     final persistentStore = MemoryCloudCredentialStore();
     final repository = CloudSourceRepository(
@@ -767,11 +767,12 @@ void main() {
       allowSelfSignedCertificate: false,
     );
 
-    expect(receivedClient?.receivedCredential?.username, 'existing-user');
-    expect(receivedClient?.receivedCredential?.password, 'existing-password');
-    expect(receivedClient?.receivedCredential?.token, isNull);
+    expect(receivedClient?.receivedCredential?.isEmpty, isTrue);
+    await controller.browseDirectories(changedAddressSource, '/');
     expect((await persistentStore.read(source.id))?.toJson(),
         existingCredential.toJson());
+    await controller.save(changedAddressSource);
+    expect(await persistentStore.read(source.id), isNull);
   });
 
   test('编辑来源测试连接时非空表单覆盖旧值并使旧令牌失效', () async {

@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:kanyingyin/features/library/application/media_library_category.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
 import 'package:kanyingyin/utils/storage.dart';
 import 'package:synchronized/synchronized.dart';
@@ -172,7 +173,7 @@ final class MediaLibraryUserStateRepository {
     required Iterable<String> mediaIds,
     String? identity,
   }) {
-    if (!const <String>{'电影', '电视剧', '动漫'}.contains(category)) {
+    if (!MediaLibraryCategory.labels.contains(category)) {
       throw ArgumentError.value(category, 'category', '不支持的媒体分类');
     }
     final normalizedKey = key.trim();

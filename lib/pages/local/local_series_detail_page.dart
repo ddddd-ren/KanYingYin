@@ -144,7 +144,7 @@ class _LocalSeriesDetailPageState extends State<LocalSeriesDetailPage> {
                 onSelected: (value) =>
                     _handleEpisodeAction(context, episode, value),
                 itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'scrape', child: Text('重新识别此集')),
+                  PopupMenuItem(value: 'scrape', child: Text('重新刮削此视频')),
                   PopupMenuItem(value: 'match', child: Text('手动匹配此集')),
                   PopupMenuItem(
                     value: 'episode',

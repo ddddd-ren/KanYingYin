@@ -105,9 +105,14 @@ void main() {
     final outcome = await service.match(target);
 
     expect(outcome.selected?.tmdbId, 42);
+    expect(outcome.indexSynced, isTrue);
     expect(outcome.selected?.title, '中文片名');
     expect(outcome.selected?.tmdbMatchOrigin, TmdbMatchOrigin.automatic);
     expect(outcome.selected?.tmdbRuleVersion, currentTmdbRuleVersion);
+    final saved = await resourceRepository.get(target.stableKey);
+    expect(saved?.verifiedConfidence, inInclusiveRange(.8, 1));
+    expect(
+        saved?.withCustomTitle('更名').matchConfidence, saved?.matchConfidence);
     expect(await File(outcome.selected!.posterCachePath!).exists(), isTrue);
     final indexed = await indexRepository.getBySource('source-a');
     expect(indexed[0].tmdbId, 42);
@@ -276,7 +281,7 @@ void main() {
     expect(record.tmdbRuleVersion, currentTmdbRuleVersion);
   });
 
-  test('自动迁移匹配到不同 TMDB 条目时保留旧记录并标记冲突', () async {
+  test('自动匹配跳过旧记录，不请求 TMDB 或改为冲突状态', () async {
     final client = _FakeTmdbClient(
       searches: <TmdbMediaType, List<TmdbMetadata>>{
         TmdbMediaType.movie: <TmdbMetadata>[_candidate(TmdbMediaType.movie)],
@@ -312,7 +317,9 @@ void main() {
     final stored = await harness.repository.get(target.stableKey);
 
     expect(outcome.selected, isNull);
-    expect(stored?.status, CloudResourceTmdbStatus.conflict);
+    expect(outcome.skipped, isTrue);
+    expect(client.queries, isEmpty);
+    expect(stored?.status, CloudResourceTmdbStatus.matched);
     expect(stored?.tmdbId, 7);
     expect(stored?.title, '旧手动结果');
   });
@@ -407,6 +414,34 @@ void main() {
       TmdbMediaType.tv,
     ]);
     expect(outcome.ranked.candidates, hasLength(2));
+  });
+
+  test('网盘单视频准备搜索按 TMDB ID 直接读取电影详情', () async {
+    final client = _FakeTmdbClient(
+      searches: const <TmdbMediaType, List<TmdbMetadata>>{},
+      detail: _candidate(TmdbMediaType.movie),
+    );
+    final harness = _service(client);
+    final target = _target(
+      path: '/影视/单个视频.mkv',
+      name: '单个视频.mkv',
+      kind: CloudResourceKind.standaloneVideo,
+    );
+
+    final outcome = await harness.service.searchPrepared(
+      target,
+      const CloudResourceTmdbSearchRequest(
+        queryTitle: '',
+        queryTmdbId: 42,
+        mediaTypeMode: TmdbMediaTypeMode.movie,
+        options: TmdbScrapeOptions.defaults(),
+      ),
+    );
+
+    expect(outcome.ranked.best?.metadata.id, 42);
+    expect(outcome.ranked.best?.metadata.mediaType, TmdbMediaType.movie);
+    expect(outcome.ranked.best?.matchReason, 'TMDB ID 精确匹配');
+    expect(client.queries, isEmpty);
   });
 
   test('候选缓存命中后按新年份重评分且过期后重新请求', () async {

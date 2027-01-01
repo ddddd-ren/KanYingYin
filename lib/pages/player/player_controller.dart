@@ -2,6 +2,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'package:kanyingyin/services/cloud/range/openlist_stream_policy.dart';
 import 'package:kanyingyin/features/player/application/player_bookmark.dart';
 import 'package:kanyingyin/features/player/application/player_timeline_segments.dart';
 import 'package:kanyingyin/features/settings/application/typed_settings.dart';
@@ -20,6 +21,10 @@ import 'package:kanyingyin/shaders/shaders_controller.dart';
 import 'package:kanyingyin/services/local_subtitle_importer.dart';
 import 'package:kanyingyin/services/local_subtitle_matcher.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_resolver.dart';
+import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
+import 'package:kanyingyin/services/cloud/cloud_subtitle_session.dart';
+import 'package:kanyingyin/repositories/cloud_video_info_repository.dart';
+import 'package:kanyingyin/services/cloud/cloud_video_info.dart';
 import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_transport.dart';
 import 'package:kanyingyin/features/player/application/cloud_playback_cache_policy.dart';
@@ -32,6 +37,7 @@ import 'package:kanyingyin/features/player/application/track_selection_preferenc
 import 'package:kanyingyin/features/player/application/player_runtime_preferences.dart';
 import 'package:kanyingyin/features/player/application/player_color_profile.dart';
 import 'package:kanyingyin/features/player/application/player_decoder_recovery_policy.dart';
+import 'package:kanyingyin/features/player/application/player_audio_output_recovery_policy.dart';
 import 'package:kanyingyin/features/player/application/player_resource_disposer.dart';
 import 'package:kanyingyin/features/player/application/subtitle_preferences.dart';
 import 'package:kanyingyin/features/player/application/truehd_fallback_policy.dart';
@@ -106,6 +112,7 @@ abstract class _PlayerController with Store {
   Anime4kRuntimeState anime4kRuntimeState = Anime4kRuntimeState.off;
 
   Timer? _anime4kLayoutDebounce;
+  bool _windowTransition = false;
   Size _anime4kOutputPixels = Size.zero;
 
   // 视频音量/亮度
@@ -156,12 +163,23 @@ abstract class _PlayerController with Store {
   bool _softwareVideoDecoderFallbackAttempted = false;
   final PlayerDecoderRecoveryPolicy _decoderRecoveryPolicy =
       PlayerDecoderRecoveryPolicy();
+  final PlayerAudioOutputRecoveryPolicy _audioOutputRecoveryPolicy =
+      PlayerAudioOutputRecoveryPolicy();
   final EmbeddedTrackSelectionState _embeddedTrackSelection =
       EmbeddedTrackSelectionState();
   final SubtitleTrackSelectionState _subtitleTrackSelection =
       SubtitleTrackSelectionState();
   int _audioTrackRequestRevision = 0;
   int _subtitleTrackRequestRevision = 0;
+  final cloudSubtitleSession = Observable<CloudSubtitleSession?>(null);
+  final cloudSubtitleCandidates = ObservableList<CloudRemoteRef>();
+  final selectedCloudSubtitle = Observable<String?>(null);
+  final cloudSubtitleBusy = Observable(false);
+  int _cloudSubtitleRevision = 0;
+  Future<bool> selectCloudSubtitle(CloudRemoteRef ref);
+  Future<void> refreshCloudSubtitles(
+      {CloudRemoteRef? link, bool unlink = false});
+
   final TrackLanguageConfirmationState _trackLanguageConfirmationState =
       TrackLanguageConfirmationState();
 
@@ -194,6 +212,8 @@ abstract class _PlayerController with Store {
   PlayerColorProfile effectiveColorProfile = PlayerColorProfile.automatic;
   String? colorProfileFallbackReason;
   String? _lastColorDiagnostic;
+  Timer? _videoInfoTimer;
+  Timer? _streamDemandTimer;
   int buttonSkipTime = 80;
   int arrowKeySkipTime = 10;
 
@@ -336,6 +356,7 @@ abstract class _PlayerController with Store {
   StreamSubscription<int?>? playerWidthSubscription;
   StreamSubscription<int?>? playerHeightSubscription;
   StreamSubscription<VideoParams>? playerVideoParamsSubscription;
+  StreamSubscription<Duration>? _cacheDurationSubscription;
   StreamSubscription<AudioParams>? playerAudioParamsSubscription;
   StreamSubscription<Playlist>? playerPlaylistSubscription;
   StreamSubscription<Track>? playerTracksSubscription;

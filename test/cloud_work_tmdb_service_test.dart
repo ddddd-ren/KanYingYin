@@ -9,7 +9,10 @@ import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/modules/media/media_name_analysis.dart';
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 import 'package:kanyingyin/repositories/cloud_work_tmdb_repository.dart';
+import 'package:kanyingyin/services/cloud/cloud_media_tree_resolver.dart';
+import 'package:kanyingyin/services/cloud/cloud_numbered_episodes.dart';
 import 'package:kanyingyin/services/cloud/cloud_poster_cache.dart';
+import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_search.dart';
 import 'package:kanyingyin/services/cloud/cloud_work_tmdb_service.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client_capabilities.dart';
@@ -18,6 +21,162 @@ import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_client.dart';
 
 void main() {
+  test('网盘剧集准备搜索按 TMDB ID 直接读取剧集详情', () async {
+    final work = _singleSeasonWork(
+      displayTitle: '示例剧集',
+      localSeasonNumber: 1,
+      episodeCount: 2,
+    );
+    final client = _FakeTmdbClient(
+      detail: _singleSeasonDetails(episodeCount: 2),
+      searches: const <String, List<TmdbMetadata>>{},
+    );
+    final service = CloudWorkTmdbService(
+      repository:
+          CloudWorkTmdbRepository(storage: MemoryCloudWorkTmdbStorage()),
+      indexRepository:
+          CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage()),
+      client: client,
+    );
+
+    final outcome = await service.searchPrepared(
+      work,
+      const CloudResourceTmdbSearchRequest(
+        queryTitle: '',
+        queryTmdbId: 42,
+        mediaTypeMode: TmdbMediaTypeMode.tv,
+        options: TmdbScrapeOptions.defaults(),
+      ),
+    );
+
+    expect(outcome.best?.metadata.id, 42);
+    expect(outcome.best?.metadata.mediaType, TmdbMediaType.tv);
+    expect(outcome.best?.matchReason, 'TMDB ID 精确匹配');
+    expect(client.queries, isEmpty);
+    expect(client.detailCalls, 1);
+  });
+
+  test('连号剧一次自动匹配整剧，按完整季度集数分季，缺集不改变编号', () async {
+    final work = _numberedWork([1, 2, 8, 9, 25, 32]);
+    final index =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final records =
+        CloudWorkTmdbRepository(storage: MemoryCloudWorkTmdbStorage());
+    final client = _FakeTmdbClient(
+      detail: _details(),
+      searches: {
+        '规范剧名': [_candidate('规范剧名')]
+      },
+    );
+    final service = CloudWorkTmdbService(
+        repository: records, indexRepository: index, client: client);
+    final episodes = work.seasons.single.episodes;
+    final items = [
+      for (final episode in episodes)
+        CloudMediaIndexItem(
+          sourceId: work.sourceId,
+          remoteId: episode.entry.id,
+          remotePath: episode.entry.remotePath,
+          name: episode.entry.name,
+          seriesName: work.displayTitle,
+          size: episode.entry.size,
+          modifiedAt: null,
+          workKey: 'quark-a|movie|${episode.entry.id}',
+          mediaType: CloudMediaType.movie,
+        )
+    ];
+    final repaired = CloudNumberedEpisodes.repairs(items, [work]);
+    await index.replaceSource(
+        work.sourceId, repaired.values.toList(), {}, {}, ['/剧集']);
+    final result = await service.match(work);
+    expect(client.queries, ['规范剧名']);
+    expect(client.searchedTypes, [TmdbMediaType.tv]);
+    expect(client.detailCalls, 1);
+    expect(result.selected?.tmdbMatchOrigin, TmdbMatchOrigin.automatic);
+    final mapped = await index.getBySource(work.sourceId);
+    expect(mapped.map((i) => (i.seasonNumber, i.episodeNumber)), [
+      (1, 1),
+      (1, 2),
+      (1, 8),
+      (2, 1),
+      (4, 1),
+      (4, 8),
+    ]);
+    expect(mapped.map((i) => i.absoluteEpisodeNumber), [1, 2, 8, 9, 25, 32]);
+    expect(mapped.every((i) => i.tmdbId == 42), isTrue);
+    expect(mapped.last.displayName, 'TMDB 中文标题 S04E08.mkv');
+    await index.updateMatching(
+        work.sourceId,
+        (i) => i.absoluteEpisodeNumber == 9,
+        (i) => i.withEpisodeMapping(
+            seasonNumber: 3, episodeNumber: 4, keepOriginal: false));
+    await service.syncRecordToIndex(work, result.selected!);
+    final manual = (await index.getBySource(work.sourceId))
+        .singleWhere((i) => i.absoluteEpisodeNumber == null);
+    expect((manual.seasonNumber, manual.episodeNumber), (3, 4));
+  });
+
+  test('同名电视剧的季度总集数不足时不自动绑定', () async {
+    final work = _numberedWork([1, 2, 500]);
+    final records =
+        CloudWorkTmdbRepository(storage: MemoryCloudWorkTmdbStorage());
+    final client = _FakeTmdbClient(
+      detail: _details(),
+      searches: {
+        '规范剧名': [_candidate('规范剧名')]
+      },
+    );
+    final service = CloudWorkTmdbService(
+        repository: records,
+        indexRepository:
+            CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage()),
+        client: client);
+    final result = await service.match(work);
+    expect(client.detailCalls, 1);
+    expect(result.candidates, hasLength(1));
+    expect(result.selected, isNull);
+    expect(await records.get(work.workKey), isNull);
+  });
+
+  test('普通目录的 45 集正片不能自动或手动套用同名的 3 集作品', () async {
+    final work = _singleSeasonWork(
+      displayTitle: '规范剧名',
+      localSeasonNumber: 1,
+      episodeCount: 45,
+    );
+    expect(work.usesAbsoluteNumbers, isFalse);
+    final index =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final records =
+        CloudWorkTmdbRepository(storage: MemoryCloudWorkTmdbStorage());
+    final source = _item(work, id: 'S01E01', seasonNumber: 1);
+    await index.replaceSource(work.sourceId, [source], {}, {}, ['/视频']);
+    final candidate = _candidate('规范剧名');
+    final service = CloudWorkTmdbService(
+      repository: records,
+      indexRepository: index,
+      client: _FakeTmdbClient(
+        detail: _singleSeasonDetails(episodeCount: 3)
+            .copyWith(title: candidate.title),
+        searches: {
+          '规范剧名': [candidate]
+        },
+      ),
+    );
+
+    final outcome = await service.match(work);
+    expect(outcome.candidates, hasLength(1));
+    expect(outcome.selected, isNull);
+    expect(await records.get(work.workKey), isNull);
+    await expectLater(
+      service.select(work, candidate, existingSeasons: {1}),
+      throwsA(isA<StateError>()
+          .having((error) => error.message, '提示', contains('总集数'))),
+    );
+    expect(await records.get(work.workKey), isNull);
+    expect((await index.getBySource(work.sourceId)).single.tmdbId, isNull);
+  });
+
   test('网盘匹配自动识别片名后保存 TMDB 详情', () async {
     final repository =
         CloudWorkTmdbRepository(storage: MemoryCloudWorkTmdbStorage());
@@ -330,7 +489,7 @@ void main() {
     expect(cache.stableIds, contains('${work.workKey}|season:2'));
   });
 
-  test('单季度独立续作按集数将 TMDB 第1季逐集资料映射到本地第2季', () async {
+  test('单季度独立续作集数相同也不改写 TMDB 原始季号', () async {
     final work = _singleSeasonWork(
       displayTitle: '古灵精探B',
       localSeasonNumber: 2,
@@ -339,13 +498,15 @@ void main() {
     final client = _SingleSeasonTmdbClient(
       detail: _singleSeasonDetails(episodeCount: 25),
     );
+    final index =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final local = _item(work, id: 'S02E01', seasonNumber: 2);
+    await index.replaceSource(work.sourceId, [local], {}, {}, ['/影视']);
     final service = CloudWorkTmdbService(
       repository: CloudWorkTmdbRepository(
         storage: MemoryCloudWorkTmdbStorage(),
       ),
-      indexRepository: CloudMediaIndexRepository(
-        storage: MemoryCloudMediaIndexStorage(),
-      ),
+      indexRepository: index,
       client: client,
     );
 
@@ -355,11 +516,18 @@ void main() {
       existingSeasons: const <int>{2},
     );
 
-    expect(client.seasonCalls, <int>[1]);
-    expect(outcome.record.seasons, hasLength(1));
-    expect(outcome.record.seasons.single.seasonNumber, 2);
-    expect(outcome.record.seasons.single.episodes, hasLength(25));
-    expect(outcome.record.seasons.single.episodes.first.name, '真相初现');
+    expect(client.seasonCalls, <int>[1, 2]);
+    expect(
+      outcome.record.seasons.map((season) => season.seasonNumber),
+      <int>[1, 2],
+    );
+    expect(outcome.record.seasons.first.episodes, hasLength(25));
+    expect(outcome.record.seasons.first.episodes.first.name, '真相初现');
+    expect(outcome.record.seasons.last.needsRetry, isTrue);
+    final updated = (await index.getBySource(work.sourceId)).single;
+    expect(updated.episodeMatchPending, isTrue);
+    expect(updated.displayName, local.remoteName);
+    expect(updated.seasonNumber, 2);
   });
 
   test('单季度集数冲突时不改写 TMDB 季号', () async {
@@ -387,12 +555,16 @@ void main() {
       existingSeasons: const <int>{2},
     );
 
-    expect(client.seasonCalls, <int>[2]);
-    expect(outcome.record.seasons.single.seasonNumber, 1);
-    expect(outcome.record.seasons.single.episodes, isEmpty);
+    expect(client.seasonCalls, <int>[1, 2]);
+    expect(
+      outcome.record.seasons.map((season) => season.seasonNumber),
+      <int>[1, 2],
+    );
+    expect(outcome.record.seasons.first.episodes, hasLength(25));
+    expect(outcome.record.seasons.last.needsRetry, isTrue);
   });
 
-  test('重新刮削时用映射后的逐集资料替换旧 TMDB 季度摘要', () async {
+  test('重新刮削按 TMDB 原始季号补齐旧摘要', () async {
     final work = _singleSeasonWork(
       displayTitle: '古灵精探B',
       localSeasonNumber: 2,
@@ -429,9 +601,12 @@ void main() {
       existingSeasons: const <int>{2},
     );
 
-    expect(outcome.record.seasons, hasLength(1));
-    expect(outcome.record.seasons.single.seasonNumber, 2);
-    expect(outcome.record.seasons.single.episodes, hasLength(25));
+    expect(
+      outcome.record.seasons.map((season) => season.seasonNumber),
+      <int>[1, 2],
+    );
+    expect(outcome.record.seasons.first.episodes, hasLength(25));
+    expect(outcome.record.seasons.last.needsRetry, isTrue);
   });
 
   test('本地多季度作品不套用单季度季号映射', () async {
@@ -455,8 +630,12 @@ void main() {
       existingSeasons: const <int>{1, 2},
     );
 
-    expect(client.seasonCalls, unorderedEquals(<int>[1, 2]));
-    expect(outcome.record.seasons.single.seasonNumber, 1);
+    expect(client.seasonCalls, <int>[1, 2]);
+    expect(
+      outcome.record.seasons.map((season) => season.seasonNumber),
+      <int>[1, 2],
+    );
+    expect(outcome.record.seasons.last.needsRetry, isTrue);
   });
 
   test('共同分集文件标题作为回魂计的第一搜索候选', () async {
@@ -538,7 +717,9 @@ void main() {
       client: _FakeTmdbClient(
         detail: _details(),
         searches: <String, List<TmdbMetadata>>{
-          '规范剧名': <TmdbMetadata>[_candidate('规范剧名')],
+          '规范剧名': <TmdbMetadata>[
+            _candidate('规范剧名').copyWith(matchConfidence: 0)
+          ],
         },
       ),
     );
@@ -547,6 +728,10 @@ void main() {
 
     expect(outcome.selected?.tmdbMatchOrigin, TmdbMatchOrigin.automatic);
     expect(outcome.selected?.tmdbRuleVersion, currentTmdbRuleVersion);
+    expect(
+        outcome.selected?.metadata?.matchConfidence, inInclusiveRange(.8, 1));
+    expect((await repository.get(work.workKey))?.metadata?.matchConfidence,
+        outcome.selected?.metadata?.matchConfidence);
   });
 
   test('已有作品记录可在不请求 TMDB 时回写当前索引项', () async {
@@ -789,6 +974,29 @@ CloudMediaIndexItem _item(
     mediaType: CloudMediaType.episode,
   );
 }
+
+CloudWorkIdentity _numberedWork(List<int> numbers) =>
+    const CloudMediaTreeResolver()
+        .resolve(
+          sourceId: 'quark-a',
+          configuredRoots: ['/剧集'],
+          directoryEntries: {
+            '/剧集': [
+              for (final number in numbers)
+                CloudFileEntry(
+                  id: 'episode-$number',
+                  remotePath: '/剧集/规范剧名第$number集.mkv',
+                  name: '规范剧名第$number集.mkv',
+                  size: 200,
+                  modifiedAt: null,
+                  isDirectory: false,
+                )
+            ]
+          },
+          minSizeBytes: 0,
+        )
+        .works
+        .single;
 
 TmdbMetadata _candidate(String title) => TmdbMetadata(
       id: 42,

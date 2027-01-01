@@ -1,6 +1,9 @@
 import 'package:kanyingyin/modules/local/local_episode_info.dart';
 import 'package:kanyingyin/modules/media/media_name_analysis.dart';
+import 'package:kanyingyin/services/episode_name_parser.dart';
 import 'package:kanyingyin/services/media_name_analyzer.dart';
+import 'package:kanyingyin/services/numbered_episode_name.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_episode_matcher.dart';
 import 'package:path/path.dart' as p;
 
 class LocalEpisodeParser {
@@ -66,6 +69,20 @@ class LocalEpisodeParser {
     caseSensitive: false,
   );
 
+  static final _specialMarker = RegExp(
+    r'(?<![a-z])(?:OVA|OAD|SP(?:ECIALS?)?|EXTRAS?)(?![a-z])|特别篇|特別篇|番外篇?',
+    caseSensitive: false,
+  );
+  static final _directorySeason = MediaNameAnalyzer.directorySeasonPattern;
+  static final _specialNumber = RegExp(
+    r'^[\s._\-\[\]【】()]*?(?:第|EP?|#)?\s*(\d{1,3})(?!\d|[pPkK]|[bB]it)',
+    caseSensitive: false,
+  );
+  static final _standaloneEpisode = RegExp(
+    r'^(?:(?:EP?|Episode)\s*)?[\[【]?(\d{1,3})[\]】]?$',
+    caseSensitive: false,
+  );
+
   static final _patterns = <RegExp>[
     _seasonEpisodePattern,
     _chineseSeasonEpisodePattern,
@@ -77,10 +94,13 @@ class LocalEpisodeParser {
   ];
 
   final MediaNameAnalyzer _nameAnalyzer;
+  static const _episodeNameParser = EpisodeNameParser();
 
   LocalEpisodeInfo? parse(String filePath) {
     final fileName = p.basenameWithoutExtension(filePath);
-    final normalized = _normalizeName(fileName);
+    // 画质仍取自原名。先剔除整段尺寸，避免把宽、高或扫描线数当成裸集号。
+    final normalized =
+        _normalizeName(MediaNameAnalyzer.withoutVideoDimensions(fileName));
     final shared = _nameAnalyzer.analyze(
       p.basename(filePath),
       isDirectory: false,
@@ -88,11 +108,87 @@ class LocalEpisodeParser {
     final seasonFromDirectory = _seasonFromDirectory(filePath);
     final releaseGroup = _extractNamed(fileName, _releaseGroupPattern, 'group');
     final resolution = shared.releaseTags.resolution ??
-        _extractNamed(normalized, _resolutionPattern, 'resolution');
+        _extractNamed(fileName, _resolutionPattern, 'resolution');
     final source = shared.releaseTags.source ??
         _extractNamed(normalized, _sourcePattern, 'source');
     final codec = shared.releaseTags.codec ??
         _extractNamed(normalized, _codecPattern, 'codec');
+    final sharedEpisode = _episodeNameParser.parse(normalized);
+    final parentName = p.basename(p.dirname(filePath));
+    if (sharedEpisode?.seasonNumber == null &&
+        (seasonFromDirectory == 0 ||
+            TmdbEpisodeMatcher.isSpecial('$parentName/$normalized'))) {
+      final marker = _specialMarker.firstMatch(normalized);
+      final suffix =
+          marker == null ? normalized : normalized.substring(marker.end);
+      final number =
+          int.tryParse(_specialNumber.firstMatch(suffix)?[1] ?? '') ??
+              sharedEpisode?.episodeNumber;
+      final prefix =
+          marker == null ? '' : normalized.substring(0, marker.start);
+      final directoryTitle = _seriesNameFromDirectory(filePath);
+      final fileTitle = _cleanSeriesName(prefix, releaseGroup: releaseGroup);
+      final series = directoryTitle.isNotEmpty &&
+              (fileTitle.isEmpty || normalized.startsWith('['))
+          ? directoryTitle
+          : fileTitle;
+      final ambiguousSuffix = directoryTitle.isEmpty &&
+          number == null &&
+          marker?[0]?.toLowerCase() == 'special' &&
+          suffix.trim().isEmpty;
+      if (series.isNotEmpty && !ambiguousSuffix) {
+        return LocalEpisodeInfo(
+          seriesName: series,
+          seasonNumber: 0,
+          episodeNumber: number != null && number > 0 ? number : null,
+          episodeTitle: number == null ? fileName : null,
+          releaseGroup: releaseGroup,
+          resolution: _canonicalResolution(resolution),
+          source: _canonicalSource(source),
+          codec: _canonicalCodec(codec),
+        );
+      }
+    }
+
+    final standalone = _standaloneEpisode.firstMatch(normalized);
+    if (standalone != null) {
+      final seriesName = _seriesNameFromDirectory(filePath);
+      final number = int.parse(standalone[1]!);
+      if (seriesName.isNotEmpty && number > 0) {
+        return LocalEpisodeInfo(
+          seriesName: seriesName,
+          seasonNumber: seasonFromDirectory,
+          episodeNumber: number,
+        );
+      }
+    }
+    final numbered = NumberedEpisodeName.parse(filePath);
+    if (numbered != null && numbered.explicit) {
+      return LocalEpisodeInfo(
+        seriesName: numbered.title,
+        seasonNumber: seasonFromDirectory,
+        episodeNumber: numbered.number,
+        releaseGroup: releaseGroup,
+        resolution: _canonicalResolution(resolution),
+        source: _canonicalSource(source),
+        codec: _canonicalCodec(codec),
+      );
+    }
+
+    if (sharedEpisode != null) {
+      final sharedInfo = _buildSharedEpisodeInfo(
+        match: sharedEpisode,
+        filePath: filePath,
+        fileName: fileName,
+        seasonFromDirectory: seasonFromDirectory,
+        releaseGroup: releaseGroup,
+        resolution: resolution,
+        source: source,
+        codec: codec,
+      );
+      if (sharedInfo != null) return sharedInfo;
+    }
+
     for (final pattern in _patterns) {
       final match = pattern.firstMatch(normalized);
       if (match == null) continue;
@@ -149,6 +245,48 @@ class LocalEpisodeParser {
       );
     }
     return null;
+  }
+
+  LocalEpisodeInfo? _buildSharedEpisodeInfo({
+    required EpisodeNameMatch match,
+    required String filePath,
+    required String fileName,
+    required int? seasonFromDirectory,
+    required String? releaseGroup,
+    required String? resolution,
+    required String? source,
+    required String? codec,
+  }) {
+    final episodeNumber = match.episodeNumber;
+    if (episodeNumber <= 0) return null;
+    final title = _cleanEpisodeTitle(match.episodeTitle);
+    if (match.isBareNumber &&
+        _shouldSkipBareEpisode(
+          rawSeries: match.series,
+          normalized: fileName,
+          episodeNumber: episodeNumber,
+          title: title,
+        )) {
+      return null;
+    }
+
+    final seriesName = _resolveSeriesName(
+      rawSeries: match.series,
+      filePath: filePath,
+      releaseGroup: releaseGroup,
+    );
+    if (seriesName.isEmpty) return null;
+
+    return LocalEpisodeInfo(
+      seriesName: seriesName,
+      seasonNumber: match.seasonNumber ?? seasonFromDirectory,
+      episodeNumber: episodeNumber,
+      episodeTitle: title.isEmpty ? null : title,
+      releaseGroup: releaseGroup,
+      resolution: _canonicalResolution(resolution),
+      source: _canonicalSource(source),
+      codec: _canonicalCodec(codec),
+    );
   }
 
   bool _isReleaseWrappedBareEpisode({
@@ -343,19 +481,20 @@ class LocalEpisodeParser {
 
   int? _seasonFromDirectory(String filePath) {
     final parentName = p.basename(p.dirname(filePath));
-    final match = RegExp(
-      r'(?:season|s)\s*(\d{1,2})|\u7b2c\s*(\d{1,2})\s*[\u5b63\u90e8]',
-      caseSensitive: false,
-      unicode: true,
-    ).firstMatch(parentName);
-    if (match == null) return null;
-    return int.tryParse(match.group(1) ?? match.group(2) ?? '');
+    if (MediaNameAnalyzer.isMultiSeasonDirectory(parentName)) return null;
+    final match = _directorySeason.firstMatch(parentName);
+    return EpisodeNameParser.parseNumber(match?[1] ?? match?[2]);
   }
 
   String _seriesNameFromDirectory(String filePath) {
     final parent = p.dirname(filePath);
     final parentName = p.basename(parent);
-    if (_seasonFromDirectory(filePath) != null) {
+    if (_directorySeason.hasMatch(parentName) ||
+        _specialMarker.hasMatch(parentName)) {
+      final title = _cleanSeriesName(parentName
+          .replaceAll(_directorySeason, '')
+          .replaceAll(_specialMarker, ''));
+      if (title.isNotEmpty) return title;
       return _cleanSeriesName(p.basename(p.dirname(parent)));
     }
     return _cleanSeriesName(parentName);

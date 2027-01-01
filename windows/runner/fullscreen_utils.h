@@ -11,24 +11,37 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
 
 #include <Windows.h>
 
 class FullscreenUtils {
  public:
   using Completion = std::function<void()>;
+  using FrameRequest = std::function<void(Completion)>;
+  static const std::string& LastReport();
+  static constexpr UINT kFrameReadyMessage = WM_APP + 0x4B6;
+  static void OnFrameReady(HWND window, WPARAM generation);
 
-  static void EnterNativeFullscreen(HWND window, Completion completion = {});
+  static void EnterNativeFullscreen(HWND window, Completion completion = {},
+                                    FrameRequest redraw = {});
 
-  static void ExitNativeFullscreen(HWND window, Completion completion = {});
+  static void ExitNativeFullscreen(HWND window, Completion completion = {},
+                                    FrameRequest redraw = {});
+
+  static constexpr UINT kFrameMessage = WM_APP + 0x4B5;
+  static void OnFrame(HWND window, WPARAM generation);
+  static void OnWindowDestroyed(HWND window);
 
  private:
   static constexpr UINT_PTR kTransitionTimerId = 0x4B59;
   static constexpr UINT kTransitionDurationMs = 180;
 
   static void StartTransition(HWND window, const RECT& start, const RECT& end,
-                              Completion completion);
+                              Completion completion, FrameRequest redraw);
   static void FinishTransition();
+  static void CompleteTransition();
+  static bool ResizeTarget();
   static void DeferTransition(Completion next);
   static void CALLBACK TransitionTimerProc(HWND window, UINT message,
                                            UINT_PTR timer_id, DWORD tick);
@@ -40,7 +53,7 @@ class FullscreenUtils {
   static bool transition_active_;
   static RECT transition_start_;
   static RECT transition_end_;
-  static ULONGLONG transition_started_at_;
+  static LONGLONG transition_started_at_;
   static HWND transition_window_;
   static Completion transition_completion_;
 };

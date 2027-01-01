@@ -32,16 +32,25 @@ class TmdbAiSearchAssist {
     final names = subject.sourceNames.isEmpty
         ? subject.titleCandidates
         : subject.sourceNames;
+    final seasons = {
+      ...subject.seasonNumbers.where((number) => number >= 0),
+      if (subject.hasSpecialEvidence) 0,
+    }.toList()
+      ..sort();
+    final episodes =
+        subject.episodeNumbers.where((number) => number > 0).toList()..sort();
+    final evidence = '季：${seasons.isEmpty ? "未知" : seasons.join(",")}，'
+        '集：${episodes.isEmpty ? "未知" : episodes.join(",")}'
+        '${seasons.contains(0) ? "，含特别篇，篇内编号待核对" : ""}';
     final stamp = jsonEncode(settings.toMap());
     final result = await _cache.getOrLoad<TmdbVisionSuggestion?>(
-      'ai:$stamp:${key.hashCode}:${jsonEncode(names)}:${subject.seasonNumbers}:${subject.episodeNumbers}',
+      'ai:$stamp:${key.hashCode}:${jsonEncode(names)}:$evidence',
       () => client.identify(
           config: settings,
           apiKey: key,
           fileName: names.firstOrNull ?? '',
           sourceNames: names,
-          seasonEpisodeInfo:
-              '季：${subject.seasonNumbers}；集：${subject.episodeNumbers}',
+          seasonEpisodeInfo: evidence,
           frames: const []),
       kind: TmdbScrapeCacheKind.search,
     );

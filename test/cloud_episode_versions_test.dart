@@ -17,6 +17,7 @@ import 'package:kanyingyin/pages/cloud/resources/cloud_resource_media_library_ad
 import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_resolver.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 import 'package:kanyingyin/pages/video/local_video_controller.dart';
 
 CloudMediaIndexItem episode(String id, int number,
@@ -24,6 +25,8 @@ CloudMediaIndexItem episode(String id, int number,
         bool hdr = false,
         MediaReleaseTags? tags,
         int season = 1,
+        int? tmdbId = 42,
+        bool pending = false,
         String root = 'show',
         String sourceId = 'quark',
         String suffix = ''}) =>
@@ -38,6 +41,8 @@ CloudMediaIndexItem episode(String id, int number,
       size: 1024,
       modifiedAt: null,
       seriesName: '示例剧',
+      tmdbId: tmdbId,
+      episodeMatchPending: pending,
       seasonNumber: season,
       episodeNumber: number,
       mediaType: CloudMediaType.episode,
@@ -57,7 +62,7 @@ CloudResourceMediaGroup group(List<CloudMediaIndexItem> items) =>
         .single;
 
 void main() {
-  test('不同目录版本分开且缺集共享所有候选，保留真实身份和稳定顺序', () {
+  test('不同目录版本分开且每个缺集只共享一个候选，保留真实身份和稳定顺序', () {
     final items = [
       episode('a1', 1),
       episode('a2', 2),
@@ -71,10 +76,10 @@ void main() {
     expect(result.versions, hasLength(2));
     final second = result.versions.last;
     final shared = second.videos.where((video) => video.isShared).toList();
-    expect(shared.map((video) => video.id), ['a2', 'a2-extra']);
+    expect(shared.map((video) => video.id), ['a2']);
     expect(shared.first.remotePath, items[1].remotePath);
     expect(shared.first.sharedFromVersionLabel, result.versions.first.label);
-    expect(second.videos.map((video) => video.episodeNumber), [1, 2, 2, 3]);
+    expect(second.videos.map((video) => video.episodeNumber), [1, 2, 3]);
     final reversed = group(items.reversed.toList());
     expect(reversed.versions.map((version) => version.key),
         result.versions.map((version) => version.key));
@@ -93,6 +98,129 @@ void main() {
         second.videos.map((video) => video.id));
     expect(request.targets.map((target) => target.remoteId),
         isNot(contains('a1')));
+  });
+
+  test('同季不同根目录只有互补集时合成一张普通季卡', () {
+    final items = [
+      episode('first', 1, root: 'part1'),
+      episode('second', 2, root: 'part2', directory: 'B', hdr: true),
+    ];
+    final result = group(items);
+    expect(result.versions, isEmpty);
+    expect(result.seasons.single.versions, isEmpty);
+    expect(result.videos.map((v) => v.id), ['first', 'second']);
+    expect(result.uniqueEpisodeCount, 2);
+    expect(result.workKeys, hasLength(2));
+  });
+
+  test('未确认作品或季集时，同集号和规格冲突都不能跨目录拆版或补集', () {
+    for (final items in [
+      [
+        episode('a1', 1, tmdbId: null),
+        episode('a2', 2, tmdbId: null),
+        episode('b1', 1, directory: 'B', tmdbId: null, hdr: true)
+      ],
+      [
+        episode('a1', 1, root: 'a'),
+        episode('a2', 2, root: 'a'),
+        episode('b1', 1, root: 'b', directory: 'B', pending: true)
+      ],
+      [
+        episode('a1', 1, root: 'a', pending: true),
+        episode('b1', 1, root: 'b', pending: true)
+      ],
+      [
+        episode('a1', 1, tmdbId: 0),
+        episode('b1', 1, directory: 'B', tmdbId: 0)
+      ],
+    ]) {
+      final result = group(items);
+      expect(result.versions, isEmpty);
+      expect(result.videos, hasLength(items.length));
+      expect(result.videos.where((v) => v.isShared), isEmpty);
+    }
+  });
+
+  test('同集两个版本另有一份互补目录时，互补集不会单独成版或丢失', () {
+    final result = group([
+      episode('a1', 1, root: 'a'),
+      episode('b1', 1, root: 'b', directory: 'B'),
+      episode('c2', 2, root: 'c', directory: 'C'),
+    ]);
+    expect(result.versions, hasLength(2));
+    for (final version in result.versions) {
+      expect(version.videos.map((v) => v.episodeNumber), [1, 2]);
+      expect(version.videos.last.id, 'c2');
+    }
+    expect(
+        result.versions
+            .expand((v) => v.videos)
+            .where((v) => v.id == 'c2' && !v.isShared),
+        hasLength(1));
+  });
+
+  test('明确的手工季集不依赖在线集名，低分自动结果不能借索引编号拆版', () {
+    for (final manual in [false, true]) {
+      final items = [
+        for (final dir in ['A', 'B'])
+          episode(dir, 1, directory: dir, root: dir).withEpisodeMapping(
+            seasonNumber: 1,
+            episodeNumber: 1,
+            manualEpisodeOverride: manual,
+            keepOriginal: false,
+          ),
+      ];
+      final groups = CloudResourceCollectionGrouper()
+          .group(
+            items: items,
+            recordsByWorkKey: {
+              for (final item in items)
+                item.workKey!: CloudWorkTmdbRecord.matched(
+                  sourceId: item.sourceId,
+                  workKey: item.workKey!,
+                  workRootId: item.workRootId!,
+                  workRootPath: item.workRootPath!,
+                  remoteName: '示例剧',
+                  checkedAt: DateTime.utc(2026),
+                  tmdbMatchOrigin: manual
+                      ? TmdbMatchOrigin.manual
+                      : TmdbMatchOrigin.automatic,
+                  metadata: TmdbMetadata(
+                    id: 42,
+                    mediaType: TmdbMediaType.tv,
+                    title: '示例剧',
+                    language: 'zh-CN',
+                    matchedAt: DateTime.utc(2026),
+                    matchConfidence: .4,
+                  ),
+                ),
+            },
+            query: '',
+          )
+          .groups;
+      expect(groups.single.versions, hasLength(manual ? 2 : 0));
+    }
+  });
+
+  test('即使剧目已确认，目录篇章冲突或仅间接有重集时也不互相补集', () {
+    final separate = group([
+      episode('a1', 1, directory: '篇章甲'),
+      episode('a2', 2, directory: '篇章甲'),
+      episode('b1', 1, directory: '篇章乙'),
+    ]);
+    expect(separate.versions, hasLength(2));
+    expect(separate.versions.expand((v) => v.videos).where((v) => v.isShared),
+        isEmpty);
+    final chain = group([
+      episode('a1', 1),
+      episode('b1', 1, directory: 'B'),
+      episode('b2', 2, directory: 'B'),
+      episode('c2', 2, directory: 'C'),
+      episode('c3', 3, directory: 'C'),
+    ]);
+    final first = chain.versions.singleWhere(
+        (v) => v.videos.any((video) => video.id == 'a1' && !video.isShared));
+    expect(first.videos.map((v) => v.id), ['a1', 'b2']);
   });
 
   test('同目录 HDR 与普通版本分开且未识别集号不共享', () {
@@ -334,13 +462,18 @@ void main() {
           rootPaths: ['/剧']),
       collection: collection,
       indexedItems: const [],
-    ).single;
-    expect(series.versions, hasLength(3));
-    final singleSeason =
-        series.versions.singleWhere((version) => version.label == '第 2 季');
-    final selected = singleSeason.episodes.single;
+    );
+    expect(series, hasLength(2));
+    final first = series.singleWhere((s) => s.episodes.first.seasonNumber == 1);
+    expect(first.versions, hasLength(2));
+    expect(first.versions.map((v) => v.episodes.single.remoteId),
+        unorderedEquals(['a1', 'b1']));
+    final second =
+        series.singleWhere((s) => s.episodes.first.seasonNumber == 2);
+    expect(second.versions, isEmpty);
+    final selected = second.episodes.single;
     expect(selected.remoteId, 's2e1');
-    expect(series.playbackEpisodesFor(selected).single.remoteId, 's2e1');
+    expect(second.playbackEpisodesFor(selected).single.remoteId, 's2e1');
   });
 
   for (final width in [320.0, 390.0, 600.0, 1280.0]) {

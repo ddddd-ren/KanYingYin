@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:kanyingyin/features/library/application/media_library_classification.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state_repository.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
+import 'package:kanyingyin/services/cloud/cloud_background_work.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_cache.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_client.dart';
 
@@ -75,13 +76,20 @@ class MediaAiClassifier {
           'classification:$stamp:${apiKey.hashCode}:$identity:${metadata.title}:${metadata.overview}:${metadata.genres}',
           () async {
             try {
-              return await client.classify(
-                  config: settings,
-                  apiKey: apiKey,
-                  title: metadata.title,
-                  mediaType: metadata.mediaType,
-                  overview: metadata.overview,
-                  genres: metadata.genres);
+              return await CloudBackgroundWork.shared.automatic(() async {
+                if (generation != _generation ||
+                    mode() == MediaClassificationMode.manual ||
+                    jsonEncode(config().toMap()) != stamp) {
+                  return null;
+                }
+                return client.classify(
+                    config: settings,
+                    apiKey: apiKey,
+                    title: metadata.title,
+                    mediaType: metadata.mediaType,
+                    overview: metadata.overview,
+                    genres: metadata.genres);
+              });
             } on TmdbVisionException catch (error) {
               TmdbVisionModelClient.report(error.message);
               return null;

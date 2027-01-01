@@ -518,7 +518,8 @@ void main() {
     expect(client.closed, isTrue);
   });
 
-  test('远程字幕下载失败时视频仍可播放', () async {
+  test('解析视频时不等待字幕，后台下载失败仍可播放', () async {
+    var downloads = 0;
     final root = await Directory.systemTemp.createTemp('cloud-playback-');
     addTearDown(() => root.delete(recursive: true));
     final client = _FakeClient(
@@ -538,7 +539,10 @@ void main() {
       clientFactory: (_, __, ___) => client,
       subtitleCache: CloudSubtitleCache(
         cacheRoot: root,
-        downloader: (_) async => throw const SocketException('断网'),
+        downloader: (_) async {
+          downloads++;
+          throw const SocketException('断网');
+        },
       ),
     );
 
@@ -552,6 +556,10 @@ void main() {
 
     expect(result.videoUrl, 'https://cdn/video');
     expect(result.subtitlePath, isNull);
+    expect(downloads, 0);
+    final session = result.cloudSubtitles!;
+    expect(await session.download(session.initial!), isNull);
+    expect(downloads, 1);
     expect(client.closed, isTrue);
   });
 

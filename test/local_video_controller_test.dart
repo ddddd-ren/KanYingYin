@@ -572,11 +572,10 @@ void main() {
       'lib/pages/player/smallest_player_item_panel.dart',
     ).readAsStringSync();
 
-    expect(item, contains('bool _fullscreenTransitionActive = false;'));
-    expect(
-        item,
-        contains(
-            'if (!_acceptingInput || _fullscreenTransitionActive) return;'));
+    expect(item,
+        contains('_fullscreenRequested ?? videoPageController.isFullscreen'));
+    expect(item, contains('request == _fullscreenRequest'));
+    expect(item, contains('playerController.setWindowTransition(false)'));
     expect(item, contains('await videoPageController.enterFullScreen();'));
     expect(item, contains('await videoPageController.exitFullScreen();'));
     expect(item, contains('displayVideoController();'));

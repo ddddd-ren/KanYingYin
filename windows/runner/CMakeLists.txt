@@ -13,6 +13,7 @@ add_executable(${BINARY_NAME} WIN32
   "external_player_utils.cpp"
   "fullscreen_utils.cpp"
   "platform_channels.cpp"
+  "network_counters.cpp"
   "shortcut_utils.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
@@ -36,7 +37,7 @@ add_executable(kanyingyin_fullscreen_tests EXCLUDE_FROM_ALL
 apply_standard_settings(kanyingyin_fullscreen_tests)
 target_compile_options(kanyingyin_fullscreen_tests PRIVATE /utf-8)
 target_compile_definitions(kanyingyin_fullscreen_tests PRIVATE "NOMINMAX")
-target_link_libraries(kanyingyin_fullscreen_tests PRIVATE user32.lib)
+target_link_libraries(kanyingyin_fullscreen_tests PRIVATE user32.lib dwmapi.lib)
 set_target_properties(kanyingyin_fullscreen_tests PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
 )
@@ -61,7 +62,7 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE dwmapi.lib iphlpapi.lib ws2_32.lib)
 target_link_libraries(${BINARY_NAME} PRIVATE shell32.lib ole32.lib)
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 

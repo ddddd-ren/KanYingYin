@@ -5,6 +5,39 @@ import 'package:kanyingyin/services/tmdb/tmdb_matcher.dart';
 void main() {
   final matcher = TmdbMatcher();
 
+  test('季号和特殊篇标签不能独立证明作品身份', () {
+    for (final name in ['特别篇', 'S00E01', 'SP 1', 'OVA 02']) {
+      final result = matcher.choose(
+        queryTitle: name,
+        expectedType: TmdbMediaType.tv,
+        seasonEvidence: true,
+        candidates: [
+          _metadata(id: 7, title: name, date: '2020', type: TmdbMediaType.tv),
+        ],
+      );
+      expect(result.shouldAutoMatch, isFalse, reason: name);
+    }
+  });
+
+  test('原语言标题可核验作品，混合查询中明确季集证据排除同名电影', () {
+    final result = matcher.rank(
+      queryTitle: '괴물',
+      expectedTypes: TmdbMediaType.values.toSet(),
+      seasonEvidence: true,
+      candidates: [
+        _metadata(id: 7, title: '괴물', date: '2020'),
+        _metadata(
+            id: 8,
+            title: '怪物',
+            aliases: ['괴물'],
+            date: '2020',
+            type: TmdbMediaType.tv),
+      ],
+    );
+    expect(result.best?.metadata.id, 8);
+    expect(result.shouldAutoMatch, isTrue);
+  });
+
   test('同名同年份候选可以自动匹配', () {
     final result = matcher.choose(
       queryTitle: '流浪地球',

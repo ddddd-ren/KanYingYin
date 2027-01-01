@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:kanyingyin/features/library/application/media_poster_summary.dart';
 import 'package:kanyingyin/features/library/application/media_technical_badges.dart';
 import 'package:kanyingyin/features/library/application/media_library_classification.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
@@ -13,6 +14,7 @@ class UnifiedMediaCardInfo {
     required this.title,
     required this.subtitle,
     required this.details,
+    required this.posterSummary,
     required List<ImmersiveMediaCardBadge> badges,
     required List<MediaTechnicalBadge> technicalBadges,
   })  : badges = List<ImmersiveMediaCardBadge>.unmodifiable(badges),
@@ -22,6 +24,7 @@ class UnifiedMediaCardInfo {
   final String title;
   final String subtitle;
   final String details;
+  final MediaPosterSummary posterSummary;
   final List<ImmersiveMediaCardBadge> badges;
   final List<MediaTechnicalBadge> technicalBadges;
 }
@@ -33,6 +36,7 @@ class UnifiedMediaCardInfoBuilder {
   static UnifiedMediaCardInfo forSeries(
     MediaLibrarySeries series, {
     String? categoryLabel,
+    ImmersiveMediaCardBadge? scrapeBadge,
     MediaLibraryUserState? userState,
     MediaClassificationMode classificationMode =
         MediaClassificationMode.conservative,
@@ -73,7 +77,8 @@ class UnifiedMediaCardInfoBuilder {
           videoHeight: episode.localItem?.videoHeight,
         ),
     ]);
-    final sourceLabel = series.isAvailable ? series.sourceName : '来源不可用';
+    final sourceLabel = series.sourceBadge ??
+        (series.isAvailable ? series.sourceName : '来源不可用');
     if (sourceLabel.trim().isNotEmpty) {
       badges.add(
         ImmersiveMediaCardBadge(
@@ -81,8 +86,13 @@ class UnifiedMediaCardInfoBuilder {
               ? Icons.storage_outlined
               : Icons.cloud_outlined,
           label: sourceLabel,
+          tooltip: series.sourceDescription,
         ),
       );
+    }
+    if (!series.isAvailable && series.sourceBadge != null) {
+      badges.add(const ImmersiveMediaCardBadge(
+          icon: Icons.cloud_off_outlined, label: '来源不可用'));
     }
     final normalizedCategory = categoryLabel?.trim() ?? '';
     final normalizedType = mediaTypeLabel.trim();
@@ -110,13 +120,15 @@ class UnifiedMediaCardInfoBuilder {
       );
     }
     badges.add(
-      ImmersiveMediaCardBadge(
-        icon: Icons.image_search_outlined,
-        label: _isScraped(series) ? '已刮削' : '未刮削',
-      ),
+      scrapeBadge ??
+          ImmersiveMediaCardBadge(
+            icon: Icons.image_search_outlined,
+            label: _isScraped(series) ? '已刮削' : '未刮削',
+          ),
     );
     return UnifiedMediaCardInfo(
       title: series.title,
+      posterSummary: MediaPosterSummary.forSeries(series),
       subtitle: subtitle,
       details: details,
       badges: badges,
@@ -178,7 +190,7 @@ class UnifiedMediaCardInfoBuilder {
     );
     final badges = info.badges
         .map(
-          (badge) => badge.label == '已刮削'
+          (badge) => badge.icon == Icons.image_search_outlined
               ? ImmersiveMediaCardBadge(
                   icon: badge.icon,
                   label: scrapeLabel,
@@ -189,6 +201,7 @@ class UnifiedMediaCardInfoBuilder {
         .toList(growable: false);
     return UnifiedMediaCardInfo(
       title: info.title,
+      posterSummary: info.posterSummary,
       subtitle: info.subtitle,
       details: info.details,
       badges: badges,
@@ -207,7 +220,7 @@ class UnifiedMediaCardInfoBuilder {
     final count = list.length;
     if (count == 0) return '剧集';
     final numbers = list
-        .map((episode) => episode.episodeNumber)
+        .map((episode) => episode.displayEpisodeNumber)
         .whereType<int>()
         .where((episode) => episode > 0)
         .toSet()
@@ -277,6 +290,7 @@ class UnifiedMediaCardInfoBuilder {
   static IconData _categoryIcon(String label) {
     if (label == '动漫') return Icons.animation_outlined;
     if (label == '电视剧') return Icons.tv_outlined;
+    if (label == '综艺') return Icons.mic_outlined;
     if (label == '电影') return Icons.movie_outlined;
     return Icons.category_outlined;
   }

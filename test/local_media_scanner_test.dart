@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/modules/local/local_file_item.dart';
+import 'package:kanyingyin/services/file_system_media_entry_provider.dart';
 import 'package:kanyingyin/services/local_media_scanner.dart';
 import 'package:kanyingyin/services/local_media_entry_provider.dart';
 import 'package:kanyingyin/modules/local/media_location.dart';
@@ -46,6 +47,68 @@ void main() {
         ascending: true);
     expect(result.items, hasLength(128));
     expect(responded, isTrue);
+  });
+
+  test('大目录先显示首个视频，后续分批交付新增条目且不遗漏或重复', () async {
+    final batches = <LocalDirectoryScanProgress>[];
+    final scanner = LocalMediaScanner(
+        entryProviders: [_CachedDirectoryProvider(() {})],
+        minRecognizedVideoSizeBytes: 0);
+    final result = await scanner.scanLocation(
+      MediaLocation.document(
+          uri: 'content://test/root', treeUri: 'content://test/root'),
+      sortMode: LocalSortMode.name,
+      ascending: true,
+      onProgress: batches.add,
+    );
+
+    expect(batches.first.videoCount, 1);
+    expect(batches.first.processedEntries, 1);
+    expect(batches.length, greaterThan(2));
+    final published = <MediaLocation>{};
+    for (final batch in batches) {
+      expect(batch.newItems.length, lessThanOrEqualTo(32));
+      for (final video in batch.newItems) {
+        expect(published.add(video.location), isTrue);
+      }
+      expect(batch.videoCount, published.length);
+    }
+    expect(batches.last.processedEntries, 128);
+    expect(published, hasLength(128));
+    expect(published, result.items.map((item) => item.location).toSet());
+  });
+
+  test('批量扫描收到取消信号后停止处理，不交付残缺的成功结果', () async {
+    var cancelled = false;
+    final provider = _CachedDirectoryProvider(() => cancelled = true);
+    final scanner = LocalMediaScanner(
+        entryProviders: [provider], minRecognizedVideoSizeBytes: 0);
+    await expectLater(
+      scanner.scanLocation(
+        MediaLocation.document(
+            uri: 'content://test/root', treeUri: 'content://test/root'),
+        sortMode: LocalSortMode.name,
+        ascending: true,
+        isCancelled: () => cancelled,
+      ),
+      throwsA(isA<LocalDirectoryScanCancelled>()),
+    );
+    expect(cancelled, isTrue);
+  });
+
+  test('文件系统枚举收到停止信号后不再逐个读取剩余文件属性', () async {
+    final dir = await Directory.systemTemp.createTemp('scan_stop_');
+    addTearDown(() => dir.delete(recursive: true));
+    for (var index = 0; index < 5; index++) {
+      await File('${dir.path}/$index.mkv').writeAsString('video');
+    }
+    var checks = 0;
+    final entries = await const FileSystemMediaEntryProvider().listChildren(
+      MediaLocation.file(dir.path),
+      isCancelled: () => ++checks > 1,
+    );
+    expect(entries, hasLength(1));
+    expect(checks, 2);
   });
 
   test('同一扫描器再次扫描发现新增 Subs 字幕', () async {

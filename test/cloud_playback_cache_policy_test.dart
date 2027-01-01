@@ -4,6 +4,29 @@ import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_transport.dart';
 
 void main() {
+  test('Windows 115 大文件或高码率短片启用 512 MiB，低内存模式保留原有上限', () {
+    expect(CloudPlaybackCachePolicy.needsLarge115Cache(16 << 30), isTrue);
+    expect(
+        CloudPlaybackCachePolicy.needsLarge115Cache(
+            4 << 30, const Duration(minutes: 12)),
+        isTrue);
+    expect(
+        CloudPlaybackCachePolicy.needsLarge115Cache(
+            4 << 30, const Duration(minutes: 45)),
+        isFalse);
+    expect(
+        CloudPlaybackCachePolicy.needsLarge115Cache(1, Duration.zero), isFalse);
+    CloudPlaybackCachePolicy policy(bool low) =>
+        CloudPlaybackCachePolicy.forTransport(CloudPlaybackTransport.rangeRelay,
+            capabilities: AppPlatformCapabilities.windows,
+            lowMemoryMode: low,
+            large115: true);
+    expect(policy(false).playerBufferSize, 512 << 20);
+    expect(policy(false).mpvProperties['cache-secs'], '90');
+    expect(policy(false).mpvProperties['demuxer-max-bytes'], '512MiB');
+    expect(policy(true).playerBufferSize, 256 << 20);
+  });
+
   test('Windows 中转保留 256 MiB 播放缓存', () {
     final policy = CloudPlaybackCachePolicy.forTransport(
       CloudPlaybackTransport.rangeRelay,

@@ -1,66 +1,58 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:flutter_modular/flutter_modular.dart';
-import 'package:kanyingyin/bean/card/palette_card.dart';
-import 'package:kanyingyin/features/settings/application/typed_settings.dart';
+import 'package:flutter_modular/flutter_modular.dart' show Modular;
+import 'package:kanyingyin/app_widget.dart' show parseStoredThemeColor;
 import 'package:kanyingyin/bean/dialog/dialog_helper.dart';
-import 'package:kanyingyin/providers/theme_provider.dart';
-import 'package:kanyingyin/platform/app_platform_io.dart';
-import 'package:kanyingyin/services/windows_app_shell_service.dart';
 import 'package:kanyingyin/bean/settings/color_type.dart';
-import 'package:kanyingyin/utils/utils.dart';
+import 'package:kanyingyin/features/settings/application/typed_settings.dart';
 import 'package:kanyingyin/features/settings/presentation/settings_presentation.dart';
-import 'package:provider/provider.dart';
+import 'package:kanyingyin/features/settings/presentation/theme_mode_picker.dart';
+import 'package:kanyingyin/platform/app_platform_io.dart';
+import 'package:kanyingyin/providers/theme_provider.dart';
+import 'package:kanyingyin/services/windows_app_shell_service.dart';
 import 'package:kanyingyin/theme/app_theme.dart';
+import 'package:kanyingyin/theme/desktop_controls.dart';
+import 'package:kanyingyin/utils/constants.dart';
+import 'package:provider/provider.dart';
 
 class ThemeSettingsPage extends StatefulWidget {
-  const ThemeSettingsPage({super.key});
+  const ThemeSettingsPage({super.key, this.settings});
+
+  final TypedSettings? settings;
 
   @override
   State<ThemeSettingsPage> createState() => _ThemeSettingsPageState();
 }
 
 class _ThemeSettingsPageState extends State<ThemeSettingsPage> {
-  final TypedSettings setting = Modular.get<TypedSettings>();
-  late String defaultThemeMode;
-  late String defaultThemeColor;
+  late final TypedSettings setting =
+      widget.settings ?? Modular.get<TypedSettings>();
+  late final ThemeProvider themeProvider;
+  final appShellService = WindowsAppShellService();
+  final _saving = <String>{};
+  late ThemeMode _mode;
+  late Color _color;
   late bool oledEnhance;
   late bool showWindowButton;
   late bool useSystemFont;
-  late final ThemeProvider themeProvider;
-  final WindowsAppShellService appShellService = WindowsAppShellService();
-  final MenuController menuController = MenuController();
 
   @override
   void initState() {
     super.initState();
-    defaultThemeMode = setting.getTyped<String>(
-      SettingBoxKey.themeMode,
-      defaultValue: 'system',
-    );
-    defaultThemeColor = setting.getTyped<String>(
-      SettingBoxKey.themeColor,
-      defaultValue: 'default',
-    );
-    oledEnhance = setting.getTyped<bool>(
-      SettingBoxKey.oledEnhance,
-      defaultValue: false,
-    );
-    showWindowButton = setting.getTyped<bool>(
-      SettingBoxKey.showWindowButton,
-      defaultValue: false,
-    );
-    useSystemFont = setting.getTyped<bool>(
-      SettingBoxKey.useSystemFont,
-      defaultValue: false,
-    );
-    themeProvider = Provider.of<ThemeProvider>(context, listen: false);
-  }
-
-  void onBackPressed(BuildContext context) {
-    if (AppDialog.observer.hasAppDialog) {
-      AppDialog.dismiss<void>();
-      return;
-    }
+    themeProvider = context.read<ThemeProvider>();
+    _mode = switch (setting.get(SettingBoxKey.themeMode)) {
+      'dark' => ThemeMode.dark,
+      'light' => ThemeMode.light,
+      _ => ThemeMode.system,
+    };
+    _color = parseStoredThemeColor(setting.get(SettingBoxKey.themeColor));
+    oledEnhance =
+        setting.getTyped<bool>(SettingBoxKey.oledEnhance, defaultValue: false);
+    showWindowButton = setting.getTyped<bool>(SettingBoxKey.showWindowButton,
+        defaultValue: false);
+    useSystemFont = setting.getTyped<bool>(SettingBoxKey.useSystemFont,
+        defaultValue: false);
   }
 
   @override
@@ -69,306 +61,219 @@ class _ThemeSettingsPageState extends State<ThemeSettingsPage> {
     super.dispose();
   }
 
-  void setTheme(Color? color) {
-    final defaultDarkTheme = AppTheme.dark(
-      fontFamily: themeProvider.currentFontFamily,
-      seedColor: color,
-    );
-    final oledDarkTheme = AppTheme.withOledBackground(defaultDarkTheme);
-    themeProvider.setTheme(
-      AppTheme.light(
-        fontFamily: themeProvider.currentFontFamily,
-        seedColor: color,
-      ),
-      oledEnhance ? oledDarkTheme : defaultDarkTheme,
-    );
-    defaultThemeColor = color?.toARGB32().toRadixString(16) ?? 'default';
-    setting.put(SettingBoxKey.themeColor, defaultThemeColor);
-  }
-
-  void resetTheme() {
-    setTheme(null);
-  }
-
-  void updateTheme(String theme) async {
-    if (theme == 'dark') {
-      themeProvider.setThemeMode(ThemeMode.dark);
-    }
-    if (theme == 'light') {
-      themeProvider.setThemeMode(ThemeMode.light);
-    }
-    if (theme == 'system') {
-      themeProvider.setThemeMode(ThemeMode.system);
-    }
-    await setting.put(SettingBoxKey.themeMode, theme);
-    setState(() {
-      defaultThemeMode = theme;
-    });
-
-    if (detectAppPlatform().desktopShell) {
-      await appShellService.syncBrightness(
-        themeProvider.isEffectiveDark() ? Brightness.dark : Brightness.light,
+  // 只在存储确认后更新选中态和全局主题，避免失败时留下错误的界面状态。
+  Future<void> _save<T>(String key, T value, VoidCallback apply) async {
+    if (_saving.contains(key)) return;
+    setState(() => _saving.add(key));
+    try {
+      await setting.put<T>(key, value);
+    } on Object {
+      if (!mounted) return;
+      setState(() => _saving.remove(key));
+      AppDialog.showToast(
+        context: context,
+        message: '外观设置保存失败，已保留原设置。请检查存储空间和写入权限后重试。',
       );
+      return;
     }
+    if (!mounted) return;
+    setState(() {
+      _saving.remove(key);
+      apply();
+    });
   }
 
-  void updateOledEnhance() {
-    oledEnhance = setting.getTyped<bool>(
-      SettingBoxKey.oledEnhance,
-      defaultValue: false,
+  void _updateTheme(ThemeMode mode) {
+    if (_mode == mode) return;
+    _save(SettingBoxKey.themeMode, mode.name, () {
+      _mode = mode;
+      themeProvider.setThemeMode(mode);
+      if (detectAppPlatform().desktopShell) {
+        unawaited(appShellService.syncBrightness(
+          themeProvider.isEffectiveDark() ? Brightness.dark : Brightness.light,
+        ));
+      }
+    });
+  }
+
+  void _rebuildTheme() {
+    final font = themeProvider.currentFontFamily;
+    final dark = AppTheme.dark(fontFamily: font, seedColor: _color);
+    themeProvider.setTheme(
+      AppTheme.light(fontFamily: font, seedColor: _color),
+      oledEnhance ? AppTheme.withOledBackground(dark) : dark,
     );
-    setTheme(
-      defaultThemeColor == 'default'
-          ? null
-          : Color(int.parse(defaultThemeColor, radix: 16)),
-    );
+  }
+
+  void _setColor(Color color) {
+    if (_color.toARGB32() == color.toARGB32()) return;
+    final stored = color == AppTheme.brandBlue
+        ? 'default'
+        : color.toARGB32().toRadixString(16);
+    _save(SettingBoxKey.themeColor, stored, () {
+      _color = color;
+      _rebuildTheme();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    final fontFamily = Theme.of(context).textTheme.bodyMedium?.fontFamily;
-    return PopScope(
-      canPop: true,
-      onPopInvokedWithResult: (bool didPop, Object? result) {
-        onBackPressed(context);
-      },
-      child: KSettingsScaffold(
-        title: '外观设置',
-        description: '管理主题、字体与桌面显示。',
-        body: KSettingsList(
-          maxWidth: 1000,
-          sections: [
+    return KSettingsScaffold(
+      title: '外观设置',
+      maxWidth: 1000,
+      body: KSettingsList(
+        maxWidth: 1000,
+        sections: [
+          ThemeModePicker(
+            value: _mode,
+            onChanged:
+                _saving.contains(SettingBoxKey.themeMode) ? null : _updateTheme,
+          ),
+          KSettingsSection(
+            tiles: [
+              KSettingsTile<void>(
+                leading: const Icon(Icons.palette_outlined),
+                title: const Text('配色方案'),
+                trailing: _ColorChoices(
+                  color: _color,
+                  onChanged: _saving.contains(SettingBoxKey.themeColor)
+                      ? null
+                      : _setColor,
+                ),
+              ),
+              KSettingsSwitchTile(
+                leading: const Icon(Icons.text_fields_rounded),
+                title: const Text('使用系统字体'),
+                description: const Text('关闭后使用 MiSans 字体'),
+                value: useSystemFont,
+                enabled: !_saving.contains(SettingBoxKey.useSystemFont),
+                onChanged: (value) =>
+                    _save(SettingBoxKey.useSystemFont, value, () {
+                  useSystemFont = value;
+                  themeProvider.setFontFamily(value, notify: false);
+                  _rebuildTheme();
+                }),
+              ),
+              KSettingsSwitchTile(
+                leading: const Icon(Icons.dark_mode_outlined),
+                title: const Text('OLED 优化'),
+                description: const Text('深色模式下使用纯黑背景'),
+                value: oledEnhance,
+                enabled: !_saving.contains(SettingBoxKey.oledEnhance),
+                onChanged: (value) =>
+                    _save(SettingBoxKey.oledEnhance, value, () {
+                  oledEnhance = value;
+                  _rebuildTheme();
+                }),
+              ),
+            ],
+          ),
+          if (detectAppPlatform().desktopShell)
             KSettingsSection(
-              title: Text('外观', style: TextStyle(fontFamily: fontFamily)),
               tiles: [
-                KSettingsTile<void>.navigation(
-                  onPressed: (_) {
-                    if (menuController.isOpen) {
-                      menuController.close();
-                    } else {
-                      menuController.open();
-                    }
-                  },
-                  title: Text('深色模式', style: TextStyle(fontFamily: fontFamily)),
-                  value: MenuAnchor(
-                    consumeOutsideTap: true,
-                    controller: menuController,
-                    builder: (_, __, ___) {
-                      return Text(
-                        defaultThemeMode == 'light'
-                            ? '浅色'
-                            : (defaultThemeMode == 'dark' ? '深色' : '跟随系统'),
-                        style: TextStyle(fontFamily: fontFamily),
-                      );
-                    },
-                    menuChildren: [
-                      MenuItemButton(
-                        requestFocusOnHover: false,
-                        onPressed: () => updateTheme('system'),
-                        child: Container(
-                          height: 48,
-                          constraints: BoxConstraints(minWidth: 112),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.brightness_auto_rounded,
-                                  color: defaultThemeMode == 'system'
-                                      ? Theme.of(context).colorScheme.primary
-                                      : null,
-                                ),
-                                SizedBox(width: 8),
-                                Text(
-                                  '跟随系统',
-                                  style: TextStyle(
-                                    color: defaultThemeMode == 'system'
-                                        ? Theme.of(context).colorScheme.primary
-                                        : null,
-                                    fontFamily: fontFamily,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      MenuItemButton(
-                        requestFocusOnHover: false,
-                        onPressed: () => updateTheme('light'),
-                        child: Container(
-                          height: 48,
-                          constraints: BoxConstraints(minWidth: 112),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.light_mode_rounded,
-                                  color: defaultThemeMode == 'light'
-                                      ? Theme.of(context).colorScheme.primary
-                                      : null,
-                                ),
-                                SizedBox(width: 8),
-                                Text(
-                                  '浅色',
-                                  style: TextStyle(
-                                      color: defaultThemeMode == 'light'
-                                          ? Theme.of(context)
-                                              .colorScheme
-                                              .primary
-                                          : null,
-                                      fontFamily: fontFamily),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      MenuItemButton(
-                        requestFocusOnHover: false,
-                        onPressed: () => updateTheme('dark'),
-                        child: Container(
-                          height: 48,
-                          constraints: BoxConstraints(minWidth: 112),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.dark_mode_rounded,
-                                  color: defaultThemeMode == 'dark'
-                                      ? Theme.of(context).colorScheme.primary
-                                      : null,
-                                ),
-                                SizedBox(width: 8),
-                                Text(
-                                  '深色',
-                                  style: TextStyle(
-                                    color: defaultThemeMode == 'dark'
-                                        ? Theme.of(context).colorScheme.primary
-                                        : null,
-                                    fontFamily: fontFamily,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
+                KSettingsSwitchTile(
+                  leading: const Icon(Icons.web_asset_outlined),
+                  title: const Text('使用系统标题栏'),
+                  description: const Text('重启应用后生效'),
+                  value: showWindowButton,
+                  enabled: !_saving.contains(SettingBoxKey.showWindowButton),
+                  onChanged: (value) =>
+                      _save(SettingBoxKey.showWindowButton, value, () {
+                    showWindowButton = value;
+                  }),
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ColorChoices extends StatelessWidget {
+  const _ColorChoices({required this.color, required this.onChanged});
+
+  final Color color;
+  final ValueChanged<Color>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final extent = DesktopControls.extent(context);
+    final current = colorThemeTypes.firstWhere(
+      (entry) => entry.color.toARGB32() == color.toARGB32(),
+      orElse: () => (color: color, label: '当前配色'),
+    );
+    final choices = [
+      if (!colorThemeTypes.contains(current)) current,
+      ...colorThemeTypes,
+    ];
+    return LayoutBuilder(builder: (context, constraints) {
+      final count = (constraints.maxWidth ~/ extent - 1).clamp(0, 5);
+      final visible = colorThemeTypes.take(count).toList();
+      if (visible.isNotEmpty && !visible.contains(current)) {
+        visible.last = current;
+      }
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final item in visible)
+            Semantics(
+              checked: item == current,
+              inMutuallyExclusiveGroup: true,
+              child: IconButton(
+                tooltip: item.label,
+                style: DesktopControls.iconStyle(context),
+                onPressed:
+                    onChanged == null ? null : () => onChanged!(item.color),
+                icon: _swatch(context, item),
+              ),
+            ),
+          PopupMenuButton<Color>(
+            tooltip: '全部配色方案',
+            initialValue: current.color,
+            enabled: onChanged != null,
+            onSelected: onChanged,
+            popUpAnimationStyle: AppMotion.menuAnimation(context),
+            style: DesktopControls.iconStyle(context),
+            icon: visible.isEmpty
+                ? _swatch(context, current)
+                : const Icon(Icons.more_horiz_rounded),
+            itemBuilder: (_) => [
+              for (final item in choices)
+                PopupMenuItem(
+                  value: item.color,
+                  child: Row(
+                    children: [
+                      _swatch(context, item),
+                      const SizedBox(width: 12),
+                      Flexible(child: Text(item.label)),
                     ],
                   ),
                 ),
-                KSettingsTile<void>.navigation(
-                  onPressed: (_) async {
-                    AppDialog.show<void>(builder: (context) {
-                      return AlertDialog(
-                        title: Text('配色方案',
-                            style: TextStyle(fontFamily: fontFamily)),
-                        content: StatefulBuilder(builder:
-                            (BuildContext context, StateSetter setState) {
-                          final colorThemes = colorThemeTypes;
-                          return Wrap(
-                            alignment: WrapAlignment.center,
-                            spacing: 8,
-                            runSpacing: Utils.isDesktop() ? 8 : 0,
-                            children: [
-                              ...colorThemes.map(
-                                (e) {
-                                  final index = colorThemes.indexOf(e);
-                                  return GestureDetector(
-                                    onTap: () {
-                                      index == 0
-                                          ? resetTheme()
-                                          : setTheme(e.color);
-                                      AppDialog.dismiss<void>();
-                                    },
-                                    child: Column(
-                                      children: [
-                                        PaletteCard(
-                                          color: e.color,
-                                          selected: (e.color
-                                                      .toARGB32()
-                                                      .toRadixString(16) ==
-                                                  defaultThemeColor ||
-                                              (defaultThemeColor == 'default' &&
-                                                  index == 0)),
-                                        ),
-                                        Text(e.label),
-                                      ],
-                                    ),
-                                  );
-                                },
-                              )
-                            ],
-                          );
-                        }),
-                      );
-                    });
-                  },
-                  title: Text('配色方案', style: TextStyle(fontFamily: fontFamily)),
-                ),
-                KSettingsTile<bool>.switchTile(
-                  onToggle: (value) async {
-                    useSystemFont = value ?? !useSystemFont;
-                    await setting.put(
-                        SettingBoxKey.useSystemFont, useSystemFont);
-                    themeProvider.setFontFamily(useSystemFont);
-                    setTheme(
-                      defaultThemeColor == 'default'
-                          ? null
-                          : Color(int.parse(defaultThemeColor, radix: 16)),
-                    );
-                    setState(() {});
-                  },
-                  title:
-                      Text('使用系统字体', style: TextStyle(fontFamily: fontFamily)),
-                  description: Text('关闭后使用 MI Sans 字体',
-                      style: TextStyle(fontFamily: fontFamily)),
-                  initialValue: useSystemFont,
-                ),
-              ],
-              bottomInfo: Text('动态配色仅支持安卓12及以上和桌面平台',
-                  style: TextStyle(fontFamily: fontFamily)),
-            ),
-            KSettingsSection(
-              tiles: [
-                KSettingsTile<bool>.switchTile(
-                  onToggle: (value) async {
-                    oledEnhance = value ?? !oledEnhance;
-                    await setting.put(SettingBoxKey.oledEnhance, oledEnhance);
-                    updateOledEnhance();
-                    setState(() {});
-                  },
-                  title:
-                      Text('OLED优化', style: TextStyle(fontFamily: fontFamily)),
-                  description: Text('深色模式下使用纯黑背景',
-                      style: TextStyle(fontFamily: fontFamily)),
-                  initialValue: oledEnhance,
-                ),
-              ],
-            ),
-            if (Utils.isDesktop())
-              KSettingsSection(
-                tiles: [
-                  KSettingsTile<bool>.switchTile(
-                    onToggle: (value) async {
-                      showWindowButton = value ?? !showWindowButton;
-                      await setting.put(
-                          SettingBoxKey.showWindowButton, showWindowButton);
-                      setState(() {});
-                    },
-                    title: Text('使用系统标题栏',
-                        style: TextStyle(fontFamily: fontFamily)),
-                    description: Text('重启应用生效',
-                        style: TextStyle(fontFamily: fontFamily)),
-                    initialValue: showWindowButton,
-                  ),
-                ],
-              ),
-          ],
-        ),
-      ),
+            ],
+          ),
+        ],
+      );
+    });
+  }
+
+  Widget _swatch(BuildContext context, ColorTheme item) {
+    final sample = item.color == AppTheme.brandBlue &&
+            Theme.of(context).brightness == Brightness.light
+        ? AppTheme.lightBrandBlue
+        : item.color;
+    return Container(
+      alignment: Alignment.center,
+      height: 24,
+      width: 24,
+      decoration: BoxDecoration(color: sample, shape: BoxShape.circle),
+      child: item.color.toARGB32() == color.toARGB32()
+          ? Icon(Icons.check_rounded,
+              size: 17,
+              color: sample.computeLuminance() > 0.18
+                  ? Colors.black87
+                  : Colors.white)
+          : null,
     );
   }
 }

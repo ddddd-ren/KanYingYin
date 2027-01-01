@@ -8,6 +8,55 @@ import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 
 void main() {
+  test('扫描提交保留期间仅更改的剧名、背景图和简介，仍更新文件属性与字幕', () async {
+    final storage = MemoryCloudMediaIndexStorage();
+    final scanner = CloudMediaIndexRepository(storage: storage);
+    final editor = CloudMediaIndexRepository(storage: storage);
+    const old = CloudMediaIndexItem(
+      sourceId: 'source',
+      remoteId: 'episode',
+      remotePath: '/剧集/01.mkv',
+      name: '01.mkv',
+      modifiedAt: null,
+      size: 10,
+      seriesName: '旧剧名',
+      tmdbId: 42,
+      tmdbTitle: '旧剧名',
+      tmdbBackdropUrl: '/old.jpg',
+      tmdbOverview: '旧简介',
+    );
+    await scanner.replaceSource('source', [old], {}, {}, ['/剧集']);
+    final baseline = await scanner.getBySource('source');
+    await editor.updateMatching(
+      'source',
+      (_) => true,
+      (item) => item.copyWith(
+        displayName: '新剧名 01.mkv',
+        tmdbTitle: '新剧名',
+        tmdbBackdropUrl: '/new.jpg',
+        tmdbOverview: '新简介',
+      ),
+    );
+    await scanner.replaceSource(
+        'source',
+        [
+          old.copyWith(size: 20, subtitleRefs: const [
+            CloudRemoteRef(id: 'sub', path: '/剧集/01.srt'),
+          ]),
+        ],
+        {},
+        {},
+        ['/剧集'],
+        scanBaseline: baseline);
+    final saved = (await editor.getBySource('source')).single;
+    expect(saved.displayName, '新剧名 01.mkv');
+    expect(saved.tmdbTitle, '新剧名');
+    expect(saved.tmdbBackdropUrl, '/new.jpg');
+    expect(saved.tmdbOverview, '新简介');
+    expect(saved.subtitleRefs.single.id, 'sub');
+    expect(saved.size, 20);
+  });
+
   test('单来源读取和更新不解码其他来源并保留原始记录', () async {
     final unrelated = _TrackedIndexRecord(<String, Object?>{
       'sourceId': 'other',

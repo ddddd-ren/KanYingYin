@@ -1,11 +1,21 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/modules/media/media_name_analysis.dart';
+import 'package:kanyingyin/services/episode_name_parser.dart';
 import 'package:kanyingyin/services/media_name_analyzer.dart';
 
 void main() {
   const analyzer = MediaNameAnalyzer();
 
   group('MediaNameAnalyzer', () {
+    test('尺寸标记不会经短横线分隔规则变为集号', () {
+      for (final token in ['480P', '720P', '852x480', '852 × 480']) {
+        final item = analyzer.analyze('舞台演出 - $token.mkv', isDirectory: false);
+        expect(item.role, MediaNodeRole.work, reason: token);
+        expect(item.episodeNumber, isNull, reason: token);
+        expect(item.releaseTags.resolution, isNotNull, reason: token);
+      }
+    });
+
     test('带发布规格的季度目录不产生剧名', () {
       final first = analyzer.analyze(
         '第 3 季 - 2160p WEB-DL H265 DDP 5.1 Atmos',
@@ -119,6 +129,40 @@ void main() {
       expect(result.releaseTags.releaseGroup, 'KRL');
     });
 
+    test('组合方括号名称保留剧名候选并识别中文和日文集数', () {
+      final cases = <({String name, String series, int episode})>[
+        (
+          name: '[DAY][轟轟戦隊ボウケンジャー][Task.9 折鶴の忍者].mkv',
+          series: '轟轟戦隊ボウケンジャー',
+          episode: 9,
+        ),
+        (
+          name: '[ZIIT×DAY][獣拳戦隊ゲキレンジャー][修行その 09 ケナケナの女].mkv',
+          series: '獣拳戦隊ゲキレンジャー',
+          episode: 9,
+        ),
+        (
+          name: '[DAY&DBD-Raws][爆竜戦隊アバレンジャー][第50話 アバレた数だけ].mkv',
+          series: '爆竜戦隊アバレンジャー',
+          episode: 50,
+        ),
+        (
+          name: '[DAY][侍戦隊シンケンジャー][第四十幕 御大将出陣].mkv',
+          series: '侍戦隊シンケンジャー',
+          episode: 40,
+        ),
+      ];
+
+      for (final item in cases) {
+        final result = analyzer.analyze(item.name, isDirectory: false);
+
+        expect(result.role, MediaNodeRole.episode, reason: item.name);
+        expect(result.titleCandidates, <String>[item.series],
+            reason: item.name);
+        expect(result.episodeNumber, item.episode, reason: item.name);
+      }
+    });
+
     test('短横线集号不会被标题末尾季度数字抢占', () {
       final result = analyzer.analyze(
         '[LoliHouse] Isekai Nonbiri Nouka 2 - 07 '
@@ -206,6 +250,8 @@ void main() {
         isDirectory: false,
       );
       final ova = analyzer.analyze('摇曳露营 OVA.mkv', isDirectory: false);
+      final numberedOva =
+          analyzer.analyze('Show OVA 01.mkv', isDirectory: false);
 
       expect(theatrical.contentHint, MediaContentHint.movie);
       expect(
@@ -215,15 +261,22 @@ void main() {
       expect(theatrical.releaseTags.resolution, '2160p');
       expect(ova.contentHint, MediaContentHint.ova);
       expect(ova.titleCandidates, contains('摇曳露营 OVA'));
+      expect(numberedOva.contentHint, MediaContentHint.ova);
+      expect(numberedOva.role, MediaNodeRole.work);
+      expect(numberedOva.episodeNumber, isNull);
     });
 
     test('剧场版发布规格中的位深数字不作为集号', () {
+      const name =
+          "[KRSUB][Kamen Rider × Kamen Rider OOO & W feat. Skull Movie War "
+          "Core Director's Cut][BDrip][1080p][HEVC-10bit][FLAC][CHS].mkv";
+      final shared = const EpisodeNameParser().parse(name);
       final result = analyzer.analyze(
-        "[KRSUB][Kamen Rider × Kamen Rider OOO & W feat. Skull Movie War "
-        "Core Director's Cut][BDrip][1080p][HEVC-10bit][FLAC][CHS].mkv",
+        name,
         isDirectory: false,
       );
 
+      expect(shared?.episodeNumber, isNull, reason: name);
       expect(result.role, isNot(MediaNodeRole.episode),
           reason: result.evidence.toString());
       expect(result.episodeNumber, isNull, reason: result.evidence.toString());
@@ -266,6 +319,14 @@ void main() {
         expect(video.role, MediaNodeRole.work, reason: '$title.mkv');
         expect(video.titleCandidates, contains(title), reason: '$title.mkv');
       }
+    });
+
+    test('作品名末尾的分隔数字不会被识别为集号', () {
+      final result = analyzer.analyze('电影 1.mkv', isDirectory: false);
+
+      expect(result.role, MediaNodeRole.work);
+      expect(result.episodeNumber, isNull);
+      expect(result.titleCandidates, contains('电影 1'));
     });
 
     test('发布规格支持 JSON 往返', () {

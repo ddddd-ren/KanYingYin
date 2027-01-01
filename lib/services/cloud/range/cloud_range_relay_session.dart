@@ -3,11 +3,15 @@ import 'dart:collection';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:kanyingyin/services/cloud/range/openlist_stream_policy.dart';
+
 import 'package:kanyingyin/platform/app_platform.dart';
+import 'package:kanyingyin/services/cloud/cloud_background_work.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_transport.dart';
 import 'package:kanyingyin/services/cloud/range/cloud_range_chunk_cache.dart';
 import 'package:kanyingyin/services/cloud/range/cloud_range_relay_protocol.dart';
 import 'package:kanyingyin/services/cloud/range/cloud_range_remote_reader.dart';
+import 'package:kanyingyin/services/cloud/range/signed_url_range_reader.dart';
 import 'package:kanyingyin/utils/logger.dart';
 
 enum CloudRangeRelayAdaptiveMode { base, boosted }
@@ -90,6 +94,22 @@ class CloudRangeRelayTuning {
     ),
   );
 
+  static const windows115 = CloudRangeRelayTuning(
+    chunkSize: 16 << 20,
+    maxChunks: 128,
+    maxConcurrentReads: 2,
+    maxConcurrentPrefetch: 1,
+    prefetchAheadChunks: 2,
+    minRemoteReadSize: 2 << 20,
+    initialRemoteReadSize: 4 << 20,
+    adaptivePolicy: CloudRangeRelayAdaptivePolicy(
+      maxConcurrentReads: 5,
+      maxConcurrentPrefetch: 4,
+      prefetchAheadChunks: 6,
+      boostOnForegroundPressure: false,
+    ),
+  );
+
   static const android = CloudRangeRelayTuning(
     chunkSize: 4 * 1024 * 1024,
     maxChunks: 32,
@@ -159,7 +179,7 @@ class CloudRangeRelayTuning {
   }
 }
 
-class CloudRangeRelaySession implements CloudPlaybackLease {
+class CloudRangeRelaySession implements CloudPlaybackLease, PlaybackDemandSink {
   CloudRangeRelaySession._({
     required CloudRangeRemoteReader reader,
     required this.directory,
@@ -168,11 +188,14 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
     required this.chunkSize,
     required this.maxChunks,
     required CloudRangeRelayLog log,
+    required bool adaptiveOpenList,
   })  : _reader = reader,
         _log = log,
+        _policy = adaptiveOpenList ? OpenListStreamPolicy() : null,
         _scheduler = _ReadScheduler(
           maxConcurrent: tuning.maxConcurrentReads,
           maxConcurrentPrefetch: tuning.maxConcurrentPrefetch,
+          strictPrefetch: adaptiveOpenList,
         );
 
   static Future<CloudRangeRelaySession> start({
@@ -183,6 +206,7 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
     int? chunkSize,
     int? maxChunks,
     CloudRangeRelayLog? log,
+    bool adaptiveOpenList = false,
   }) async {
     final session = CloudRangeRelaySession._(
       reader: reader,
@@ -191,6 +215,8 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
       tuning: tuning,
       chunkSize: chunkSize ?? tuning.chunkSize,
       maxChunks: maxChunks ?? tuning.maxChunks,
+      adaptiveOpenList: adaptiveOpenList &&
+          identical(tuning, CloudRangeRelayTuning.windows115),
       log: log ?? ((message) => AppLogger().i(message)),
     );
     try {
@@ -210,11 +236,161 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
   final int maxChunks;
   final CloudRangeRelayLog _log;
   final _ReadScheduler _scheduler;
+  final OpenListStreamPolicy? _policy;
+  final _sessionClock = Stopwatch()..start();
+  PlaybackDemand? _demand;
+  int _playerReconnects = 0;
+  int? _deliveredEnd;
+  double _latency = 0;
+  bool _sampling = false;
+  int _foregroundSerial = 0;
+  int _lastStart = -1;
+  final _prefetching = <int>{};
+
+  @override
+  void updateDemand(PlaybackDemand demand) {
+    if (!_closed && _policy != null) _demand = demand;
+  }
+
+  @override
+  void recordPlayerReconnect() {
+    if (_closed || _policy == null) return;
+    _log('OpenList115 event=player_reconnect count=${++_playerReconnects}');
+  }
+
+  StreamDiagnostics? get _diagnostics {
+    final policy = _policy;
+    if (policy == null) return null;
+    return StreamDiagnostics(
+        download: policy.down,
+        upload: policy.up,
+        bitrate: policy.bitrate,
+        estimated: policy.estimated,
+        reads: policy.reads,
+        active: _scheduler.active,
+        buffer: policy.available,
+        target: policy.target,
+        strategy: policy.strategy,
+        refreshes:
+            _reader is SignedUrlRangeRemoteReader ? _reader.refreshCount : 0,
+        reconnects: _playerReconnects);
+  }
+
+  void _cancelOldPrefetch() {
+    _prefetchGeneration++;
+    _scheduler.cancelQueuedPrefetch();
+    if (_reader case SignedUrlRangeRemoteReader reader) {
+      reader.cancelBackground();
+    }
+  }
+
+  void _applyPolicy() {
+    final policy = _policy!;
+    if (currentMaxConcurrentReads == policy.reads &&
+        currentMaxConcurrentPrefetch == policy.background) {
+      return;
+    }
+    _adaptiveMode = policy.reads > 2
+        ? CloudRangeRelayAdaptiveMode.boosted
+        : CloudRangeRelayAdaptiveMode.base;
+    if (policy.background == 0) _cancelOldPrefetch();
+    _scheduler.updateLimits(
+        maxConcurrent: policy.reads, maxConcurrentPrefetch: policy.background);
+    _log(
+        'OpenList115 event=limits strategy=${policy.strategy} active=${_scheduler.active} maxReads=${policy.reads} ahead=${policy.ahead} buffer=${policy.available} target=${policy.target}');
+  }
+
+  void _observeReader(SignedUrlRangeRemoteReader reader) {
+    reader.isForeground = (range) =>
+        _cache == null || _waitingFor.containsKey(_cache!.indexOf(range.start));
+    reader.onLatency =
+        (value) => _latency = _latency == 0 ? value : (_latency + value) / 2;
+    reader.onRejected = (status, foreground, hold) {
+      if (_closed) return;
+      _log(
+          'OpenList115 event=reject status=$status foreground=$foreground active=${_scheduler.active} maxReads=$currentMaxConcurrentReads holdMs=${hold?.inMilliseconds ?? 0}');
+      _policy!.reject(_sessionClock.elapsed,
+          denied: status != 429, retryAfter: hold);
+      _applyPolicy();
+    };
+    reader.onRecovery = (event, elapsed, foreground) {
+      if (_closed) return;
+      if (event == 'timeout') _policy!.timeout(_sessionClock.elapsed);
+      if (event == 'transport' && !foreground) {
+        _policy!.reject(_sessionClock.elapsed);
+      }
+      _applyPolicy();
+      _log(
+          'OpenList115 event=$event foreground=$foreground active=${_scheduler.active} refreshes=${reader.refreshCount} elapsedMs=$elapsed');
+    };
+  }
+
+  Future<void> _sampleAdaptive(SignedUrlRangeRemoteReader reader) async {
+    if (_closed || _sampling) return;
+    _sampling = true;
+    try {
+      final peer = reader.peerAddress;
+      final counters = peer == null
+          ? null
+          : await InterfaceCounters.read(peer).timeout(
+              const Duration(milliseconds: 500),
+              onTimeout: () => null);
+      if (_closed) return;
+      final elapsed = _sampleWatch.elapsed;
+      final bytes = _sampleBytes;
+      _sampleBytes = 0;
+      _sampleWatch.reset();
+      _recordTransfer(bytes, elapsed);
+      final end = _deliveredEnd;
+      final extra = end == null ? 0 : (_cache?.contiguousBytesFrom(end) ?? 0);
+      _policy!.tick(
+          now: _sessionClock.elapsed,
+          transfer: bytes * 1e6 / max(1, elapsed.inMicroseconds),
+          counters: counters,
+          responseMs: _latency,
+          demand: _demand,
+          totalBytes: _totalLength,
+          extraBytes: extra,
+          chunkSize: chunkSize,
+          maxChunks: maxChunks,
+          busy: _scheduler.active > 0);
+      _latency = 0;
+      _applyPolicy();
+      if (end != null && end < totalLength && _policy.background > 0) {
+        _fillAhead(end + extra, _prefetchGeneration);
+      }
+      _publish(phase: _status.phase, message: _status.message);
+    } finally {
+      _sampling = false;
+    }
+  }
+
+  void _fillAhead(int offset, int generation) {
+    final cache = _cache!;
+    final policy = _policy!;
+    if (generation != _prefetchGeneration ||
+        policy.background == 0 ||
+        _closed) {
+      return;
+    }
+    var remaining = policy.ahead;
+    while (offset < totalLength &&
+        remaining-- > 0 &&
+        _prefetching.length < policy.ahead) {
+      final index = cache.indexOf(offset);
+      if (!cache.hasOrLoading(index) && !_prefetching.contains(index)) {
+        _launchPrefetch(offset, generation);
+      }
+      offset = cache.rangeAt(index).endInclusive + 1;
+    }
+  }
+
   final StreamController<CloudRangeRelayStatus> _statuses =
       StreamController<CloudRangeRelayStatus>.broadcast(sync: true);
   final Queue<_TransferSample> _transferSamples = Queue<_TransferSample>();
   final Set<Future<void>> _prefetchTasks = <Future<void>>{};
   final Set<Future<void>> _requestTasks = <Future<void>>{};
+  final Set<Socket> _responses = <Socket>{};
 
   CloudRangeChunkCache? _cache;
   HttpServer? _server;
@@ -227,6 +403,13 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
   late int _totalLength;
   var _supportsRanges = false;
   var _receivedBytes = 0;
+  bool get _is115 => identical(tuning, CloudRangeRelayTuning.windows115);
+  final _waitingFor = <int, int>{};
+  Timer? _sampleTimer;
+  void Function()? _releaseStream;
+  int _sampleBytes = 0;
+  int _idleSamples = 0;
+  final _sampleWatch = Stopwatch();
   var _prefetchGeneration = 0;
   var _adaptiveMode = CloudRangeRelayAdaptiveMode.base;
   int? _lastForegroundChunk;
@@ -257,7 +440,14 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
         maxReadSize: chunkSize,
       );
     }
+    if (_policy != null && _reader is SignedUrlRangeRemoteReader) {
+      _observeReader(_reader);
+    }
     _readerEvents = _reader.events.listen((event) {
+      if (_is115) {
+        _adjust115(event);
+        return;
+      }
       switch (event) {
         case CloudRangeReaderEvent.reconnecting:
         case CloudRangeReaderEvent.refreshing:
@@ -280,11 +470,37 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
     if (_closed) throw StateError('中转会话已关闭');
     _totalLength = metadata.totalLength;
     _supportsRanges = metadata.supportsRanges;
+    if (_is115) {
+      _releaseStream = CloudBackgroundWork.shared.beginStream();
+      if (_reader case SignedUrlRangeRemoteReader reader) {
+        reader.onBytes = (count) => _sampleBytes += count;
+        _sampleWatch.start();
+        _sampleTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+          if (_policy != null) {
+            unawaited(_sampleAdaptive(reader));
+            return;
+          }
+          if (_sampleBytes == 0) {
+            _idleSamples++;
+          } else {
+            _idleSamples = 0;
+          }
+          if (_idleSamples <= 5) {
+            _recordTransfer(_sampleBytes, _sampleWatch.elapsed);
+            if (_idleSamples == 5) _transferSamples.clear();
+            _publish(phase: _status.phase, message: _status.message);
+          }
+          _sampleWatch.reset();
+          _sampleBytes = 0;
+        });
+      }
+    }
     if (_supportsRanges) {
       _cache = CloudRangeChunkCache(
         directory: directory,
         totalLength: metadata.totalLength,
         chunkSize: chunkSize,
+        edgeSize: _is115 ? tuning.minRemoteReadSize : null,
         maxChunks: maxChunks,
       );
     }
@@ -315,8 +531,7 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
       );
       _launchPrefetch(0, _prefetchGeneration);
       if (tuning.prefetchTailOnStart && metadata.totalLength > chunkSize) {
-        final tailOffset =
-            ((metadata.totalLength - 1) ~/ chunkSize) * chunkSize;
+        final tailOffset = metadata.totalLength - 1;
         _launchPrefetch(tailOffset, _prefetchGeneration);
       }
     } else {
@@ -382,10 +597,9 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
           ..statusCode = HttpStatus.ok
           ..contentLength = totalLength
           ..persistentConnection = false;
-        responseSocket = await response.detachSocket(writeHeaders: true);
+        responseSocket = await _detach(response);
         await _reader.streamAll(responseSocket);
         await responseSocket.close();
-        responseSocket = null;
         _publish(phase: CloudRangeRelayPhase.ready);
         return;
       }
@@ -417,10 +631,9 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
       response
         ..contentLength = range.length
         ..persistentConnection = false;
-      responseSocket = await response.detachSocket(writeHeaders: true);
+      responseSocket = await _detach(response);
       await _serveRange(responseSocket, range);
       await responseSocket.close();
-      responseSocket = null;
     } on Object catch (error) {
       if (error is CloudRangeRemoteProtocolException ||
           error is CloudRangeRemoteAuthenticationException ||
@@ -444,7 +657,19 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
       } on Object {
         // 客户端主动断开不影响中转会话继续服务其他请求。
       }
+    } finally {
+      _responses.remove(responseSocket);
     }
+  }
+
+  Future<Socket> _detach(HttpResponse response) async {
+    final socket = await response.detachSocket(writeHeaders: true);
+    if (_closed) {
+      socket.destroy();
+      throw StateError('中转会话已关闭');
+    }
+    _responses.add(socket);
+    return socket;
   }
 
   bool _isAuthorizedLocalRequest(HttpRequest request) {
@@ -475,6 +700,7 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
 
   Future<void> _serveRange(IOSink response, ByteRange requested) async {
     final generation = _noteForegroundRequest(requested.start);
+    final serial = ++_foregroundSerial;
     var current = requested.start;
     while (current <= requested.endInclusive && !_closed) {
       final handle = await _acquireChunk(
@@ -485,11 +711,21 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
         final end = handle.range.endInclusive < requested.endInclusive
             ? handle.range.endInclusive
             : requested.endInclusive;
-        await response.addStream(
-          handle.openRead(start: current, endInclusive: end),
-        );
+        // 播放器跳转会随时断开旧连接。由本层持有文件流，写入失败时
+        // await for 会先取消读取、等待文件关闭，再释放缓存分段。
+        await for (final bytes
+            in handle.openRead(start: current, endInclusive: end)) {
+          if (_closed) return;
+          await response.addStream(Stream<List<int>>.value(bytes));
+        }
         current = end + 1;
-        _launchSequentialPrefetch(handle.range, generation);
+        if (_policy == null) {
+          _launchSequentialPrefetch(handle.range, generation);
+        } else if (serial == _foregroundSerial && current < totalLength) {
+          _deliveredEnd = current;
+          _lastForegroundChunk = _cache!.indexOf(current - 1);
+          _fillAhead(current, _prefetchGeneration);
+        }
       } finally {
         await handle.release();
       }
@@ -497,11 +733,24 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
   }
 
   int _noteForegroundRequest(int offset) {
-    final chunkIndex = offset ~/ chunkSize;
+    final chunkIndex = _cache!.indexOf(offset);
     final previous = _lastForegroundChunk;
     if (previous != null && (chunkIndex - previous).abs() > 1) {
-      _prefetchGeneration++;
+      if (_policy == null) {
+        _prefetchGeneration++;
+      } else if (offset != _lastStart) {
+        _deliveredEnd = null;
+        _policy.seek(_sessionClock.elapsed);
+        // 前台即将接管的目标段不能随旧预读一起被取消。
+        _waitingFor[chunkIndex] = (_waitingFor[chunkIndex] ?? 0) + 1;
+        _scheduler.promote(chunkIndex);
+        _cancelOldPrefetch();
+        if ((_waitingFor[chunkIndex] = _waitingFor[chunkIndex]! - 1) == 0) {
+          _waitingFor.remove(chunkIndex);
+        }
+      }
     }
+    _lastStart = offset;
     _lastForegroundChunk = chunkIndex;
     return _prefetchGeneration;
   }
@@ -509,33 +758,138 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
   Future<CloudRangeChunkHandle> _acquireChunk(
     int offset, {
     required _ReadPriority priority,
+    int? prefetchGeneration,
   }) async {
     final cache = _cache!;
-    final handle = await cache.acquire(
-      offset,
-      (range, destination) async {
-        await _scheduler.run(priority, () async {
-          final stopwatch = Stopwatch()..start();
-          await _reader.readTo(range, destination);
-          stopwatch.stop();
-          _recordTransfer(range.length, stopwatch.elapsed);
-        });
-      },
-      onAccess: (access) {
-        if (priority == _ReadPriority.foreground &&
-            access != CloudRangeChunkAccess.cached) {
-          _boostForForegroundPressure();
-        }
-      },
-    );
-    _publish(phase: CloudRangeRelayPhase.ready);
-    return handle;
+    final index = cache.indexOf(offset);
+    final foreground = priority == _ReadPriority.foreground;
+    if (_is115 && foreground) {
+      _waitingFor[index] = (_waitingFor[index] ?? 0) + 1;
+      _scheduler.promote(index);
+    }
+    var shared = false;
+    var sharedPrefetch = false;
+    Future<CloudRangeChunkHandle> acquire() => cache.acquire(
+          offset,
+          (range, destination) async {
+            if (_policy != null &&
+                !foreground &&
+                !_waitingFor.containsKey(index) &&
+                (prefetchGeneration != _prefetchGeneration ||
+                    _policy.background == 0)) {
+              throw const CloudRangeRemoteTransportException('预读已取消');
+            }
+            await _scheduler.run(
+                _waitingFor.containsKey(index)
+                    ? _ReadPriority.foreground
+                    : priority,
+                index, () async {
+              // 跳转后取消尚未开始的旧预取，保留前台正在共享的分段。
+              if (_is115 &&
+                  prefetchGeneration != null &&
+                  prefetchGeneration != _prefetchGeneration &&
+                  !_waitingFor.containsKey(index)) {
+                throw const CloudRangeRemoteTransportException('已取消上次位置的预取');
+              }
+              final stopwatch = Stopwatch()..start();
+              await _reader.readTo(range, destination);
+              _policy?.success();
+              stopwatch.stop();
+              if (_sampleTimer == null) {
+                _recordTransfer(range.length, stopwatch.elapsed);
+              }
+            });
+          },
+          onAccess: (access) {
+            shared = access == CloudRangeChunkAccess.inFlight;
+            sharedPrefetch = shared && _prefetching.contains(index);
+            if (priority == _ReadPriority.foreground &&
+                access != CloudRangeChunkAccess.cached) {
+              _boostForForegroundPressure();
+            }
+          },
+        );
+    try {
+      late final CloudRangeChunkHandle handle;
+      try {
+        handle = await acquire();
+      } on CloudRangeRemoteTransportException {
+        if (!_is115 || !foreground || !shared || _closed) rethrow;
+        if (_policy != null && !sharedPrefetch) rethrow;
+        handle = await acquire();
+      }
+      if (!_is115 ||
+          foreground ||
+          _status.phase == CloudRangeRelayPhase.prefetching) {
+        _publish(phase: CloudRangeRelayPhase.ready);
+      }
+      return handle;
+    } finally {
+      if (_is115 &&
+          foreground &&
+          (_waitingFor[index] = _waitingFor[index]! - 1) == 0) {
+        _waitingFor.remove(index);
+      }
+    }
+  }
+
+  void _adjust115(CloudRangeReaderEvent event) {
+    if (_policy != null) {
+      if (event == CloudRangeReaderEvent.slow ||
+          event == CloudRangeReaderEvent.healthy) {
+        return;
+      }
+      final range =
+          _reader is SignedUrlRangeRemoteReader ? _reader.recoveryRange : null;
+      final waiting = range != null &&
+          _cache != null &&
+          _waitingFor.containsKey(_cache!.indexOf(range.start));
+      if (waiting &&
+          (_demand == null ||
+              _demand!.buffering ||
+              _demand!.bufferSeconds < 1)) {
+        _publish(
+            phase: CloudRangeRelayPhase.reconnecting,
+            message: '$providerName正在重新连接');
+      }
+      return;
+    }
+    final healthy = event == CloudRangeReaderEvent.healthy;
+    final limit = (currentMaxConcurrentReads + (healthy ? 1 : -1))
+        .clamp(1, tuning.adaptivePolicy!.maxConcurrentReads);
+    if (limit != currentMaxConcurrentReads) {
+      _adaptiveMode = limit > tuning.maxConcurrentReads
+          ? CloudRangeRelayAdaptiveMode.boosted
+          : CloudRangeRelayAdaptiveMode.base;
+      _scheduler.updateLimits(
+          maxConcurrent: limit, maxConcurrentPrefetch: limit - 1);
+      _logAdaptiveTransition(event.name);
+    }
+    if (healthy || event == CloudRangeReaderEvent.slow) return;
+    final range =
+        _reader is SignedUrlRangeRemoteReader ? _reader.recoveryRange : null;
+    final waiting = range != null &&
+        _cache != null &&
+        _waitingFor.containsKey(_cache!.indexOf(range.start));
+    _log(
+        'CloudRangeRelaySession: provider=115 event=${event.name} foreground=$waiting');
+    if (waiting) {
+      _publish(
+          phase: CloudRangeRelayPhase.reconnecting,
+          message: '$providerName正在重新连接');
+    }
   }
 
   void _launchSequentialPrefetch(ByteRange current, int generation) {
+    if (generation != _prefetchGeneration ||
+        (_is115 && currentMaxConcurrentReads == 1)) {
+      return;
+    }
+    var offset = current.endInclusive + 1;
     for (var distance = 1; distance <= _prefetchAheadChunks; distance++) {
-      final offset = current.start + distance * chunkSize;
-      if (offset < totalLength) _launchPrefetch(offset, generation);
+      if (offset >= totalLength) break;
+      _launchPrefetch(offset, generation);
+      offset = _cache!.rangeAt(_cache!.indexOf(offset)).endInclusive + 1;
     }
   }
 
@@ -594,17 +948,24 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
       'CloudRangeRelaySession: provider=$providerName event=$event '
       'throughputKiBps=${(_bytesPerSecond / 1024).round()} '
       'cachedBytes=${_cache?.cachedBytes ?? 0} '
-      'cachedSeconds=${_cachedSeconds ?? "unknown"} '
       'mode=${_adaptiveMode.name}',
     );
   }
 
   void _launchPrefetch(int offset, int generation) {
     if (_closed || offset < 0 || offset >= totalLength) return;
+    final index = _cache!.indexOf(offset);
+    if (_policy != null &&
+        (_policy.background == 0 || !_prefetching.add(index))) {
+      return;
+    }
     late final Future<void> task;
     task = _prefetch(offset, generation)
         .catchError((Object _) {})
-        .whenComplete(() => _prefetchTasks.remove(task));
+        .whenComplete(() {
+      _prefetchTasks.remove(task);
+      _prefetching.remove(index);
+    });
     _prefetchTasks.add(task);
   }
 
@@ -613,6 +974,7 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
     final handle = await _acquireChunk(
       offset,
       priority: _ReadPriority.prefetch,
+      prefetchGeneration: generation,
     );
     await handle.release();
   }
@@ -651,13 +1013,6 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
     return bytes * Duration.microsecondsPerSecond / microseconds;
   }
 
-  int? get _cachedSeconds {
-    final bytesPerSecond = _bytesPerSecond;
-    final cachedBytes = _cache?.cachedBytes ?? 0;
-    if (bytesPerSecond <= 0 || cachedBytes <= 0) return null;
-    return (cachedBytes / bytesPerSecond).floor();
-  }
-
   void _publish({
     required CloudRangeRelayPhase phase,
     String? message,
@@ -669,6 +1024,7 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
       bytesPerSecond: _bytesPerSecond,
       receivedBytes: _receivedBytes,
       cachedBytes: _cache?.cachedBytes ?? 0,
+      diagnostics: _diagnostics,
       message: message,
     );
     _status = status;
@@ -680,6 +1036,14 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
 
   Future<void> _close() async {
     _closed = true;
+    _sampleTimer?.cancel();
+    _releaseStream?.call();
+    if (_reader case SignedUrlRangeRemoteReader reader) {
+      reader.onBytes = null;
+      reader.onLatency = null;
+      reader.onRejected = null;
+      reader.onRecovery = null;
+    }
     if (tuning.adaptivePolicy != null) {
       _log(
         'CloudRangeRelaySession: provider=$providerName '
@@ -689,6 +1053,9 @@ class CloudRangeRelaySession implements CloudPlaybackLease {
     }
     _prefetchGeneration++;
     await _server?.close(force: true);
+    for (final socket in _responses.toList()) {
+      socket.destroy();
+    }
     _scheduler.close();
     await _readerEvents?.cancel();
     await _reader.close();
@@ -718,6 +1085,7 @@ enum _ReadPriority { foreground, prefetch }
 
 class _ReadScheduler {
   _ReadScheduler({
+    required this.strictPrefetch,
     required int maxConcurrent,
     required int maxConcurrentPrefetch,
   })  : assert(maxConcurrent > 0),
@@ -726,6 +1094,7 @@ class _ReadScheduler {
         _maxConcurrent = maxConcurrent,
         _maxConcurrentPrefetch = maxConcurrentPrefetch;
 
+  final bool strictPrefetch;
   int _maxConcurrent;
   int _maxConcurrentPrefetch;
   final Queue<_ScheduledRead> _foreground = Queue<_ScheduledRead>();
@@ -733,6 +1102,16 @@ class _ReadScheduler {
   var _active = 0;
   var _activePrefetch = 0;
   var _closed = false;
+
+  int get active => _active;
+  void cancelQueuedPrefetch() {
+    while (_prefetch.isNotEmpty) {
+      _prefetch
+          .removeFirst()
+          .completer
+          .completeError(const CloudRangeRemoteTransportException('取消旧预读'));
+    }
+  }
 
   int get maxConcurrent => _maxConcurrent;
   int get maxConcurrentPrefetch => _maxConcurrentPrefetch;
@@ -752,9 +1131,19 @@ class _ReadScheduler {
     _drain();
   }
 
-  Future<void> run(_ReadPriority priority, Future<void> Function() action) {
+  void promote(int index) {
+    final task = _prefetch.where((item) => item.index == index).firstOrNull;
+    if (task == null) return;
+    _prefetch.remove(task);
+    task.priority = _ReadPriority.foreground;
+    _foreground.addFirst(task);
+    _drain();
+  }
+
+  Future<void> run(
+      _ReadPriority priority, int index, Future<void> Function() action) {
     if (_closed) return Future<void>.error(StateError('远程读取调度器已关闭'));
-    final scheduled = _ScheduledRead(priority, action);
+    final scheduled = _ScheduledRead(priority, index, action);
     switch (priority) {
       case _ReadPriority.foreground:
         _foreground.add(scheduled);
@@ -769,7 +1158,9 @@ class _ReadScheduler {
     while (!_closed && _active < maxConcurrent) {
       final scheduled = _foreground.isNotEmpty
           ? _foreground.removeFirst()
-          : _prefetch.isNotEmpty && _activePrefetch < maxConcurrentPrefetch
+          : _prefetch.isNotEmpty &&
+                  (_activePrefetch < maxConcurrentPrefetch ||
+                      (!strictPrefetch && maxConcurrent == 1))
               ? _prefetch.removeFirst()
               : null;
       if (scheduled == null) return;
@@ -805,9 +1196,10 @@ class _ReadScheduler {
 }
 
 class _ScheduledRead {
-  _ScheduledRead(this.priority, this.action);
+  _ScheduledRead(this.priority, this.index, this.action);
 
-  final _ReadPriority priority;
+  _ReadPriority priority;
+  final int index;
   final Future<void> Function() action;
   final Completer<void> completer = Completer<void>();
 }

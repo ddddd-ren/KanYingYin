@@ -11,12 +11,154 @@ import 'package:kanyingyin/pages/cloud/resources/cloud_resource_collection.dart'
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 import 'package:kanyingyin/repositories/cloud_resource_tmdb_repository.dart';
 import 'package:kanyingyin/repositories/cloud_work_tmdb_repository.dart';
+import 'package:kanyingyin/services/cloud/cloud_work_selection.dart';
 import 'package:kanyingyin/services/cloud/cloud_work_tmdb_coordinator.dart';
 import 'package:kanyingyin/services/cloud/cloud_work_tmdb_service.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 
 void main() {
+  test('新目录树改了分组时保留已匹配文件的旧作品归属，未匹配文件仍按新规则分组', () {
+    final work = _work('new-key');
+    final episode = work.seasons.first.episodes.single.entry;
+    final old = CloudMediaIndexItem(
+      sourceId: work.sourceId,
+      remoteId: episode.id,
+      remotePath: episode.remotePath,
+      name: episode.name,
+      size: episode.size,
+      modifiedAt: episode.modifiedAt,
+      seriesName: '原作品',
+      seasonNumber: 3,
+      episodeNumber: 4,
+      mediaType: CloudMediaType.episode,
+      workKey: 'quark-a|work|old-key',
+      tmdbId: 37,
+    );
+    final tree = CloudWorkSelection.applyToTree(_tree([work]), [old], 0);
+    expect(tree.works, hasLength(2));
+    final preserved = tree.works.singleWhere((w) => w.workKey == old.workKey);
+    expect(preserved.seasons.single.seasonNumber, 3);
+    expect(preserved.seasons.single.episodes.single.entry.id, episode.id);
+    final rest = tree.works.singleWhere((w) => w.workKey == work.workKey);
+    expect(rest.seasons.single.seasonNumber, 2);
+  });
+
+  test('恢复作品只补新文件，保留旧集资料并支持主动换图', () async {
+    final fixture = _Fixture();
+    final work = _work('preserved');
+    final record =
+        _workRecord(work, origin: TmdbMatchOrigin.automatic, ruleVersion: 0);
+    await fixture.repository.upsert(record);
+    final old = _indexItem(work).copyWith(
+      tmdbId: 42,
+      tmdbTitle: '已保存片名',
+      tmdbOverview: '已保存简介',
+      tmdbBackdropUrl: '/old.jpg',
+      tmdbPosterUrl: '/my-poster.jpg',
+      posterCachePath: 'my-poster.jpg',
+      tmdbGenres: ['剧情'],
+      displayName: '原虚拟名.mkv',
+    );
+    final added = _indexItem(_work('added')).copyWith(workKey: work.workKey);
+    await fixture.indexRepository
+        .replaceSource(work.sourceId, [old, added], {}, {}, ['/影视']);
+    await fixture.coordinator.loadAndSchedule(_tree([work]));
+    final saved = await fixture.indexRepository.getBySource(work.sourceId);
+    expect(saved.first.tmdbBackdropUrl, '/old.jpg');
+    expect(saved.first.tmdbTitle, old.tmdbTitle);
+    expect(saved.first.tmdbOverview, old.tmdbOverview);
+    expect(saved.first.displayName, old.displayName);
+    expect(saved.last.tmdbTitle, work.displayTitle);
+    expect((await fixture.coordinator.scrape(work)).skipped, isTrue);
+    expect(fixture.client.searchCalls, 0);
+
+    await fixture.coordinator.saveImageOverride(work,
+        kind: TmdbImageKind.backdrop, filePath: '/new.jpg');
+    final edited =
+        (await fixture.indexRepository.getBySource(work.sourceId)).first;
+    expect(edited.tmdbBackdropUrl, '/new.jpg');
+    expect(edited.tmdbPosterUrl, old.tmdbPosterUrl);
+    expect(edited.posterCachePath, old.posterCachePath);
+    expect(edited.tmdbTitle, old.tmdbTitle);
+    expect(edited.tmdbOverview, old.tmdbOverview);
+    expect(edited.tmdbGenres, old.tmdbGenres);
+    expect(edited.displayName, old.displayName);
+  });
+
+  test('只有索引匹配、人工名称或冲突标记的作品也不重新入队', () async {
+    final fixture = _Fixture();
+    final indexed = _work('indexed');
+    final named = _work('named');
+    final conflict = _work('conflict');
+    await fixture.indexRepository.replaceSource(
+      indexed.sourceId,
+      [_indexItem(indexed).copyWith(tmdbId: 123)],
+      {},
+      {},
+      ['/影视'],
+    );
+    final now = DateTime.utc(2026);
+    await fixture.repository.upsertAll([
+      CloudWorkTmdbRecord.uncheckedFromWork(named, checkedAt: now)
+          .copyWithScrapeTitle('人工名称'),
+      CloudWorkTmdbRecord.conflict(
+        sourceId: conflict.sourceId,
+        workKey: conflict.workKey,
+        workRootId: conflict.root.id,
+        workRootPath: conflict.root.remotePath,
+        remoteName: conflict.remoteName,
+        checkedAt: now,
+      ),
+    ]);
+    await fixture.coordinator
+        .loadAndSchedule(_tree([indexed, named, conflict]));
+    expect(fixture.coordinator.totalCount, 0);
+    expect(fixture.client.searchCalls, 0);
+    expect(await fixture.repository.get(indexed.workKey), isNull);
+    expect((await fixture.repository.get(named.workKey))?.scrapeTitleOverride,
+        '人工名称');
+    expect((await fixture.repository.get(conflict.workKey))?.status,
+        CloudWorkTmdbStatus.conflict);
+  });
+
+  test('同一目录的两部连号剧只继承各自标题匹配的人工结果', () async {
+    final fixture = _Fixture(apiKey: '');
+    final old = _work('old', rootPath: '/动漫', displayTitle: '火影忍者');
+    final original =
+        _work('numbered-original', rootPath: '/动漫', displayTitle: '火影忍者');
+    final sequel =
+        _work('numbered-sequel', rootPath: '/动漫', displayTitle: '火影忍者疾风传');
+    await fixture.repository.upsert(
+        _workRecord(old, origin: TmdbMatchOrigin.manual, ruleVersion: 1));
+    await fixture.coordinator.loadAndSchedule(_tree([original, sequel]));
+    expect((await fixture.repository.get(original.workKey))?.tmdbMatchOrigin,
+        TmdbMatchOrigin.manual);
+    expect(await fixture.repository.get(sequel.workKey), isNull);
+    await fixture.coordinator.loadAndSchedule(_tree([original, sequel]));
+    expect(await fixture.repository.get(sequel.workKey), isNull);
+  });
+
+  test('恢复 84 部作品按来源只读写一次，再次恢复不重复保存', () async {
+    final storage = _CountingStorage();
+    final index = CloudMediaIndexRepository(storage: storage);
+    final fixture = _Fixture(indexRepository: index, apiKey: '');
+    final works = List.generate(84, (i) => _work('work-$i'));
+    await index.replaceSource('quark-a', works.map(_indexItem).toList(),
+        const {}, const {}, const ['/影视']);
+    await fixture.repository.upsertAll(works.map((work) => _workRecord(work,
+        origin: TmdbMatchOrigin.manual, ruleVersion: currentTmdbRuleVersion)));
+    storage.reads = storage.writes = 0;
+    await fixture.coordinator.loadAndSchedule(_tree(works));
+    expect((storage.reads, storage.writes), (1, 1));
+    await fixture.coordinator.loadAndSchedule(_tree(works));
+    expect((storage.reads, storage.writes), (2, 1));
+    final items = await index.getBySource('quark-a');
+    expect(items, hasLength(84));
+    expect(items.every((item) => item.tmdbId == 42), isTrue);
+    expect(fixture.client.searchCalls, 0);
+  });
+
   test('重新识别时服务异常保留旧匹配资料', () async {
     final fixture = _Fixture(searchThrows: true);
     final work = _work('previous');
@@ -40,6 +182,22 @@ void main() {
     final saved = await fixture.repository.get(work.workKey);
     expect(saved?.status, CloudWorkTmdbStatus.matched);
     expect(saved?.tmdbMatchOrigin, TmdbMatchOrigin.manual);
+  });
+
+  test('第三部作品在等待空闲名额时已手动匹配，跳过旧任务并完成进度', () async {
+    final fixture = _Fixture();
+    final works = [_work('first'), _work('second'), _work('last')];
+    final manual = _workRecord(works.last,
+        origin: TmdbMatchOrigin.manual, ruleVersion: currentTmdbRuleVersion);
+    Future<CloudWorkTmdbSelectionOutcome>? selection;
+    fixture.client.beforeSearch = () async {
+      await (selection ??=
+          fixture.coordinator.selectCandidate(works.last, manual.metadata!));
+    };
+    await fixture.coordinator.loadAndSchedule(_tree(works));
+    final saved = await fixture.repository.get(works.last.workKey);
+    expect(saved?.tmdbMatchOrigin, TmdbMatchOrigin.manual);
+    expect(fixture.coordinator.completedCount, 3);
   });
 
   test('同作品旧文件记录一致时迁移一次且不重复请求 TMDB', () async {
@@ -269,7 +427,7 @@ void main() {
     );
   });
 
-  test('旧自动匹配按新规则刷新而当前版本不重复请求', () async {
+  test('新旧规则的已有自动匹配均不重复请求或改写', () async {
     final oldFixture = _Fixture();
     final oldWork = _work('old-version');
     await oldFixture.repository.upsert(
@@ -284,10 +442,10 @@ void main() {
       _tree(<CloudWorkIdentity>[oldWork]),
     );
 
-    expect(oldFixture.client.searchCalls, 1);
+    expect(oldFixture.client.searchCalls, 0);
     expect(
       (await oldFixture.repository.get(oldWork.workKey))?.tmdbRuleVersion,
-      currentTmdbRuleVersion,
+      0,
     );
 
     final currentFixture = _Fixture();
@@ -641,6 +799,23 @@ void main() {
     );
     expect(fixture.client.searchCalls, 0);
   });
+}
+
+class _CountingStorage extends MemoryCloudMediaIndexStorage {
+  int reads = 0;
+  int writes = 0;
+
+  @override
+  Future<Map<String, Object?>> read() {
+    reads++;
+    return super.read();
+  }
+
+  @override
+  Future<void> write(Map<String, Object?> value) {
+    writes++;
+    return super.write(value);
+  }
 }
 
 class _Fixture {

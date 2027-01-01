@@ -6,9 +6,59 @@ import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resources_controller.dart';
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 import 'package:kanyingyin/repositories/cloud_source_repository.dart';
+import 'package:kanyingyin/repositories/cloud_hidden_video_repository.dart';
+import 'package:kanyingyin/modules/cloud/cloud_media_tree.dart';
+import 'package:kanyingyin/services/cloud/cloud_media_tree_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_credential_store.dart';
 
 void main() {
+  test('单盘有变化时只刷新该来源，相同目录复用树，目录变化重新解析', () async {
+    final credentials = MemoryCloudCredentialStore();
+    final sources = CloudSourceRepository(
+        storage: MemoryCloudSourceStorage(), credentialStore: credentials);
+    final index = _CountingIndex();
+    final resolver = _CountingResolver();
+    for (final id in ['a', 'b']) {
+      await sources.save(CloudSource(
+          id: id,
+          type: CloudSourceType.openList,
+          name: id,
+          baseUrl: 'https://$id.example.com',
+          rootPaths: const ['/影视']));
+    }
+    final controller = CloudResourcesController(
+        repository: sources,
+        credentialStore: credentials,
+        mediaIndexRepository: index,
+        hiddenVideoRepository: CloudHiddenVideoRepository(
+            storage: MemoryCloudHiddenVideoStorage()),
+        mediaTreeResolver: resolver,
+        minRecognizedVideoSizeBytesProvider: () => 0);
+    addTearDown(controller.dispose);
+    await controller.reloadMediaLibrarySnapshot();
+    expect(index.reads, ['a', 'b']);
+    expect(resolver.builds, 2);
+    await controller.reloadMediaLibrarySnapshot(force: true, sourceId: 'b');
+    expect(index.reads, ['a', 'b', 'b']);
+    expect(resolver.builds, 2);
+    await index.replaceSource('b', const [], const {}, const {
+      '/影视': [
+        CloudFileEntry(
+            id: 'x',
+            name: 'x.mkv',
+            remotePath: '/影视/x.mkv',
+            size: 1,
+            modifiedAt: null,
+            isDirectory: false)
+      ]
+    }, const [
+      '/影视'
+    ]);
+    await controller.reloadMediaLibrarySnapshot(force: true, sourceId: 'b');
+    expect(resolver.builds, 3);
+    expect(index.reads, ['a', 'b', 'b', 'b']);
+  });
+
   for (final queueLatest in [false, true]) {
     test('旧快照读取失败，待办刷新=$queueLatest 时保留正确结果', () async {
       final credentials = MemoryCloudCredentialStore();
@@ -86,6 +136,33 @@ void main() {
     expect(controller.mediaLibrarySnapshot.filters.map((item) => item.id),
         containsAll(['a', 'b']));
   });
+}
+
+class _CountingIndex extends CloudMediaIndexRepository {
+  _CountingIndex() : super(storage: MemoryCloudMediaIndexStorage());
+  final reads = <String>[];
+  @override
+  Future<CloudMediaIndexSnapshot> snapshot(String sourceId) {
+    reads.add(sourceId);
+    return super.snapshot(sourceId);
+  }
+}
+
+class _CountingResolver extends CloudMediaTreeResolver {
+  int builds = 0;
+  @override
+  CloudMediaTree resolve(
+      {required String sourceId,
+      required List<String> configuredRoots,
+      required Map<String, List<CloudFileEntry>> directoryEntries,
+      required int minSizeBytes}) {
+    builds++;
+    return super.resolve(
+        sourceId: sourceId,
+        configuredRoots: configuredRoots,
+        directoryEntries: directoryEntries,
+        minSizeBytes: minSizeBytes);
+  }
 }
 
 class _FailOnceSources extends CloudSourceRepository {

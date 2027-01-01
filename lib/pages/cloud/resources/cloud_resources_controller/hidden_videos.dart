@@ -81,7 +81,8 @@ mixin _CloudHiddenVideosMixin on _CloudResourcesControllerBase {
     String sourceId,
     List<CloudHiddenVideo> Function(List<CloudHiddenVideo>) update,
   ) =>
-      _hiddenVideoMutationLock.synchronized(() async {
+      (_parent?._hiddenVideoMutationLock ?? _hiddenVideoMutationLock)
+          .synchronized(() async {
         if (_disposed) return;
         // 跨页读改写串行执行，每次以持久化记录为准，写入失败不修改可见状态。
         final current = await _hiddenVideoRepository.getBySource(sourceId);
@@ -89,13 +90,18 @@ mixin _CloudHiddenVideosMixin on _CloudResourcesControllerBase {
         if (!_sameHiddenVideos(current, next)) {
           await _hiddenVideoRepository.replaceSource(sourceId, next);
         }
-        if (!_disposed && selectedSource?.id == sourceId) {
-          _hiddenVideos = next;
-          _hiddenVideosRevision++;
-          _invalidateCollection();
-          _notify();
+        final owner = _peers[sourceId] ?? this;
+        if (!_disposed &&
+            !owner._disposed &&
+            owner.selectedSource?.id == sourceId) {
+          owner._hiddenVideos = next;
+          owner._hiddenVideosRevision++;
+          owner._invalidateCollection();
+          owner._notify();
         }
-        if (!_disposed) await reloadMediaLibrarySnapshot(force: true);
+        if (!_disposed) {
+          await reloadMediaLibrarySnapshot(force: true, sourceId: sourceId);
+        }
       });
 
   @override

@@ -59,12 +59,15 @@ void main() {
     expect(source, contains('Modular.to.pushNamed(path)'));
   });
 
-  test('所有设置路由使用影院氛围转场', () {
+  test('设置子页和关于页共用遵循减少动效偏好的转场', () {
     final source =
         File('lib/pages/settings/settings_module.dart').readAsStringSync();
 
     expect(source, contains('SettingsMotion.pageDuration'));
-    expect(source, contains('TransitionType.rightToLeftWithFade'));
+    expect(
+        source, contains('transitionBuilder: SettingsMotion.pageTransition'));
+    expect('customTransition: _settingsTransition'.allMatches(source),
+        hasLength(2));
     expect(source, contains('void _child('));
     expect(source, contains('_child(r, "/theme"'));
     expect(source, contains('_child(r, "/player"'));

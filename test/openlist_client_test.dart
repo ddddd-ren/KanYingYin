@@ -8,6 +8,33 @@ import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
 import 'package:kanyingyin/services/cloud/openlist/openlist_client.dart';
 
 void main() {
+  test('OpenList 取链超时保留类型，便于与断网和地址不支持区分', () async {
+    for (final type in [
+      DioExceptionType.connectionTimeout,
+      DioExceptionType.receiveTimeout,
+      DioExceptionType.sendTimeout
+    ]) {
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(
+            onRequest: (options, handler) => handler
+                .reject(DioException(requestOptions: options, type: type))));
+      final client = OpenListClient(
+          source: const CloudSource(
+              id: 'timeout',
+              type: CloudSourceType.openList,
+              name: 'OpenList',
+              baseUrl: 'https://example.invalid',
+              rootPaths: ['/']),
+          credentialStore: MemoryCloudCredentialStore(),
+          dio: dio);
+      addTearDown(client.close);
+      await expectLater(
+          client.resolvePlayback('/video.mkv'),
+          throwsA(isA<CloudDriveException>().having(
+              (error) => error.type, '类型', CloudDriveErrorType.timeout)));
+    }
+  });
+
   test('OpenList 明文 HTTP 不发送账号密码', () async {
     final client = OpenListClient(
       source: const CloudSource(
@@ -239,6 +266,25 @@ void main() {
       expect(listRequests.first.data, containsPair('per_page', 100));
       expect(listRequests.first.data, containsPair('refresh', false));
       expect(listRequests.last.data, containsPair('page', 2));
+    });
+
+    test('手动更新时仅首个分页刷新同一目录，后续分页沿用更新后的列表', () async {
+      api.pagedListResponses = [
+        for (final name in ['电影', '大的'])
+          {
+            'code': 200,
+            'data': {
+              'total': 2,
+              'content': [
+                {'name': name, 'is_dir': true}
+              ],
+            }
+          }
+      ];
+      final entries = await client.listDirectory('/115', refresh: true);
+      expect(entries.map((e) => e.name), ['电影', '大的']);
+      expect(api.requests.map((r) => r.data['refresh']), [true, false]);
+      expect(api.requests.map((r) => r.data['path']), ['/115', '/115']);
     });
 
     test('根目录列表使用名称生成规范路径和稳定标识', () async {

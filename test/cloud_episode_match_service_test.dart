@@ -9,6 +9,99 @@ import 'package:kanyingyin/repositories/cloud_episode_match_rule_repository.dart
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 
 void main() {
+  test('第 0 季人工匹配持久化并拒绝另一部作品覆写', () async {
+    final index =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final rules = CloudEpisodeMatchRuleRepository(
+        storage: MemoryCloudEpisodeMatchRuleStorage());
+    await _seedIndex(index);
+    final item = (await index.getBySource('quark-1')).first;
+    final service =
+        CloudEpisodeMatchService(ruleRepository: rules, indexRepository: index);
+    final metadata = _metadata().copyWith(seasons: const [
+      TmdbSeasonMetadata(
+        id: 99,
+        seasonNumber: 0,
+        name: '特别篇',
+        episodeCount: 1,
+        episodes: [
+          TmdbEpisodeMetadata(id: 9901, episodeNumber: 1, name: '番外故事')
+        ],
+      ),
+    ]);
+    Future<CloudEpisodeMatchSaveOutcome> save(TmdbMetadata selected) =>
+        service.save(
+          sourceId: item.sourceId,
+          resourceIds: [item.remoteId],
+          assignments: [
+            ManualEpisodeAssignment.mapped(
+                resourceId: item.remoteId, seasonNumber: 0, episodeNumber: 1),
+          ],
+          metadata: selected,
+          selectedSeasonNumber: 0,
+        );
+    expect((await save(metadata)).indexSynced, isTrue);
+    final mapped = (await index.getBySource(item.sourceId)).first;
+    expect(mapped.manualEpisodeOverride, isTrue);
+    expect(mapped.mediaType, CloudMediaType.special);
+    expect((mapped.seasonNumber, mapped.episodeNumber), (0, 1));
+    expect(mapped.displayName, contains('番外故事'));
+    final other = TmdbMetadata.fromJson({...metadata.toJson(), 'id': 99});
+    await expectLater(save(other), throwsStateError);
+    final rule = (await rules.getBySource(item.sourceId)).single;
+    expect((rule.tmdbId, rule.seasonNumber), (metadata.id, 0));
+    expect((await index.getBySource(item.sourceId)).first.tmdbId, metadata.id);
+  });
+
+  test('连号剧撤销人工修正后立即恢复按原文件号换算的季集', () async {
+    final index =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final rules = CloudEpisodeMatchRuleRepository(
+        storage: MemoryCloudEpisodeMatchRuleStorage());
+    const item = CloudMediaIndexItem(
+      sourceId: 'quark-1',
+      remoteId: 'video-1',
+      remotePath: '/动漫/《Naruto》 -221.mkv',
+      name: '《Naruto》 -221.mkv',
+      workKey: 'quark-1|work|numbered-sequel',
+      size: 100,
+      modifiedAt: null,
+      seriesName: '火影忍者疾风传',
+      seasonNumber: 1,
+      episodeNumber: 1,
+      absoluteEpisodeNumber: 1,
+      mediaType: CloudMediaType.episode,
+    );
+    await index.replaceSource(item.sourceId, [item], {}, {}, ['/动漫']);
+    final service =
+        CloudEpisodeMatchService(ruleRepository: rules, indexRepository: index);
+    Future<CloudMediaIndexItem> save(ManualEpisodeAssignment assignment) async {
+      final result = await service.save(
+        sourceId: item.sourceId,
+        resourceIds: [item.remoteId],
+        assignments: [assignment],
+        metadata: _metadata().copyWith(title: item.seriesName),
+        selectedSeasonNumber: 1,
+      );
+      expect(result.indexSynced, isTrue);
+      return (await index.getBySource(item.sourceId)).single;
+    }
+
+    final manual = await save(ManualEpisodeAssignment.mapped(
+        resourceId: item.remoteId, seasonNumber: 1, episodeNumber: 2));
+    expect(manual.absoluteEpisodeNumber, isNull);
+    expect(manual.episodeNumber, 2);
+    final migrated = {item.remotePath: item};
+    await service.applySavedAssignments(item.sourceId, migrated);
+    expect(migrated[item.remotePath]?.episodeNumber, 2);
+    expect(migrated[item.remotePath]?.absoluteEpisodeNumber, isNull);
+    final automatic =
+        await save(ManualEpisodeAssignment.restoreAutomatic(item.remoteId));
+    expect((automatic.seasonNumber, automatic.episodeNumber), (1, 1));
+    expect(automatic.absoluteEpisodeNumber, 1);
+    expect(await rules.getBySource(item.sourceId), isEmpty);
+  });
+
   test('加载匹配资源时同时恢复手动规则和严格自动识别结果', () async {
     final indexRepository =
         CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());

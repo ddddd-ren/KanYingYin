@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:kanyingyin/features/player/application/local_timeline_thumbnail_cache.dart';
 import 'package:kanyingyin/features/player/application/player_timeline_segments.dart';
+import 'package:kanyingyin/features/player/presentation/player_control_style.dart';
 
 class PlayerTimelineProgressBar extends StatefulWidget {
   const PlayerTimelineProgressBar({
@@ -210,8 +211,8 @@ class _PlayerTimelineProgressBarState extends State<PlayerTimelineProgressBar> {
               (segment.end.inMilliseconds / widget.total.inMilliseconds)
                   .clamp(0, 1);
       final color = segment.kind == PlayerSegmentKind.intro
-          ? Theme.of(context).colorScheme.secondary
-          : Theme.of(context).colorScheme.tertiary;
+          ? const Color(0xFFFFD086)
+          : const Color(0xFF89E5CD);
       children.add(Positioned(
           left: start,
           top: -4,
@@ -233,7 +234,12 @@ class _PlayerTimelineProgressBarState extends State<PlayerTimelineProgressBar> {
           child: IgnorePointer(
               child: Text(segment.label,
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 10, color: color)))));
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: color,
+                    shadows: PlayerControlStyle.shadow,
+                  )))));
     }
     return children;
   }
@@ -253,8 +259,8 @@ class _PlayerTimelineProgressBarState extends State<PlayerTimelineProgressBar> {
       child: IgnorePointer(
         child: DecoratedBox(
           decoration: BoxDecoration(
-            color: Colors.black87,
-            borderRadius: BorderRadius.circular(6),
+            color: PlayerControlStyle.toast,
+            borderRadius: BorderRadius.circular(8),
             border: Border.all(color: Colors.white24),
           ),
           child: Padding(
@@ -296,6 +302,7 @@ class _PlayerTimelineProgressBarState extends State<PlayerTimelineProgressBar> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
+        final accent = PlayerControlStyle.progress(context);
         return MouseRegion(
           onHover: (event) => _handleHover(event, width),
           onExit: (_) => _clearPreview(cancelPending: true),
@@ -303,6 +310,11 @@ class _PlayerTimelineProgressBarState extends State<PlayerTimelineProgressBar> {
             clipBehavior: Clip.none,
             children: [
               ProgressBar(
+                baseBarColor: const Color(0x47FFFFFF),
+                bufferedBarColor: const Color(0x91FFFFFF),
+                progressBarColor: accent,
+                thumbColor: accent,
+                thumbGlowColor: accent.withValues(alpha: 0.26),
                 thumbRadius: widget.thumbRadius,
                 thumbGlowRadius: widget.thumbGlowRadius,
                 timeLabelLocation: widget.timeLabelLocation,

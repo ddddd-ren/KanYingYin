@@ -13,14 +13,43 @@ import 'package:kanyingyin/services/cloud/cloud_series_match_service.dart';
 
 void main() {
   group('CloudSeriesMatchService', () {
+    test('只传播到同编号模式的本季，忽略其他季、特殊篇和旧快照遗漏的手动匹配', () async {
+      final fixture = await _Fixture.create();
+      final anchor = _target('episode-1', '/剧集/Show.S01E01.mkv');
+      final saved = _target('episode-2', '/剧集/Show.S01E02.mkv');
+      await fixture.recordRepository
+          .upsert(_matchedRecord(saved, metadata: _otherMetadata));
+      final other = [
+        _target('season-2', '/剧集/Show.S02E01.mkv'),
+        _target('special', '/剧集/Show.S00E01.mkv'),
+        _target('other-style', '/剧集/Show 第1季 第3集.mkv'),
+      ];
+      final result = await fixture.service.learnAndPropagate(
+        anchor: anchor,
+        anchorRecord: _matchedRecord(anchor),
+        candidates: other,
+        existingRecords: const {},
+        language: 'zh-CN',
+      );
+
+      expect(result.records.map((record) => record.remoteId),
+          [for (var episode = 3; episode <= 8; episode++) 'episode-$episode']);
+      expect((await fixture.recordRepository.get(saved.stableKey))?.tmdbId,
+          _otherMetadata.id);
+      for (final target in other) {
+        expect(await fixture.service.applyRule(target: target), isNull);
+        expect(await fixture.recordRepository.get(target.stableKey), isNull);
+      }
+    });
+
     test('手动确认一次会传播到同目录未匹配分集并保留现有信息', () async {
       final fixture = await _Fixture.create();
       final first = _target('episode-1', '/剧集/Show.S01E01.mkv');
       final second = _target('episode-2', '/剧集/Show.S01E02.mkv');
       final third = _target('episode-3', '/剧集/Show.S01E03.mkv');
-      final matched = _target('matched', '/剧集/Show.S01E04.mkv');
+      final matched = _target('episode-4', '/剧集/Show.S01E04.mkv');
       final custom = _target(
-        'custom',
+        'episode-5',
         '/剧集/Show.S01E05.mkv',
         customTitle: '我的剧名',
       );
@@ -61,7 +90,13 @@ void main() {
       expect(result.ruleSaved, isTrue);
       expect(
         result.records.map((record) => record.remoteId),
-        <String>['episode-2', 'episode-3'],
+        <String>[
+          'episode-2',
+          'episode-3',
+          'episode-6',
+          'episode-7',
+          'episode-8',
+        ],
       );
       expect(result.indexSyncFailures, 0);
       expect(result.pendingIndexSyncTargets, isEmpty);
@@ -199,8 +234,46 @@ void main() {
 
       expect(result.eligible, isTrue);
       expect(result.ruleSaved, isFalse);
-      expect(result.records.single.remoteId, 'episode-2');
+      expect(
+        result.records.map((record) => record.remoteId),
+        <String>[
+          'episode-2',
+          'episode-3',
+          'episode-4',
+          'episode-5',
+          'episode-6',
+          'episode-7',
+          'episode-8',
+        ],
+      );
       expect(await fixture.ruleRepository.getBySource('quark'), isEmpty);
+    });
+
+    test('当前候选不完整时合并索引中的同目录分集', () async {
+      final fixture = await _Fixture.create();
+      final first = _target('episode-1', '/剧集/Show.S01E01.mkv');
+      final second = _target('episode-2', '/剧集/Show.S01E02.mkv');
+
+      final result = await fixture.service.learnAndPropagate(
+        anchor: first,
+        anchorRecord: _matchedRecord(first),
+        candidates: <CloudResourceTmdbTarget>[first, second],
+        existingRecords: const <String, CloudResourceTmdbRecord>{},
+        language: 'zh-CN',
+      );
+
+      expect(
+        result.records.map((record) => record.remoteId),
+        <String>[
+          'episode-2',
+          'episode-3',
+          'episode-4',
+          'episode-5',
+          'episode-6',
+          'episode-7',
+          'episode-8',
+        ],
+      );
     });
   });
 }

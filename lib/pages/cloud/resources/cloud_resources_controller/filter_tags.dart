@@ -2,8 +2,10 @@ part of '../cloud_resources_controller.dart';
 
 /// 过滤与集合派生：搜索关键字、流派、自定义标签与可见条目/集合视图。
 mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
-  List<String> get availableGenres =>
-      _classificationGenres.values.expand((genres) => genres).toSet().toList()
+  List<String> get availableGenres => <String>{
+        ..._classificationGenres.values.expand((genres) => genres),
+        for (final peer in _peers.values) ...peer.availableGenres,
+      }.toList()
         ..sort();
 
   List<MediaLibrarySeries> get _classificationSeries {
@@ -15,6 +17,7 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
         ? _collectionGrouper.group(
             items: _indexedItems.values.toList(growable: false),
             works: _works,
+            records: tmdbRecords,
             recordsByWorkKey: workTmdbRecords,
             query: '',
           )
@@ -39,11 +42,13 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
     // 检查列表使用完整索引的作品身份，不使用当前目录的旧式分组键。
     return _collectionGrouper
         .group(
+          sourceId: series.sourceId,
           items: _indexedItems.values
               .where(
                   (item) => ids.contains('${item.sourceId}|${item.remoteId}'))
               .toList(growable: false),
           works: _works,
+          records: tmdbRecords,
           recordsByWorkKey: workTmdbRecords,
           query: '',
         )
@@ -54,9 +59,28 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
 
   MediaLibrarySeries? classificationSeriesForGroup(
           CloudResourceMediaGroup group) =>
-      _classificationSeries
-          .where((series) => series.key == group.stableKey)
-          .firstOrNull;
+      (_classificationSeriesByKey ??= {
+        for (final series in _classificationSeries) series.key: series
+      })[group.stableKey];
+
+  MediaLibrarySeries? visibleSeriesForGroup(CloudResourceMediaGroup group) {
+    final source = selectedSource;
+    if (source == null) return null;
+    final complete = classificationSeriesForGroup(group);
+    if (complete != null && complete.episodes.length == group.videos.length) {
+      return complete;
+    }
+    // 隐藏和标签筛选不改变作品身份，但版本选择器只能提供当前可见文件。
+    return _mediaLibraryAdapter
+        .convert(
+          source: source,
+          collection: CloudResourceCollection(groups: [group]),
+          indexedItems: group.videos
+              .map(_indexedItemFor)
+              .whereType<CloudMediaIndexItem>(),
+        )
+        .firstOrNull;
+  }
 
   Map<String, List<String>> get _classificationGenres {
     final cached = _classificationGenresCache;
@@ -81,7 +105,9 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
       _classificationGenres['${item.sourceId}|${item.remoteId}'] ?? const [];
 
   List<String> get availableCustomTags {
-    final tags = <String>{};
+    final tags = <String>{
+      for (final peer in _peers.values) ...peer.availableCustomTags
+    };
     for (final item in _indexedItems.values) {
       tags.addAll(_customTagsForItem(item));
     }
@@ -120,6 +146,9 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
         .toList(growable: false);
   }
 
+  bool containsPlayableFile(CloudFileEntry entry) =>
+      _indexedItemFor(entry) != null && !_isHiddenEntry(entry);
+
   List<CloudFileEntry> get visibleEntries {
     final matchingIds = query.trim().isEmpty
         ? null
@@ -154,27 +183,38 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
 
   CloudResourceCollection get collection {
     final minSizeBytes = _minRecognizedVideoSizeBytesProvider();
-    final cached = _collectionCache;
-    if (cached != null && _collectionMinSizeBytes == minSizeBytes) {
-      return cached;
+    if (_collectionMinSizeBytes != minSizeBytes) {
+      if (_collectionMinSizeBytes != null) _invalidateCollection();
+      _collectionMinSizeBytes = minSizeBytes;
     }
-    _collectionCache = null;
-    _collectionMinSizeBytes = minSizeBytes;
-    final scopedItems = visibleIndexedItems;
+    final keyword = query.trim().toLowerCase();
+    final cached = _collectionCache;
+    if (cached != null && _collectionQuery == keyword) return cached;
+    final base = _baseCollection ??= _groupVisibleItems(minSizeBytes);
+    final result = base.search(keyword);
+    _collectionQuery = keyword;
+    return _collectionCache = result;
+  }
+
+  CloudResourceCollection _groupVisibleItems(int minSizeBytes) {
     if (_workTmdbCoordinator != null && _works.isNotEmpty) {
+      final scopedItems = visibleIndexedItems;
       final visibleWorkKeys =
           scopedItems.map((item) => item.workKey).whereType<String>().toSet();
-      return _collectionCache = _collectionGrouper.group(
+      return _collectionGrouper.group(
+        sourceId: selectedSource?.id,
         items: scopedItems,
         works: _works
             .where((work) => visibleWorkKeys.contains(work.workKey))
             .toList(growable: false),
+        records: tmdbRecords,
+        minSizeBytes: minSizeBytes,
         recordsByWorkKey: workTmdbRecords,
-        query: query,
+        query: '',
       );
     }
     final scopeTree = _directoryScopeTree;
-    return _collectionCache = _collectionGrouper.group(
+    return _collectionGrouper.group(
       sourceId: selectedSource?.id ?? '',
       entries: entries
           .where(
@@ -189,7 +229,7 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
           .toList(growable: false),
       records: tmdbRecords,
       minSizeBytes: minSizeBytes,
-      query: query,
+      query: '',
     );
   }
 
@@ -209,7 +249,7 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
   void setQuery(String value) {
     if (query == value) return;
     query = value;
-    _invalidateCollection();
+    _applySharedFilters();
     _notify();
   }
 
@@ -219,6 +259,7 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
     if (!_selectedGenres.remove(normalized)) {
       _selectedGenres.add(normalized);
     }
+    _applySharedFilters();
     _invalidateCollection();
     _notify();
   }
@@ -226,6 +267,7 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
   void clearGenres() {
     if (_selectedGenres.isEmpty) return;
     _selectedGenres.clear();
+    _applySharedFilters();
     _invalidateCollection();
     _notify();
   }
@@ -251,7 +293,7 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
     _customTagsByResourceKey
       ..clear()
       ..addAll(saved);
-    _reconcileSelectedGenres();
+    (_parent ?? this)._reconcileSelectedGenres();
     _invalidateCollection();
     _notify();
   }
@@ -270,7 +312,11 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
 
   @override
   void _reconcileSelectedGenres() {
-    if (_selectedGenres.isEmpty) return;
+    if (_parent != null ||
+        _selectedGenres.isEmpty ||
+        _peers.values.any((peer) => peer.loading)) {
+      return;
+    }
     final retained = _genreFilter.retainAvailable(
       _selectedGenres,
       availableTags,
@@ -279,6 +325,7 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
     _selectedGenres
       ..clear()
       ..addAll(retained);
+    _applySharedFilters();
     _invalidateCollection();
   }
 

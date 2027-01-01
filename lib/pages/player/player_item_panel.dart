@@ -19,6 +19,7 @@ import 'package:kanyingyin/features/player/application/anime4k_policy.dart';
 import 'package:kanyingyin/pages/player/widgets/anime4k_status_label.dart';
 import 'package:kanyingyin/features/player/presentation/player_network_speed_presenter.dart';
 import 'package:kanyingyin/features/player/presentation/tv_remote_key_policy.dart';
+import 'package:kanyingyin/features/player/presentation/player_control_style.dart';
 import 'package:kanyingyin/features/player/presentation/player_timeline_progress_bar.dart';
 
 class PlayerItemPanel extends StatefulWidget {
@@ -304,31 +305,13 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
               child: widget.disableAnimations
                   ? Container(
                       height: 50,
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.black45,
-                            Colors.transparent,
-                          ],
-                        ),
-                      ),
+                      decoration: PlayerControlStyle.topShade,
                     )
                   : SlideTransition(
                       position: topOffsetAnimation,
                       child: Container(
                         height: 50,
-                        decoration: const BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.black45,
-                              Colors.transparent,
-                            ],
-                          ),
-                        ),
+                        decoration: PlayerControlStyle.topShade,
                       ),
                     ),
             ),
@@ -347,31 +330,13 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
               child: widget.disableAnimations
                   ? Container(
                       height: 100,
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.transparent,
-                            Colors.black45,
-                          ],
-                        ),
-                      ),
+                      decoration: PlayerControlStyle.bottomShade,
                     )
                   : SlideTransition(
                       position: bottomOffsetAnimation,
                       child: Container(
                         height: 100,
-                        decoration: const BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.transparent,
-                              Colors.black45,
-                            ],
-                          ),
-                        ),
+                        decoration: PlayerControlStyle.bottomShade,
                       ),
                     ),
             ),
@@ -386,7 +351,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                         Container(
                           padding: const EdgeInsets.all(8.0),
                           decoration: BoxDecoration(
-                            color: Colors.black54,
+                            color: PlayerControlStyle.toast,
                             borderRadius: BorderRadius.circular(8.0), // 圆角
                           ),
                           child: Text(
@@ -413,12 +378,13 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                         Container(
                           padding: const EdgeInsets.all(8.0),
                           decoration: BoxDecoration(
-                            color: Colors.black54,
+                            color: PlayerControlStyle.toast,
                             borderRadius: BorderRadius.circular(8.0), // 圆角
                           ),
                           child: const Row(
                             children: <Widget>[
-                              Icon(Icons.fast_forward, color: Colors.white),
+                              Icon(Icons.fast_forward_rounded,
+                                  color: Colors.white),
                               Text(
                                 ' 倍速播放',
                                 style: TextStyle(
@@ -441,7 +407,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                         Container(
                             padding: const EdgeInsets.all(8.0),
                             decoration: BoxDecoration(
-                              color: Colors.black54,
+                              color: PlayerControlStyle.toast,
                               borderRadius: BorderRadius.circular(8.0), // 圆角
                             ),
                             child: Row(
@@ -469,12 +435,12 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                         Container(
                             padding: const EdgeInsets.all(8.0),
                             decoration: BoxDecoration(
-                              color: Colors.black54,
+                              color: PlayerControlStyle.toast,
                               borderRadius: BorderRadius.circular(8.0), // 圆角
                             ),
                             child: Row(
                               children: <Widget>[
-                                const Icon(Icons.volume_down,
+                                const Icon(Icons.volume_down_rounded,
                                     color: Colors.white),
                                 Text(
                                   ' ${playerController.volume.toInt()}%',
@@ -547,7 +513,10 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
   Widget get bottomControlWidget {
     return Observer(builder: (context) {
       final networkSpeedText = PlayerNetworkSpeedPresenter.present(
-          videoPageController.relayStatus?.bytesPerSecond);
+          videoPageController.relayStatus?.bytesPerSecond,
+          route: playerController.cloudSubtitleSession.value?.route,
+          buffered: playerController.buffer - playerController.currentPosition,
+          speed: playerController.playerSpeed);
       return SafeArea(
         top: false,
         bottom: videoPageController.isFullscreen,
@@ -575,6 +544,8 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                     "${Utils.durationToString(playerController.currentPosition)} / ${Utils.durationToString(playerController.duration)}",
                     style: const TextStyle(
                       color: Colors.white,
+                      fontWeight: FontWeight.w500,
+                      shadows: PlayerControlStyle.shadow,
                       fontSize: 12.0,
                       fontFeatures: [
                         FontFeature.tabularFigures(),
@@ -593,6 +564,8 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                       : TimeLabelLocation.none,
                   timeLabelTextStyle: const TextStyle(
                     color: Colors.white,
+                    fontWeight: FontWeight.w500,
+                    shadows: PlayerControlStyle.shadow,
                     fontSize: 12.0,
                     fontFeatures: [
                       FontFeature.tabularFigures(),
@@ -623,8 +596,10 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                   padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
                   child: Text(
                     networkSpeedText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      color: Colors.white70,
+                      color: PlayerControlStyle.detail,
                       fontSize: 12,
                       fontFeatures: [FontFeature.tabularFigures()],
                     ),
@@ -661,6 +636,8 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                           "${Utils.durationToString(playerController.currentPosition)} / ${Utils.durationToString(playerController.duration)}",
                           style: const TextStyle(
                             color: Colors.white,
+                            fontWeight: FontWeight.w500,
+                            shadows: PlayerControlStyle.shadow,
                             fontSize: 16.0,
                             fontFeatures: [
                               FontFeature.tabularFigures(),
@@ -684,6 +661,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                       builder: (BuildContext context, MenuController controller,
                           Widget? child) {
                         return TextButton(
+                          style: PlayerControlStyle.trigger(controller.isOpen),
                           onPressed: () {
                             if (controller.isOpen) {
                               controller.close();
@@ -694,13 +672,16 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                           child: Anime4kStatusLabel(
                             preference: playerController.anime4kPreference,
                             runtimeState: playerController.anime4kRuntimeState,
-                            style: const TextStyle(color: Colors.white),
+                            style: PlayerControlStyle.label,
                           ),
                         );
                       },
                       menuChildren: List<MenuItemButton>.generate(
                         3,
-                        (int index) => MenuItemButton(
+                        (int index) => PlayerControlStyle.menuChoice(
+                          context,
+                          selected: playerController.anime4kPreference ==
+                              Anime4kPreference.values[index],
                           onPressed: () async {
                             await widget.handleSuperResolutionChange(
                               Anime4kPreference.values[index],
@@ -717,12 +698,6 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                                   Anime4kPreference.efficiency => '效率档',
                                   Anime4kPreference.quality => '质量档',
                                 },
-                                style: TextStyle(
-                                  color: playerController.anime4kPreference ==
-                                          Anime4kPreference.values[index]
-                                      ? Theme.of(context).colorScheme.primary
-                                      : null,
-                                ),
                               ),
                             ),
                           ),
@@ -744,6 +719,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                       builder: (BuildContext context, MenuController controller,
                           Widget? child) {
                         return TextButton(
+                          style: PlayerControlStyle.trigger(controller.isOpen),
                           onPressed: () {
                             if (controller.isOpen) {
                               controller.close();
@@ -755,14 +731,16 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                             playerController.playerSpeed == 1.0
                                 ? '倍速'
                                 : '${playerController.playerSpeed}x',
-                            style: const TextStyle(color: Colors.white),
+                            style: PlayerControlStyle.label,
                           ),
                         );
                       },
                       menuChildren: [
                         for (final double i
                             in defaultPlaySpeedList) ...<MenuItemButton>[
-                          MenuItemButton(
+                          PlayerControlStyle.menuChoice(
+                            context,
+                            selected: i == playerController.playerSpeed,
                             onPressed: () async {
                               await widget.setPlaybackSpeed(i);
                             },
@@ -773,11 +751,6 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                                 alignment: Alignment.centerLeft,
                                 child: Text(
                                   '${i}x',
-                                  style: TextStyle(
-                                    color: i == playerController.playerSpeed
-                                        ? Theme.of(context).colorScheme.primary
-                                        : null,
-                                  ),
                                 ),
                               ),
                             ),
@@ -828,7 +801,10 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                       },
                       menuChildren: [
                         for (final entry in aspectRatioTypeMap.entries)
-                          MenuItemButton(
+                          PlayerControlStyle.menuChoice(
+                            context,
+                            selected:
+                                entry.key == playerController.aspectRatioType,
                             onPressed: () =>
                                 playerController.setAspectRatioType(entry.key),
                             child: Container(
@@ -838,12 +814,6 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                                 alignment: Alignment.centerLeft,
                                 child: Text(
                                   entry.value,
-                                  style: TextStyle(
-                                    color: entry.key ==
-                                            playerController.aspectRatioType
-                                        ? Theme.of(context).colorScheme.primary
-                                        : null,
-                                  ),
                                 ),
                               ),
                             ),
@@ -930,8 +900,8 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                   child: dtb.DragToMoveArea(
                     child: Text(
                       ' ${_buildPlaybackTitle()}',
-                      style: TextStyle(
-                        color: Colors.white,
+                      style: PlayerControlStyle.label.copyWith(
+                        fontWeight: FontWeight.w600,
                         fontSize:
                             Theme.of(context).textTheme.titleMedium!.fontSize,
                         overflow: TextOverflow.ellipsis,
@@ -956,7 +926,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                     },
                     tooltip: '画中画',
                     icon: const Icon(
-                      Icons.picture_in_picture,
+                      Icons.picture_in_picture_outlined,
                       color: Colors.white,
                     ),
                   ),
@@ -983,7 +953,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                       },
                       tooltip: '更多选项',
                       icon: const Icon(
-                        Icons.more_vert,
+                        Icons.more_horiz_rounded,
                         color: Colors.white,
                       ),
                     );
@@ -1049,7 +1019,9 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                     // 定时关闭
                     SubmenuButton(
                       menuChildren: [
-                        MenuItemButton(
+                        PlayerControlStyle.menuChoice(
+                          context,
+                          selected: !TimedShutdownService().isActive,
                           onPressed: () {
                             TimedShutdownService().cancel();
                           },
@@ -1060,17 +1032,15 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                               alignment: Alignment.centerLeft,
                               child: Text(
                                 "不开启",
-                                style: TextStyle(
-                                  color: !TimedShutdownService().isActive
-                                      ? Theme.of(context).colorScheme.primary
-                                      : null,
-                                ),
                               ),
                             ),
                           ),
                         ),
                         for (final int minutes in [15, 30, 60])
-                          MenuItemButton(
+                          PlayerControlStyle.menuChoice(
+                            context,
+                            selected:
+                                TimedShutdownService().setMinutes == minutes,
                             onPressed: () {
                               TimedShutdownService().start(minutes,
                                   onExpired: widget.pauseForTimedShutdown);
@@ -1085,12 +1055,6 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                                 alignment: Alignment.centerLeft,
                                 child: Text(
                                   "$minutes 分钟",
-                                  style: TextStyle(
-                                    color: TimedShutdownService().setMinutes ==
-                                            minutes
-                                        ? Theme.of(context).colorScheme.primary
-                                        : null,
-                                  ),
                                 ),
                               ),
                             ),
@@ -1199,7 +1163,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
               icon: Icon(
                 playerController.lockPanel
                     ? Icons.lock_outline
-                    : Icons.lock_open,
+                    : Icons.lock_open_outlined,
                 color: Colors.white,
               ),
               tooltip: playerController.lockPanel ? '解锁面板' : '锁定面板',

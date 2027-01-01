@@ -32,6 +32,9 @@ void main() {
     expect(data.modifiedText, '2026-07-24');
     expect(data.hasSubtitle, isTrue);
     expect(data.scrapeLabel, '正在刮削');
+    expect(
+        data.unifiedBadges.singleWhere((badge) => badge.loading).label, '正在刮削');
+    expect(data.posterSummary?.format, 'MKV');
     expect(data.networkCoverUrl, 'https://image.example/poster.jpg');
     expect(data.technicalBadges.map((badge) => badge.label), ['4K']);
   });
@@ -58,6 +61,7 @@ void main() {
     final data = builder.build(group, isScraping: false);
 
     expect(data.infoText, 'MKV/MP4  1.5 GB');
+    expect(data.posterSummary?.format, isNull);
     expect(data.mediaInfoText, isEmpty);
     expect(data.modifiedText, '2026-07-23');
     expect(data.hasMultipleEpisodes, isTrue);

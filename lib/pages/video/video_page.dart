@@ -24,7 +24,9 @@ import 'package:kanyingyin/pages/video/local_video_controller.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resources_controller.dart';
 import 'package:kanyingyin/pages/video/cloud_relay_status_presenter.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_transport.dart';
+import 'package:kanyingyin/services/cloud/cloud_playback_resolver.dart';
 import 'package:kanyingyin/features/player/presentation/player_exit_coordinator.dart';
+import 'package:kanyingyin/features/player/presentation/player_control_style.dart';
 import 'package:kanyingyin/features/player/application/player_back_policy.dart';
 import 'package:kanyingyin/features/tv/presentation/tv_episode_tile_surface.dart';
 import 'package:kanyingyin/features/library/application/media_technical_badges.dart';
@@ -146,11 +148,16 @@ class _VideoPageState extends State<VideoPage>
       } on Object catch (error, stackTrace) {
         AppLogger().e(
           'VideoPage: failed to initialize playback',
-          error: error,
+          error: localVideoController.isCloudPlayback
+              ? cloudPlaybackErrorDetails(error)
+              : error,
           stackTrace: stackTrace,
         );
         if (mounted) {
-          localVideoController.errorMessage = '播放器加载失败：$error';
+          localVideoController.errorMessage =
+              localVideoController.isCloudPlayback
+                  ? cloudPlaybackErrorMessage(error)
+                  : '播放器加载失败：$error';
         }
       }
     });
@@ -217,11 +224,13 @@ class _VideoPageState extends State<VideoPage>
   // Handle fullscreen change invoked by system controls
   @override
   void onWindowEnterFullScreen() {
+    if (localVideoController.fullscreenTransition != null) return;
     localVideoController.isFullscreen = true;
   }
 
   @override
   void onWindowLeaveFullScreen() {
+    if (localVideoController.fullscreenTransition != null) return;
     localVideoController.isFullscreen = false;
   }
 
@@ -320,6 +329,10 @@ class _VideoPageState extends State<VideoPage>
     return CloudRelayStatusPresenter.present(
       displayedStatus,
       totalBytes: localVideoController.relayTotalBytes,
+      continuousBuffer:
+          playerController.cloudSubtitleSession.value?.route == null
+              ? null
+              : playerController.buffer - playerController.currentPosition,
       mediaDuration: playerController.duration > Duration.zero
           ? playerController.duration
           : null,
@@ -650,7 +663,7 @@ class _VideoPageState extends State<VideoPage>
                         children: [
                           IconButton(
                             tooltip: '返回',
-                            icon: const Icon(Icons.arrow_back,
+                            icon: const Icon(Icons.arrow_back_rounded,
                                 color: Colors.white),
                             onPressed: () => onBackPressed(context),
                           ),
@@ -659,7 +672,7 @@ class _VideoPageState extends State<VideoPage>
                                   child: SizedBox(height: 40))),
                           IconButton(
                             tooltip: '重新加载',
-                            icon: const Icon(Icons.refresh_outlined,
+                            icon: const Icon(Icons.refresh_rounded,
                                 color: Colors.white),
                             onPressed: () {
                               changeEpisode(localVideoController.currentEpisode,
@@ -798,14 +811,14 @@ class _VideoPageState extends State<VideoPage>
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          const Text(' 合集 '),
+          const Text(' 合集 ', style: TextStyle(fontWeight: FontWeight.w600)),
           Expanded(
             child: Text(
               localVideoController.title,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 12,
-                color: Theme.of(context).colorScheme.outline,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
           ),
@@ -835,7 +848,9 @@ class _VideoPageState extends State<VideoPage>
             },
             menuChildren: List<MenuItemButton>.generate(
               localVideoController.roadList.length,
-              (int i) => MenuItemButton(
+              (int i) => PlayerControlStyle.menuChoice(
+                context,
+                selected: i == currentRoad,
                 onPressed: () {
                   setState(() {
                     currentRoad = i;
@@ -953,7 +968,7 @@ class _VideoPageState extends State<VideoPage>
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 12,
-                        color: colorScheme.outline,
+                        color: colorScheme.onSurfaceVariant,
                       ),
                     ),
             ),
@@ -967,8 +982,8 @@ class _VideoPageState extends State<VideoPage>
                   item.title,
                   softWrap: true,
                   style: TextStyle(
-                    fontSize: 13,
-                    height: 1.35,
+                    fontSize: 14,
+                    height: 1.4,
                     color: titleColor,
                     fontWeight: isCurrent ? FontWeight.w600 : FontWeight.normal,
                   ),
@@ -987,9 +1002,9 @@ class _VideoPageState extends State<VideoPage>
       margin: const EdgeInsets.only(bottom: 6),
       child: Material(
         color: isCurrent
-            ? colorScheme.primaryContainer.withValues(alpha: 0.35)
-            : colorScheme.onInverseSurface,
-        borderRadius: BorderRadius.circular(6),
+            ? colorScheme.primary.withValues(alpha: 0.14)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.hardEdge,
         child: isTv
             ? content

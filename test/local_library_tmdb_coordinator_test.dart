@@ -44,7 +44,7 @@ void main() {
     expect(coordinator.options.language, 'zh-CN');
   });
 
-  test('已匹配但缺少 TMDB 集名的电视剧仍需要补抓', () {
+  test('缺少集名、资料待补和旧规则均不能触发自动重刮', () {
     final coordinator = LocalLibraryTmdbCoordinator(
       apiKeyProvider: () => 'key',
       optionsProvider: () => const TmdbScrapeOptions.defaults(),
@@ -65,8 +65,27 @@ void main() {
       tmdbRuleVersion: currentTmdbRuleVersion,
     );
 
-    expect(coordinator.unmatchedSeriesNames([item]), {'异世界悠闲农家'});
-    expect(coordinator.shouldAutoScrape([item]), isTrue);
+    final protected = [
+      item,
+      item.copyWith(tmdbRuleVersion: 0, episodeMatchPending: true),
+      item.copyWith(scrapeStatus: TmdbScrapeStatus.pending),
+      item.copyWith(scrapeStatus: TmdbScrapeStatus.failed),
+      _item('只有身份').copyWith(tmdbIdentity: 'movie:1'),
+      _item('只有状态').copyWith(scrapeStatus: TmdbScrapeStatus.matched),
+      _item('手动映射').copyWith(manualOverride: true),
+      _item('手选作品').copyWith(tmdbMatchOrigin: TmdbMatchOrigin.manual),
+      _item('标题锁定').copyWith(titleLocked: true),
+      _item('简介锁定').copyWith(overviewLocked: true),
+      _item('海报锁定').copyWith(posterLocked: true),
+    ];
+    expect(coordinator.unmatchedSeriesNames(protected), isEmpty);
+    expect(coordinator.shouldAutoScrape(protected), isFalse);
+    expect(
+        coordinator.unmatchedSeriesNames([
+          ...protected,
+          _item('新增剧集').copyWith(scrapeStatus: TmdbScrapeStatus.pending),
+        ]),
+        {'新增剧集'});
   });
 }
 

@@ -38,14 +38,15 @@ void main() {
       releaseNotes,
       contains(isPrerelease
           ? 'Android 手机测试版：$expectedVersion ($expectedBuildNumber)'
-          : 'Android 正式版：1.0.15 (10015)'),
+          : 'Android 正式版：1.0.16 (10016)'),
     );
     expect(
       readme,
       contains('| 支持平台 | Windows 10/11 x64；Android 7.0+（API 24+） |'),
     );
     expect(readme, contains('| 安装格式 | EXE / APK |'));
-    expect(readme, contains('OpenList 功能仍在调试，当前不建议使用'));
+    expect(readme, contains('OpenList'));
+    expect(readme, isNot(matches(RegExp(r'OpenList[^\n]*(调试|不建议使用)'))));
     expect(versionHistory, contains("version: '$expectedVersion'"));
     final versionHistoryListStart = versionHistory.indexOf(
       'const List<VersionHistory> versionHistoryList',
@@ -87,8 +88,10 @@ void main() {
         for (final text in ['版本', 'Windows', 'Android']) {
           expect(currentCopy, contains(text));
         }
-      } else {
+      } else if (isPrerelease) {
         expect(currentCopy, contains('Windows'));
+      } else {
+        expect(currentCopy, contains('实时全屏过渡'));
       }
       if (isPrerelease) {
         expect(currentCopy, contains('测试版'));

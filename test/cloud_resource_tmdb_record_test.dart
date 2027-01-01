@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/modules/cloud/cloud_resource_tmdb_record.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/modules/local/tmdb_image_override.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 
 void main() {
   test('资源 TMDB 记录稳定键和 JSON 往返保留公开元数据', () {
@@ -155,6 +156,8 @@ void main() {
         ],
       ),
       checkedAt: DateTime.utc(2026, 7, 20),
+      tmdbMatchOrigin: TmdbMatchOrigin.automatic,
+      tmdbRuleVersion: 8,
     );
 
     final restored = CloudResourceTmdbRecord.fromJson(record.toJson());
@@ -163,6 +166,37 @@ void main() {
     expect(restored.seasons.single.posterUrl, '/season-1.jpg');
     expect(restored.seasons.single.posterCachePath, r'D:\cache\season-1.jpg');
     expect(restored, record);
+
+    const groups = [
+      TmdbEpisodeGroup(
+        id: 'group',
+        name: '播出顺序',
+        type: 1,
+        entries: [
+          TmdbEpisodeGroupEntry(
+            episodeId: 123,
+            seasonNumber: 1,
+            episodeNumber: 1,
+            groupOrder: 1,
+            order: 0,
+          ),
+        ],
+      ),
+    ];
+    final repaired = restored.withImageOverride(
+      restored.imageOverride,
+      episodeGroups: groups,
+    );
+    final refreshed = repaired.withImageOverride(
+      const TmdbImageOverride(poster: '/picked.jpg'),
+    );
+    final saved = CloudResourceTmdbRecord.fromJson(refreshed.toJson());
+    expect(saved.episodeGroups, groups);
+    expect(saved.seasons, record.seasons);
+    expect(saved.tmdbMatchOrigin, TmdbMatchOrigin.automatic);
+    expect(saved.tmdbRuleVersion, 8);
+    expect(saved.verifiedConfidence, 1);
+    expect(saved.checkedAt, record.checkedAt);
   });
 
   test('未检查资源也能保存自定义剧名', () {

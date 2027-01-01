@@ -62,6 +62,7 @@ class LocalSeriesGrouper {
     for (final bucket in buckets) {
       final known = bucket.descriptor;
       if (known.hasTitleOverride) continue;
+      if (!_canShareIdentity(bucket, descriptor)) continue;
       if (bucket.tmdbIdentity != null &&
           descriptor.tmdbIdentity != null &&
           bucket.tmdbIdentity != descriptor.tmdbIdentity) {
@@ -91,6 +92,7 @@ class LocalSeriesGrouper {
   }
 
   bool _sameCollection(_SeriesBucket bucket, _SeriesDescriptor right) {
+    if (!_canShareIdentity(bucket, right)) return false;
     final left = bucket.descriptor;
     final leftIdentity = bucket.tmdbIdentity;
     final rightIdentity = right.tmdbIdentity;
@@ -121,6 +123,15 @@ class LocalSeriesGrouper {
     if (left.key == right.key) return true;
     if (_isVariantKey(left.key, right.key)) return true;
     return _isVariantKey(right.key, left.key);
+  }
+
+  // 同名目录不是作品身份证据。未匹配文件只能在原目录内沿用已核实的作品。
+  bool _canShareIdentity(_SeriesBucket bucket, _SeriesDescriptor next) {
+    if ((bucket.tmdbIdentity == null) == (next.tmdbIdentity == null)) {
+      return true;
+    }
+    return bucket.descriptor.directoryKey == next.directoryKey &&
+        !bucket.multipleDirectories;
   }
 
   int? _seasonFromCollectionKey(String value) {
@@ -188,7 +199,7 @@ class LocalSeriesGrouper {
   int _seasonSortKey(LocalFileItem item) {
     if (item.episodeInfo == null) return 0;
     final season = item.episodeInfo?.seasonNumber;
-    return season == null || season <= 0 ? 999 : season;
+    return season == null || season < 0 ? 999 : season;
   }
 
   int _compareNaturalName(String left, String right) {
@@ -239,6 +250,7 @@ class LocalVideoGroup {
     final seriesName = info?.seriesName.trim();
     if (seriesName != null && seriesName.isNotEmpty) {
       final season = info?.seasonNumber;
+      if (season == 0) return '$seriesName 特别篇';
       if (season != null && season > 0) {
         return '$seriesName S${season.toString().padLeft(2, '0')}';
       }
@@ -286,16 +298,18 @@ class LocalVideoGroup {
     return _isGeneratedThumbnail(currentCover);
   }
 
-  bool matches(String keyword, {Iterable<String?> extraTitles = const []}) =>
-      const MediaLibraryQuery().matchesTitles([
+  List<String?> get searchTitles => [
         title,
         for (final episode in episodes) ...[
           episode.name,
           episode.seriesTitleOverride,
           ...episode.originalNames,
         ],
-        ...extraTitles,
-      ], keyword);
+      ];
+
+  bool matches(String keyword, {Iterable<String?> extraTitles = const []}) =>
+      const MediaLibraryQuery()
+          .matchesTitles([...searchTitles, ...extraTitles], keyword);
 
   List<Map<String, String>> get playlistFiles {
     return episodes
@@ -338,6 +352,7 @@ class _SeriesBucket {
 
   _SeriesDescriptor descriptor;
   String? tmdbIdentity;
+  bool multipleDirectories = false;
   final List<LocalFileItem> items = [];
 
   String get displayTitle => descriptor.displayTitle;
@@ -345,6 +360,9 @@ class _SeriesBucket {
   String get baseTitle => descriptor.baseTitle;
 
   void merge(_SeriesDescriptor next) {
+    if (descriptor.directoryKey != next.directoryKey) {
+      multipleDirectories = true;
+    }
     // 名称可取自尚未匹配的剧集，但分组不能丢失已确认的身份。
     tmdbIdentity ??= next.tmdbIdentity;
     if (descriptor.hasTitleOverride) return;
@@ -607,6 +625,9 @@ class _CollectionDescriptor {
   ) {
     final season = item.episodeInfo?.seasonNumber ??
         _seasonFromText('${p.dirname(item.path)} $rawTitle ${item.name}');
+    if (season == 0) {
+      return const _CollectionDescriptor(key: 's0', label: '特别篇');
+    }
     final source = '$rawTitle ${p.basename(p.dirname(item.path))} ${item.name}';
     final type = _typeFromText(source);
     if (type != null) {

@@ -1,11 +1,16 @@
-import 'package:kanyingyin/services/cloud/core/cloud_core.dart';
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:kanyingyin/modules/cloud/quark/quark_magnet.dart';
+import 'package:kanyingyin/services/cloud/core/cloud_core.dart';
 import 'package:kanyingyin/services/cloud/quark/quark_models.dart';
+import 'package:kanyingyin/services/cloud/quark/quark_offline_codec.dart';
 import 'package:kanyingyin/services/cloud/quark/quark_request_policy.dart';
 import 'package:kanyingyin/services/cloud/quark/quark_response_parser.dart';
 import 'package:kanyingyin/modules/cloud/quark/quark_transfer_task.dart';
+
+part 'quark_magnet_client.dart';
 
 typedef QuarkRequestDelay = Future<void> Function(Duration duration);
 
@@ -240,7 +245,12 @@ class QuarkApiClient implements QuarkApi, QuarkShareApi {
     Uri uri, {
     Map<String, Object?>? queryParameters,
     Object? data,
+    bool offline = false,
+    bool retry = true,
   }) async {
+    final encoded = offline && method == 'POST';
+    final body =
+        encoded ? await QuarkOfflineCodec.encode(jsonEncode(data)) : data;
     final requestUri = queryParameters == null
         ? uri
         : uri.replace(queryParameters: <String, String>{
@@ -250,18 +260,26 @@ class QuarkApiClient implements QuarkApi, QuarkShareApi {
           });
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
-        final response = await _dio.requestUri<Object?>(
-          requestUri,
-          data: data,
-          options: Options(
-            method: method,
-            headers: _policy.headersFor(requestUri, cookie: _cookie),
-            validateStatus: (_) => true,
-          ),
+        final options = Options(
+          method: method,
+          headers: {
+            ..._policy.headersFor(requestUri, cookie: _cookie),
+            if (offline) 'Origin': 'https://pan.quark.cn',
+            if (encoded) 'X-U-Content-Encoding': 'wg',
+          },
+          followRedirects: !offline,
+          validateStatus: (_) => true,
         );
+        // Dio 根据泛型覆盖响应类型，WG 正文须保留原文直到检查响应头。
+        final response = offline
+            ? await _dio.requestUri<String>(requestUri,
+                data: body, options: options)
+            : await _dio.requestUri<Object?>(requestUri,
+                data: body, options: options);
         _mergeResponseCookies(response.headers.map['set-cookie']);
         final status = response.statusCode ?? 0;
-        if (_policy.shouldRetry(statusCode: status, attempt: attempt)) {
+        if (retry &&
+            _policy.shouldRetry(statusCode: status, attempt: attempt)) {
           await _delay(_policy.retryDelay(attempt));
           continue;
         }
@@ -283,15 +301,27 @@ class QuarkApiClient implements QuarkApi, QuarkShareApi {
         if (status < 200 || status >= 300) {
           throw const CloudDriveException(CloudDriveErrorType.network);
         }
-        _parser.ensureSuccess(response.data);
-        return response.data;
+        Object? result = response.data;
+        if (offline && result is String) {
+          try {
+            final wg =
+                response.headers.value('x-u-content-encoding')?.toLowerCase() ==
+                    'wg';
+            result = jsonDecode(
+                wg ? await QuarkOfflineCodec.decode(result) : result);
+          } on Object {
+            throw const CloudDriveException(CloudDriveErrorType.incompatible);
+          }
+        }
+        _parser.ensureSuccess(result);
+        return result;
       } on DioException catch (error) {
         if (error.type == DioExceptionType.connectionTimeout ||
             error.type == DioExceptionType.sendTimeout ||
             error.type == DioExceptionType.receiveTimeout) {
           throw const CloudDriveException(CloudDriveErrorType.timeout);
         }
-        if (attempt < 2) {
+        if (retry && attempt < 2) {
           await _delay(_policy.retryDelay(attempt));
           continue;
         }

@@ -1,16 +1,22 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/repositories/cloud_source_repository.dart';
 import 'package:kanyingyin/services/cloud/cloud_credential_store.dart';
+import 'package:kanyingyin/services/cloud/cloud_background_work.dart';
 import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_transport.dart';
 import 'package:kanyingyin/services/cloud/cloud_subtitle_cache.dart';
+import 'package:kanyingyin/services/cloud/cloud_subtitle_session.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/services/cloud/cloud_provider_registry.dart';
+import 'package:kanyingyin/services/cloud/openlist_address.dart';
+import 'package:kanyingyin/services/cloud/cloud_source_badge.dart';
 import 'package:kanyingyin/services/cloud/range/cloud_range_relay_service.dart';
 import 'package:kanyingyin/services/cloud/range/cloud_range_remote_reader.dart';
 import 'package:kanyingyin/services/cloud/quark/quark_request_policy.dart';
+import 'package:kanyingyin/utils/logger.dart';
 import 'package:path/path.dart' as p;
 
 typedef CloudPlaybackClientFactory = CloudDriveClient Function(
@@ -64,6 +70,7 @@ class CloudResolvedPlayback {
     required this.videoUrl,
     required this.httpHeaders,
     this.subtitlePath,
+    this.cloudSubtitles,
     this.networkRoute = PlaybackNetworkRoute.inheritProxy,
     this.cloudProviderName,
     this.transport = CloudPlaybackTransport.direct,
@@ -75,6 +82,7 @@ class CloudResolvedPlayback {
   final String videoUrl;
   final Map<String, String> httpHeaders;
   final String? subtitlePath;
+  final CloudSubtitleSession? cloudSubtitles;
   final PlaybackNetworkRoute networkRoute;
   final String? cloudProviderName;
   final CloudPlaybackTransport transport;
@@ -86,6 +94,56 @@ class CloudPlaybackHttpException implements Exception {
   const CloudPlaybackHttpException(this.statusCode);
 
   final int statusCode;
+}
+
+/// 不展示上游异常文本，避免输出临时签名、用户目录和账号信息。
+String cloudPlaybackErrorMessage(Object error) => switch (error) {
+      CloudDriveException(
+        type: CloudDriveErrorType.authentication ||
+            CloudDriveErrorType.invalidPassword ||
+            CloudDriveErrorType.verificationRequired
+      ) =>
+        '网盘授权已失效，请在网盘设置中重新登录',
+      CloudDriveException(type: CloudDriveErrorType.permission) =>
+        '当前账号没有读取权限，请检查网盘或挂载目录权限',
+      CloudDriveException(type: CloudDriveErrorType.rateLimited) ||
+      CloudPlaybackHttpException(statusCode: 429) =>
+        '网盘请求过于频繁，请稍后重试',
+      CloudDriveException(type: CloudDriveErrorType.expiredLink) ||
+      CloudRangeRemoteAuthenticationException() ||
+      CloudPlaybackHttpException(statusCode: 401 || 403 || 412) =>
+        '播放链接已失效，请重新点播。若仍失败，请检查网盘授权',
+      CloudDriveException(type: CloudDriveErrorType.notFound) =>
+        '未找到网盘文件，请刷新目录后重试',
+      CloudDriveException(
+        type: CloudDriveErrorType.incompatible ||
+            CloudDriveErrorType.invalidAddress
+      ) ||
+      CloudRangeRemoteProtocolException(untrustedAddress: true) =>
+        '当前播放地址暂不支持，请检查网盘直链或更新看影音',
+      CloudDriveException(type: CloudDriveErrorType.timeout) ||
+      CloudRangeRemoteTransportException(timedOut: true) ||
+      TimeoutException() =>
+        '网盘连接超时，请检查网络或切换线路后重试',
+      CloudDriveException(type: CloudDriveErrorType.network) ||
+      CloudRangeRemoteTransportException() ||
+      SocketException() =>
+        '无法连接网盘，请检查网络或 OpenList 服务',
+      CloudDriveException(type: CloudDriveErrorType.certificate) ||
+      HandshakeException() =>
+        '无法验证播放服务的安全证书，请检查连接设置',
+      CloudRangeRemoteProtocolException() => '视频分段读取异常，请检查线路是否支持分段读取或切换来源',
+      _ => '网盘视频加载失败，请稍后重试或切换来源',
+    };
+
+String cloudPlaybackErrorDetails(Object error) {
+  final host = error is CloudDriveException ? error.downloadHost : null;
+  // 只记录公开 CDN 域名，其他来源的主机和所有路径、查询参数均不写入日志。
+  final publicHost = host != null &&
+      RegExp(r'^(?:[a-z0-9-]{1,63}\.)?115cdn\.(?:net|com)$').hasMatch(host);
+  return 'errorType=${error.runtimeType}'
+      '${error is CloudDriveException ? ' reason=${error.type.name}' : ''}'
+      '${publicHost ? ' host=$host' : ''}';
 }
 
 bool shouldRefreshCloudLink(Object error) {
@@ -290,6 +348,17 @@ String cloudSubtitleOffsetKey(String sourceId, String remotePath) {
   return 'cloud:$sourceId:$normalized';
 }
 
+enum OpenListPlaybackRoute { direct, proxy }
+
+class CloudPlaybackCancelled implements Exception {
+  const CloudPlaybackCancelled();
+  @override
+  String toString() => '已取消播放';
+}
+
+typedef ConfirmOpenListRoute = Future<bool> Function(CloudSource source,
+    CloudPlaybackTarget target, OpenListPlaybackRoute route);
+
 class CloudPlaybackResolver {
   CloudPlaybackResolver({
     CloudSourceRepository? sourceRepository,
@@ -298,6 +367,7 @@ class CloudPlaybackResolver {
     CloudProviderRegistry? providerRegistry,
     CloudSubtitleCache? subtitleCache,
     CloudRangeRelayStarter? relayStarter,
+    this.confirmOpenListRoute,
   })  : _sourceRepository = sourceRepository ?? CloudSourceRepository(),
         _credentialStore = credentialStore ?? SecureCloudCredentialStore(),
         _providerRegistry = providerRegistry ??
@@ -309,45 +379,92 @@ class CloudPlaybackResolver {
                         type: clientFactory,
                     },
             ),
-        _subtitleCache =
-            subtitleCache ?? CloudSubtitleCache(downloader: _downloadResource),
+        _subtitleCache = subtitleCache ?? CloudSubtitleCache(),
         _relayStarter = relayStarter ?? CloudRangeRelayService().start;
 
   final CloudSourceRepository _sourceRepository;
   final CloudCredentialStore _credentialStore;
   final CloudProviderRegistry _providerRegistry;
-  final CloudSubtitleCache? _subtitleCache;
+  final CloudSubtitleCache _subtitleCache;
   final CloudRangeRelayStarter _relayStarter;
+  final ConfirmOpenListRoute? confirmOpenListRoute;
 
-  Future<CloudResolvedPlayback> resolve(CloudPlaybackTarget target) async {
+  Future<CloudResolvedPlayback> resolve(CloudPlaybackTarget target) =>
+      CloudBackgroundWork.shared.prioritizePlayback(() => _resolve(target));
+
+  Future<CloudResolvedPlayback> _resolve(CloudPlaybackTarget target) async {
+    final timer = Stopwatch()..start();
     final source = await _sourceRepository.getById(target.sourceId);
     if (source == null || !source.enabled) {
       throw StateError('网盘来源不存在或已停用');
     }
     CloudDriveClient? client;
+    var stage = 'resolve';
+    void mark(String name) => AppLogger().i(
+        'CloudPlayback: provider=${source.type.name} stage=$name elapsedMs=${timer.elapsedMilliseconds}');
     try {
       client = _providerRegistry.createClient(source, _credentialStore);
       final resource = await client.resolvePlayback(CloudRemoteRef(
         id: target.remoteId.isEmpty ? target.remotePath : target.remoteId,
         path: target.remotePath,
       ));
-      String? subtitlePath;
-      final subtitleRemotePath = target.subtitleRemotePath;
-      if (_subtitleCache != null && subtitleRemotePath != null) {
-        try {
-          final subtitle = await client.getFile(CloudRemoteRef(
-            id: target.subtitleRemoteId ?? subtitleRemotePath,
-            path: subtitleRemotePath,
-          ));
-          subtitlePath = await _subtitleCache.cacheBeforePlayback(
-            sourceId: source.id,
-            subtitle: subtitle,
-            client: client,
-          );
-        } on Object {
-          subtitlePath = null;
-        }
+      mark('resolved');
+      stage = 'route';
+      final server = source.type == CloudSourceType.openList &&
+          source.connection == CloudConnection.server &&
+          resource.transport == CloudPlaybackTransport.rangeRelay;
+      if (server) {
+        final route = OpenListAddress.isProxyUrl(source.baseUrl, resource.uri)
+            ? OpenListPlaybackRoute.proxy
+            : OpenListPlaybackRoute.direct;
+        final confirm = confirmOpenListRoute;
+        final allowed = confirm == null
+            ? route == OpenListPlaybackRoute.direct
+            : await confirm(source, target, route);
+        if (!allowed) throw const CloudPlaybackCancelled();
       }
+      final is115 = resource.transport == CloudPlaybackTransport.rangeRelay &&
+          (source.type == CloudSourceType.openList ||
+              source.type == CloudSourceType.p115);
+      final route = !is115
+          ? null
+          : source.type == CloudSourceType.openList &&
+                  OpenListAddress.isProxyUrl(source.baseUrl, resource.uri)
+              ? '${source.connection == CloudConnection.server ? '服务器' : '本机'} OpenList 中转'
+              : '115 直连';
+      final subtitleRemotePath = target.subtitleRemotePath;
+      final subtitles = CloudSubtitleSession(
+        source: source,
+        video: _remoteRef(target),
+        initial: subtitleRemotePath == null
+            ? null
+            : CloudRemoteRef(
+                id: target.subtitleRemoteId ?? subtitleRemotePath,
+                path: subtitleRemotePath),
+        cache: _subtitleCache,
+        route: route,
+        createClient: () async {
+          final current = await _sourceRepository.getById(source.id);
+          if (current == null ||
+              !current.enabled ||
+              current.type != source.type ||
+              current.connection != source.connection ||
+              current.allowSelfSignedCertificate !=
+                  source.allowSelfSignedCertificate ||
+              current.baseUrl != source.baseUrl ||
+              current.remoteRoots
+                  .toSet()
+                  .difference(source.remoteRoots.toSet())
+                  .isNotEmpty ||
+              source.remoteRoots
+                  .toSet()
+                  .difference(current.remoteRoots.toSet())
+                  .isNotEmpty) {
+            throw const CloudDriveException(CloudDriveErrorType.cancelled);
+          }
+          return _providerRegistry.createClient(current, _credentialStore);
+        },
+      );
       var videoUri = resource.uri;
       var httpHeaders = Map<String, String>.unmodifiable(resource.headers);
       var networkRoute = resource.networkRoute;
@@ -355,12 +472,15 @@ class CloudPlaybackResolver {
       CloudPlaybackLease? lease;
       int? totalBytes;
       if (transport == CloudPlaybackTransport.rangeRelay) {
+        stage = 'range-probe';
         CloudRangeRemoteReader? reader;
         try {
           reader = _providerRegistry.createRangeReader(
             source: source,
             resource: resource,
-            refreshResource: () => _refreshRangeResource(source.id, target),
+            refreshResource: () => CloudBackgroundWork.shared
+                .prioritizePlayback(
+                    () => _refreshRangeResource(source, target, resource)),
             credentialStore: _credentialStore,
           );
           final relay = await _relayStarter(
@@ -374,6 +494,7 @@ class CloudPlaybackResolver {
           networkRoute = PlaybackNetworkRoute.direct;
           lease = relay.lease;
           totalBytes = relay.totalLength;
+          mark('range-ready');
         } on Object {
           await reader?.close();
           if (source.type != CloudSourceType.quark ||
@@ -384,33 +505,52 @@ class CloudPlaybackResolver {
           transport = CloudPlaybackTransport.direct;
         }
       }
+      mark('prepared');
       return CloudResolvedPlayback(
         target: target,
         videoUrl: videoUri.toString(),
         httpHeaders: httpHeaders,
-        subtitlePath: subtitlePath,
+        cloudSubtitles: subtitles,
         networkRoute: networkRoute,
         transport: transport,
         lease: lease,
         totalBytes: totalBytes,
         cloudProviderName: _providerRegistry.providerName(source.type),
       );
+    } on CloudPlaybackCancelled {
+      rethrow;
+    } on Object catch (error) {
+      AppLogger().w('CloudPlayback: provider=${source.type.name} stage=$stage '
+          'elapsedMs=${timer.elapsedMilliseconds} ${cloudPlaybackErrorDetails(error)}');
+      rethrow;
     } finally {
       await client?.close();
     }
   }
 
   Future<CloudPlaybackResource> _refreshRangeResource(
-    String sourceId,
+    CloudSource original,
     CloudPlaybackTarget target,
+    CloudPlaybackResource previous,
   ) async {
-    final source = await _sourceRepository.getById(sourceId);
-    if (source == null || !source.enabled) {
+    final source = await _sourceRepository.getById(original.id);
+    if (source == null ||
+        !source.enabled ||
+        source.type != original.type ||
+        source.connection != original.connection ||
+        source.type == CloudSourceType.openList &&
+            OpenListAddress.normalize(source.baseUrl) !=
+                OpenListAddress.normalize(original.baseUrl)) {
       throw StateError('网盘来源不存在或已停用');
     }
     final client = _providerRegistry.createClient(source, _credentialStore);
     try {
       final resource = await client.resolvePlayback(_remoteRef(target));
+      if (source.type == CloudSourceType.openList &&
+          OpenListAddress.isProxyUrl(source.baseUrl, previous.uri) !=
+              OpenListAddress.isProxyUrl(source.baseUrl, resource.uri)) {
+        throw const CloudRangeRemoteProtocolException('播放线路发生变化，请重新选择');
+      }
       if (resource.transport != CloudPlaybackTransport.rangeRelay) {
         throw const CloudRangeRemoteProtocolException('刷新后未返回云盘原文件地址');
       }
@@ -424,31 +564,4 @@ class CloudPlaybackResolver {
         id: target.remoteId.isEmpty ? target.remotePath : target.remoteId,
         path: target.remotePath,
       );
-
-  static Future<List<int>> _downloadResource(
-    CloudPlaybackResource resource,
-  ) async {
-    final httpClient = HttpClient();
-    try {
-      final request = await httpClient.getUrl(resource.uri);
-      resource.headers.forEach(request.headers.set);
-      final response = await request.close();
-      if (response.statusCode == HttpStatus.unauthorized ||
-          response.statusCode == HttpStatus.forbidden) {
-        throw CloudPlaybackHttpException(response.statusCode);
-      }
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw HttpException(
-          '字幕下载失败，HTTP ${response.statusCode}',
-          uri: resource.uri,
-        );
-      }
-      return await response.fold<List<int>>(
-        <int>[],
-        (bytes, chunk) => bytes..addAll(chunk),
-      );
-    } finally {
-      httpClient.close(force: true);
-    }
-  }
 }

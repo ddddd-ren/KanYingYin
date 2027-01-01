@@ -138,6 +138,82 @@ void main() {
     expect(LibraryEpisodeAudit.inspect(work(movie: true)).isSeries, isFalse);
   });
 
+  test('完整季表只检查已收录的季，旧首选版本仅沿用到对应季度', () async {
+    final first = work(episodes: [
+      episode(1)
+    ], seasons: const [
+      TmdbSeasonMetadata(id: 0, name: '特别篇', seasonNumber: 0, episodeCount: 3),
+      TmdbSeasonMetadata(id: 1, name: '第一季', seasonNumber: 1, episodeCount: 1),
+      TmdbSeasonMetadata(id: 2, name: '第二季', seasonNumber: 2, episodeCount: 12),
+    ]);
+    final other = work(source: 'other', episodes: [episode(1, season: 2)]);
+    final special = work(source: 'special', episodes: [episode(1, season: 0)]);
+    final sameSeason = work(local: true);
+    final versions = LibraryVersionIndex([first, other, special, sameSeason]);
+    expect(versions.optionsFor(first).map((version) => version.series),
+        [first, sameSeason]);
+    expect(versions.optionsFor(other), hasLength(1));
+    expect(versions.optionsFor(special), hasLength(1));
+    final audit = LibraryEpisodeAudit.inspect(first);
+    expect(audit.seasons.single.number, 1);
+    expect(audit.hasProblems, isFalse);
+    final store = LibraryManagementStore(TestSettings());
+    final oldKey = versions.optionsFor(sameSeason).first.key;
+    await store.prefer('tmdb:tv:7', oldKey);
+    expect(versions.preferredFor(first, store.preferred), oldKey);
+    expect(versions.preferredFor(other, store.preferred), isNull);
+    final current = versions.optionsFor(first).first.key;
+    await store.prefer(versions.scopeFor(first), current);
+    expect(versions.preferredFor(first, store.preferred), current);
+  });
+
+  test('候选版本必须有同季同集的实际文件，互补、未知和共享集号不算重叠', () {
+    final first = work(episodes: [episode(1), episode(2)]);
+    final overlap = work(source: 'overlap', episodes: [episode(2), episode(3)]);
+    final extra = work(source: 'extra', episodes: [episode(3)]);
+    final pending = work(source: 'pending', episodes: [episode(null)]);
+    final borrowed = work(source: 'borrowed', episodes: [
+      episode(3),
+      episode(1, sharedFrom: '原版'),
+    ]);
+    final index =
+        LibraryVersionIndex([first, extra, pending, borrowed, overlap]);
+    expect(index.optionsFor(first).map((v) => v.series), [first, overlap]);
+    expect(index.optionsFor(pending).map((v) => v.series), [pending]);
+    expect(index.optionsFor(borrowed).map((v) => v.series),
+        isNot(contains(first)));
+  });
+
+  test('本地目录版本逐份核对身份和真实重复集号，待确认或独立补集不冒充新版本', () {
+    final base = work(local: true).episodes.single.localItem!;
+    MediaLibraryEpisode file(String folder, int number,
+        {bool pending = false, bool unmatched = false}) {
+      final item = base.copyWith(
+        path: 'D:/test/$folder/$number.mkv',
+        parentPath: 'D:/test/$folder',
+        episodeNumber: number,
+        episodeMatchPending: pending,
+        clearTmdb: unmatched,
+      );
+      return MediaLibraryEpisode.local(
+          stableId: item.id, name: item.name, localItem: item);
+    }
+
+    final first = file('A', 1);
+    final other = file('B', 1);
+    final verified = work(local: true, episodes: [first, other]);
+    expect(LibraryVersionIndex.versionsOf(verified), hasLength(2));
+    for (final episodes in [
+      [first, file('B', 1, pending: true)],
+      [first, file('B', 1, unmatched: true)],
+      [first, file('B', 2)],
+      [first, other, file('补集', 2)],
+    ]) {
+      final series = work(local: true, episodes: episodes);
+      expect(LibraryVersionIndex.versionsOf(series).single.episodes, episodes);
+    }
+  });
+
   test('同集不同版本不会误报重复，共享补集不冒充当前版本的文件', () {
     final a = episode(1);
     final b = episode(1, id: 'b');

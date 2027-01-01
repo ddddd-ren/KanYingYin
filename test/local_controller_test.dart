@@ -217,6 +217,179 @@ void main() {
     expect(controller.errorMessage, isNull);
   });
 
+  test('手输地址验证较慢时始终以最后一次跳转为准，浏览只写最近访问', () async {
+    final oldProbe = Completer<bool>();
+    final scanner = _PathScanner({});
+    final preferences = _preferences();
+    final repository = _MemoryMediaSourceRepository();
+    final controller = LocalController(
+      directoryExists: (path) async {
+        if (path == 'slow') return oldProbe.future;
+        return true;
+      },
+      scanner: scanner,
+      mediaSourceRepository: repository,
+      preferences: preferences,
+    );
+    final older = controller.submitDirectoryAddress('slow');
+    await controller.navigateTo('new');
+    oldProbe.complete(true);
+    await older;
+    expect(controller.currentPath, 'new');
+    expect(scanner.scannedPaths, ['new']);
+    expect(preferences.lastLocalDirectory, 'new');
+    expect(preferences.defaultPath, isEmpty);
+    expect(controller.pathHistory, ['new']);
+    expect(repository.getAll(), isEmpty);
+    expect(repository.scanSummaries, isEmpty);
+  });
+
+  test('在慢盘验证期间改写或撤销地址，不再自动跳转', () async {
+    final probe = Completer<bool>();
+    final scanner = _PathScanner({});
+    final controller = LocalController(
+      directoryExists: (_) => probe.future,
+      scanner: scanner,
+      mediaSourceRepository: _MemoryMediaSourceRepository(),
+      preferences: _preferences(),
+    );
+    var draft = 'slow';
+    final pending = controller.submitDirectoryAddress(
+      draft,
+      isCancelled: () => draft != 'slow',
+    );
+    draft = 'new';
+    probe.complete(true);
+    await pending;
+    expect(scanner.scannedPaths, isEmpty);
+    expect(controller.pathHistory, isEmpty);
+    expect(controller.currentPath, isEmpty);
+  });
+
+  test('保存媒体源失败时提示用户，不更改默认目录', () async {
+    final preferences = _preferences();
+    final controller = LocalController(
+      directoryExists: (_) async => true,
+      scanner: _ImmediateScanner(const []),
+      mediaSourceRepository: _FailingMediaSourceRepository(),
+      preferences: preferences,
+    );
+    await preferences.saveDefaultPath('old');
+    expect(await controller.setRootDirectory('new'), isFalse);
+    expect(preferences.defaultPath, 'old');
+    expect(controller.errorMessage, contains('未能将文件夹保存为媒体源'));
+    expect(controller.isLoading, isFalse);
+  });
+
+  test('扫描时可提交新地址，无效地址不打断扫描，晚到结果不得写回', () async {
+    final scanner = _DelayedScanner();
+    final controller = LocalController(
+      directoryExists: (path) async => path != 'missing',
+      scanner: scanner,
+      mediaSourceRepository: _MemoryMediaSourceRepository(),
+      preferences: _preferences(),
+    );
+    final first = controller.navigateTo('old');
+    await scanner.waitFor('old');
+    expect(await controller.submitDirectoryAddress('missing'), '目录不存在或无法访问');
+    expect(controller.isLoading, isTrue);
+    expect(scanner.cancelled('old'), isFalse);
+    expect(await controller.submitDirectoryAddress('new'), isNull);
+    await scanner.waitFor('new');
+    expect(scanner.cancelled('old'), isTrue);
+    expect(controller.currentPath, 'new');
+    expect(controller.isLoading, isTrue);
+    scanner.complete('old', [_item(path: 'old.mkv')]);
+    await first;
+    expect(controller.items, isEmpty);
+    expect(controller.isLoading, isTrue);
+    controller.cancelDirectoryScan();
+    expect(scanner.cancelled('new'), isTrue);
+    expect(controller.directoryScanStopped, isTrue);
+    expect(controller.isLoading, isFalse);
+    scanner.complete('new', [_item(path: 'new.mkv')]);
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.items, isEmpty);
+    expect(controller.lastDirectoryScan, isNull);
+  });
+
+  test('正在扫描其他目录时可以添加文件夹，切换后不再显示上一个目录的影片', () async {
+    final scanner = _DelayedScanner();
+    final repository = _MemoryMediaSourceRepository();
+    final preferences = _preferences();
+    final controller = LocalController(
+      directoryExists: (_) async => true,
+      scanner: scanner,
+      mediaSourceRepository: repository,
+      preferences: preferences,
+    );
+    final first = controller.navigateTo('old');
+    await scanner.waitFor('old');
+    scanner.complete('old', [_item(path: 'old.mkv')]);
+    await first;
+    expect(controller.items, hasLength(1));
+    final second = controller.navigateTo('slow');
+    await scanner.waitFor('slow');
+    expect(controller.items, isEmpty);
+    expect(controller.lastDirectoryScan, isNull);
+    final adding = controller.setRootDirectory('added');
+    await scanner.waitFor('added');
+    expect(scanner.cancelled('slow'), isTrue);
+    expect(controller.currentPath, 'added');
+    scanner.complete('added', [_item(path: 'added.mkv')]);
+    expect(await adding, isTrue);
+    scanner.complete('slow', [_item(path: 'slow.mkv')]);
+    await second;
+    expect(controller.items.single.name, 'added.mkv');
+    expect(repository.upsertedPaths, ['added']);
+    expect(repository.scanSummaries.single.path, 'added');
+    expect(preferences.defaultPath, 'added');
+    expect(controller.isLoading, isFalse);
+  });
+
+  test('全库索引期间可以添加目录，停止当前目录扫描不会取消全库索引', () async {
+    final scanner = _DelayedScanner();
+    final repository = _MemoryMediaSourceRepository();
+    await repository.upsertPath(r'D:\电影');
+    final indexer = _DelayedMediaIndexer(LocalMediaIndexItem(
+      path: r'D:\电影\电影.mkv',
+      name: '电影.mkv',
+      parentPath: r'D:\电影',
+      sourcePath: r'D:\电影',
+      size: 100,
+      modified: DateTime(2026),
+      seriesName: '电影',
+      indexedAt: DateTime(2026),
+    ));
+    final controller = LocalController(
+      directoryExists: (_) async => true,
+      scanner: scanner,
+      mediaSourceRepository: repository,
+      mediaIndexRepository: _MemoryMediaIndexRepository(),
+      mediaIndexer: indexer,
+      preferences: _preferences(),
+      tmdbAutoScrapeProvider: () => false,
+    );
+    controller.reloadMediaSources();
+    final indexing = controller.refreshLocalLibraryIndex();
+    await indexer.started.future;
+    final opening = controller.setRootDirectory(r'E:\动漫');
+    await scanner.waitFor(r'E:\动漫');
+    controller.cancelDirectoryScan();
+    expect(controller.isLoading, isFalse);
+    expect(controller.isIndexingLibrary, isTrue);
+    expect(controller.cancelLibraryIndexRequested, isFalse);
+    scanner.complete(r'E:\动漫', const []);
+    await opening;
+    indexer.complete();
+    final result = await indexing;
+    expect(result['total'], 1);
+    expect(controller.isIndexingLibrary, isFalse);
+    expect(controller.currentPath, r'E:\动漫');
+    expect(repository.getAll(), hasLength(2));
+    expect(repository.scanSummaries.single.path, r'D:\电影');
+  });
+
   test('LocalController ignores stale navigation results', () async {
     final firstDir = await Directory.systemTemp.createTemp('kanyingyin_first_');
     final secondDir =
@@ -339,7 +512,7 @@ void main() {
     expect(controller.mediaSources.single.path, dir.path);
   });
 
-  test('LocalController stores scan summary for current directory', () async {
+  test('LocalController 更新已添加目录的扫描统计', () async {
     final dir =
         await Directory.systemTemp.createTemp('kanyingyin_scan_summary_');
     addTearDown(() async {
@@ -362,6 +535,7 @@ void main() {
       preferences: _preferences(),
     );
 
+    await sourceRepository.upsertPath(dir.path);
     await controller.navigateTo(dir.path);
 
     expect(sourceRepository.scanSummaries.single.path, dir.path);
@@ -1284,7 +1458,7 @@ void main() {
     expect(draft.episodeNumber, 3);
   });
 
-  test('LocalController 启动时补抓旧索引缺失的 TMDB 集名', () async {
+  test('LocalController 启动时保留旧索引缺少集名的匹配，混合批次只发出未匹配文件', () async {
     final repository = _MemoryMediaIndexRepository();
     final item = LocalMediaIndexItem(
       path: r'D:\Video\Show.S01E01.mkv',
@@ -1329,9 +1503,25 @@ void main() {
     );
 
     await controller.init();
-    await scrapeService.started.future;
+    await Future<void>.delayed(Duration.zero);
 
+    expect(controller.localLibraryItems.single, same(item));
+    expect(scrapeService.seriesNames, isEmpty);
+    expect(scrapeService.classified, isEmpty);
+    final added = item.copyWith(
+      path: r'D:\Video\Show.S01E02.mkv',
+      name: 'Show.S01E02.mkv',
+      episodeNumber: 2,
+      clearTmdb: true,
+      scrapeStatus: TmdbScrapeStatus.none,
+    );
+    await repository.saveForSource(item.sourcePath, [item, added]);
+    await controller.init();
+    await scrapeService.started.future.timeout(const Duration(seconds: 2));
+    await Future<void>.delayed(Duration.zero);
     expect(scrapeService.seriesNames, <String>['异世界悠闲农家']);
+    expect(scrapeService.requestedIds.single, {added.id});
+    expect(scrapeService.classified, isEmpty);
   });
 
   test('LocalController 为跨季媒体隐藏单一季度和集数提示', () async {
@@ -1610,8 +1800,18 @@ class _RecordingLocalTmdbScrapeService extends LocalTmdbScrapeService {
 
   final Completer<void> started = Completer<void>();
   final List<String> seriesNames = <String>[];
+  final List<Set<String>?> requestedIds = [];
+  final List<String> classified = [];
   final bool throwOnOfflineInheritance;
   int offlineInheritanceCalls = 0;
+
+  @override
+  Future<void> classifyExistingSeries({
+    required String seriesName,
+    Set<String>? itemIds,
+  }) async {
+    classified.add(seriesName);
+  }
 
   @override
   Future<int> inheritMatchedSeriesMetadata() async {
@@ -1627,10 +1827,12 @@ class _RecordingLocalTmdbScrapeService extends LocalTmdbScrapeService {
     required String apiKey,
     required String seriesName,
     TmdbMediaType? mediaType,
+    Set<String>? itemIds,
     bool force = false,
     TmdbScrapeOptions options = const TmdbScrapeOptions.defaults(),
   }) async {
     seriesNames.add(seriesName);
+    requestedIds.add(itemIds);
     if (!started.isCompleted) started.complete();
     return const TmdbScrapeResult(status: TmdbScrapeStatus.matched);
   }
@@ -1726,13 +1928,18 @@ class _FakeLocalLibraryPreferences implements ILocalLibraryPreferences {
 class _DelayedScanner implements ILocalMediaScanner {
   final _pending = <String, Completer<LocalScanResult>>{};
   final _started = <String, Completer<void>>{};
+  final _cancellations = <String, bool Function()>{};
+
+  bool cancelled(String path) => _cancellations[path]!();
 
   @override
   Future<LocalScanResult> scan(
     String path, {
     required LocalSortMode sortMode,
     required bool ascending,
+    bool Function()? isCancelled,
   }) {
+    _cancellations[path] = isCancelled ?? () => false;
     final completer = Completer<LocalScanResult>();
     _pending[path] = completer;
     _started.putIfAbsent(path, Completer<void>.new).complete();
@@ -1762,6 +1969,7 @@ class _ImmediateScanner implements ILocalMediaScanner {
     String path, {
     required LocalSortMode sortMode,
     required bool ascending,
+    bool Function()? isCancelled,
   }) async {
     return LocalScanResult(
       currentPath: path,
@@ -1781,6 +1989,7 @@ class _ImmediateResultScanner implements ILocalMediaScanner {
     String path, {
     required LocalSortMode sortMode,
     required bool ascending,
+    bool Function()? isCancelled,
   }) async {
     return result;
   }
@@ -1797,6 +2006,7 @@ class _SortingScanner implements ILocalMediaScanner {
     String path, {
     required LocalSortMode sortMode,
     required bool ascending,
+    bool Function()? isCancelled,
   }) async {
     calls.add(_ScanCall(sortMode, ascending));
     final suffix = sortMode == LocalSortMode.size
@@ -1823,6 +2033,7 @@ class _PathScanner implements ILocalMediaScanner {
     String path, {
     required LocalSortMode sortMode,
     required bool ascending,
+    bool Function()? isCancelled,
   }) async {
     scannedPaths.add(path);
     return LocalScanResult(
@@ -1854,6 +2065,7 @@ class _PosterRefreshRaceScanner implements ILocalMediaScanner {
     String path, {
     required LocalSortMode sortMode,
     required bool ascending,
+    bool Function()? isCancelled,
   }) {
     if (path == secondPath) {
       return Future<LocalScanResult>.value(LocalScanResult(
@@ -1935,6 +2147,12 @@ class _ScanCall {
 
   final LocalSortMode sortMode;
   final bool ascending;
+}
+
+class _FailingMediaSourceRepository extends _MemoryMediaSourceRepository {
+  @override
+  Future<LocalMediaSource> upsertPath(String path) async =>
+      throw StateError('保存失败');
 }
 
 class _MemoryMediaSourceRepository extends ILocalMediaSourceRepository {

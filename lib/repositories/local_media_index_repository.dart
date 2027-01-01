@@ -1,9 +1,11 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:synchronized/synchronized.dart';
 import 'package:kanyingyin/legacy/local_index/legacy_local_media_index_parser.dart';
 import 'package:kanyingyin/modules/local/local_media_index_item.dart';
 import 'package:kanyingyin/modules/local/media_location.dart';
+import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/utils/logger.dart';
 import 'package:kanyingyin/utils/library_performance_trace.dart';
 import 'package:kanyingyin/utils/storage.dart';
@@ -99,6 +101,13 @@ class LocalMediaSourceSnapshot {
 }
 
 extension LocalMediaIndexMutation on ILocalMediaIndexRepository {
+  bool isCurrentGeneration(LocalMediaIndexItem original) {
+    final repository = this;
+    return repository is! LocalMediaIndexRepository ||
+        repository._state.itemGenerations[original] ==
+            repository._generation(original.sourceLocation);
+  }
+
   LocalMediaSourceSnapshot captureSource(MediaLocation location) =>
       LocalMediaSourceSnapshot(
           location,
@@ -112,11 +121,15 @@ extension LocalMediaIndexMutation on ILocalMediaIndexRepository {
     List<LocalMediaIndexItem> items, {
     Map<String, String>? fingerprints,
     Map<String, String> mediaIdAliases = const {},
+    bool Function()? isCancelled,
   }) async {
+    if (isCancelled?.call() == true) return false;
     final repository = this;
     if (repository is LocalMediaIndexRepository) {
       return repository._commitSource(snapshot, items,
-          fingerprints: fingerprints, mediaIdAliases: mediaIdAliases);
+          fingerprints: fingerprints,
+          mediaIdAliases: mediaIdAliases,
+          isCancelled: isCancelled);
     }
     await saveForSourceLocation(snapshot.location, items);
     if (fingerprints != null) {
@@ -138,6 +151,64 @@ extension LocalMediaIndexMutation on ILocalMediaIndexRepository {
     }
     return updateItems(updates);
   }
+
+  /// 预览确认后只能应用仍与预览一致的文件，避免把旧季号写进刚手动更正的记录。
+  Future<int> patchUnchangedItems(Map<String, LocalMediaIndexItem> updates,
+          {required Map<String, LocalMediaIndexItem> originals}) async =>
+      (await patchUnchangedItemIds(updates, originals: originals)).length;
+
+  /// 返回写锁内实际接受的文件。单集匹配的目标失效时，关联剧集也不能继承。
+  Future<Set<String>> patchUnchangedItemIds(
+    Map<String, LocalMediaIndexItem> updates, {
+    required Map<String, LocalMediaIndexItem> originals,
+    String? requiredId,
+  }) async {
+    final repository = this;
+    if (updates.isEmpty) return const {};
+
+    Future<Set<String>> apply() async {
+      final items = getAll().toList();
+      final accepted = <String, LocalMediaIndexItem>{};
+      for (var i = 0; i < items.length; i++) {
+        final current = items[i];
+        final original = originals[current.id];
+        final next = updates[current.id];
+        if (original == null ||
+            next == null ||
+            next.id != current.id ||
+            next.sourceLocation != current.sourceLocation) {
+          continue;
+        }
+        if (original.sourceLocation != current.sourceLocation ||
+            !isCurrentGeneration(original)) {
+          continue;
+        }
+        if (!identical(original, current)) {
+          final compareTmdb = !identical(original.tmdb, current.tmdb);
+          if (jsonEncode(original.toJson(includeTmdb: compareTmdb)) !=
+              jsonEncode(current.toJson(includeTmdb: compareTmdb))) {
+            continue;
+          }
+        }
+        items[i] = next;
+        accepted[current.id] = next;
+      }
+      if (accepted.isEmpty ||
+          requiredId != null && !accepted.containsKey(requiredId)) {
+        return const {};
+      }
+      if (repository is LocalMediaIndexRepository) {
+        await repository._save(items);
+      } else {
+        await repository.updateItems(accepted);
+      }
+      return accepted.keys.toSet();
+    }
+
+    return repository is LocalMediaIndexRepository
+        ? repository._state.lock.synchronized(apply)
+        : apply();
+  }
 }
 
 class _LocalMediaIndexState {
@@ -147,6 +218,12 @@ class _LocalMediaIndexState {
   final itemGenerations = Expando<int>();
   int clearGeneration = 0;
 }
+
+typedef _SharedCatalog = ({
+  TmdbMetadata metadata,
+  TmdbMetadata summary,
+  Map<Object?, Object?> original,
+});
 
 abstract interface class LocalMediaIndexStorage {
   Object? read(String key, {Object? defaultValue});
@@ -212,14 +289,27 @@ class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
             throw const FormatException('本地媒体索引格式无效，已停止写入以保护原数据');
           }
 
+          final catalogs = _readSharedCatalogs(value);
+          final legacyCatalogs = <TmdbMetadata, TmdbMetadata>{};
           final items = <LocalMediaIndexItem>[];
           for (final raw in value) {
             if (raw is! Map<Object?, Object?>) {
               throw const FormatException('本地媒体索引条目格式无效');
             }
-            final item = _readIndexItem(raw);
+            var item = _readIndexItem(raw, catalogs);
             if (item.path.isEmpty || item.sourcePath.isEmpty) {
               throw const FormatException('本地媒体索引条目缺少路径');
+            }
+            final metadata = item.tmdb;
+            if (metadata != null &&
+                metadata.seasons.isNotEmpty &&
+                raw['tmdbKey'] == null &&
+                raw['tmdbRef'] == null) {
+              final shared =
+                  legacyCatalogs.putIfAbsent(metadata, () => metadata);
+              if (!identical(shared, metadata)) {
+                item = item.copyWith(tmdb: shared);
+              }
             }
             items.add(item);
           }
@@ -240,11 +330,48 @@ class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
     }
   }
 
-  LocalMediaIndexItem _readIndexItem(Map<Object?, Object?> item) {
+  // 只在当前列表中解析引用。先查完整资料，允许导入时文件顺序发生变化。
+  Map<String, _SharedCatalog> _readSharedCatalogs(List<Object?> rows) {
+    final catalogs = <String, _SharedCatalog>{};
+    for (final row in rows) {
+      if (row is! Map<Object?, Object?>) continue;
+      final key = row['tmdbKey'];
+      final raw = row['tmdb'];
+      if (key is! String || raw is! Map<Object?, Object?>) continue;
+      try {
+        if (_catalogKey(raw) != key) continue;
+        catalogs[key] = (
+          metadata: TmdbMetadata.fromJson(Map<String, dynamic>.from(raw)),
+          summary: TmdbMetadata.fromJson(_catalogSummary(raw)),
+          original: raw,
+        );
+      } on Object {
+        // 共享资料损坏时各文件仍有自己的作品摘要和播放路径。
+      }
+    }
+    return catalogs;
+  }
+
+  LocalMediaIndexItem _readIndexItem(
+    Map<Object?, Object?> item,
+    Map<String, _SharedCatalog> catalogs,
+  ) {
     final json = Map<String, dynamic>.from(item);
-    if (json['tmdb'] is! Map) {
+    final raw = json['tmdb'];
+    if (raw is! Map) {
       final migratedTmdb = LegacyLocalMediaIndexParser.parseTmdb(json);
       if (migratedTmdb != null) json['tmdb'] = migratedTmdb.toJson();
+    } else {
+      final key = json['tmdbRef'] ?? json['tmdbKey'];
+      final catalog = key is String ? catalogs[key] : null;
+      // 同一作品也可能有不同的人工图、简介或锁定字段，引用须与本条的整份摘要一致。
+      if (catalog != null &&
+          (identical(raw, catalog.original) ||
+              json['tmdbRef'] != null &&
+                  TmdbMetadata.fromJson(Map<String, dynamic>.from(raw)) ==
+                      catalog.summary)) {
+        return LocalMediaIndexItem.fromJson(json, sharedTmdb: catalog.metadata);
+      }
     }
     return LocalMediaIndexItem.fromJson(json);
   }
@@ -437,7 +564,6 @@ class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
                   _generation(current.sourceLocation)) {
             return current;
           }
-          _state.itemGenerations[update] = _generation(current.sourceLocation);
           return _mergeChanges(original, update, current);
         }).toList();
         await _save(items);
@@ -446,8 +572,11 @@ class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
   Future<bool> _commitSource(
           LocalMediaSourceSnapshot snapshot, List<LocalMediaIndexItem> items,
           {Map<String, String>? fingerprints,
+          bool Function()? isCancelled,
           required Map<String, String> mediaIdAliases}) =>
       _state.lock.synchronized(() async {
+        // 等待其他写入时可能已取消，这时不能再提交旧任务的结果。
+        if (isCancelled?.call() == true) return false;
         if (_generation(snapshot.location) != snapshot.generation) return false;
         final current = {
           for (final item in getBySourceLocation(snapshot.location))
@@ -465,7 +594,7 @@ class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
           final original = originals[oldId];
           final latest = current[oldId];
           return original != null && latest != null
-              ? _mergeChanges(original, item, latest)
+              ? _mergeChanges(original, item, latest, fromScan: true)
               : item;
         }).toList();
         // 另一轮扫描新增的条目不在本轮快照内，不应被整源替换删除。
@@ -483,17 +612,48 @@ class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
       });
 
   LocalMediaIndexItem _mergeChanges(LocalMediaIndexItem original,
-      LocalMediaIndexItem update, LocalMediaIndexItem current) {
-    final before = original.toJson();
-    final incoming = update.toJson();
-    final latest = current.toJson();
-    if (identical(original, current) ||
-        jsonEncode(before) == jsonEncode(latest)) {
+      LocalMediaIndexItem update, LocalMediaIndexItem current,
+      {bool fromScan = false}) {
+    if (identical(original, current)) return update;
+    // 同一路径也可能已换成另一个文件，旧异步任务不得向新文件合并任何字段。
+    if (original.sourceLocation != current.sourceLocation ||
+        original.size != current.size ||
+        original.modified.millisecondsSinceEpoch !=
+            current.modified.millisecondsSinceEpoch ||
+        original.pathFingerprint != current.pathFingerprint) {
+      return current;
+    }
+    if (fromScan &&
+        original.id == update.id &&
+        (original.size != update.size ||
+            original.modified.millisecondsSinceEpoch !=
+                update.modified.millisecondsSinceEpoch)) {
       return update;
     }
+    final compareTmdb = !identical(original.tmdb, current.tmdb);
+    final before = original.toJson(includeTmdb: compareTmdb);
+    final latest = current.toJson(includeTmdb: compareTmdb);
+    if (jsonEncode(before) == jsonEncode(latest)) return update;
+    final incoming = update.toJson(includeTmdb: compareTmdb);
+    final preserveMapping = fromScan && !current.canAutoScrapeTmdb;
     // 扫描或网络等待期间已发生的编辑优先，未修改字段保留任务的新结果。
-    for (final key in {...before.keys, ...latest.keys}) {
-      if (jsonEncode(before[key]) == jsonEncode(latest[key])) continue;
+    for (final key in {
+      ...before.keys,
+      ...latest.keys,
+      if (preserveMapping) ...incoming.keys,
+    }) {
+      final protected = preserveMapping &&
+          (const {
+                'seriesName',
+                'seasonNumber',
+                'episodeNumber',
+                'episodeTitle',
+                'episodeMatchPending',
+              }.contains(key) ||
+              key == 'cover' && current.posterLocked);
+      if (!protected && jsonEncode(before[key]) == jsonEncode(latest[key])) {
+        continue;
+      }
       if (key == 'tmdb' &&
           original.tmdb != null &&
           update.tmdb != null &&
@@ -510,7 +670,10 @@ class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
         incoming.remove(key);
       }
     }
-    return LocalMediaIndexItem.fromJson(incoming).copyWith(
+    return LocalMediaIndexItem.fromJson(
+      incoming,
+      sharedTmdb: compareTmdb ? null : update.tmdb,
+    ).copyWith(
       modified: original.modified == current.modified
           ? update.modified
           : current.modified,
@@ -548,14 +711,61 @@ class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
   Future<void> _save(List<LocalMediaIndexItem> items) async {
     final deduplicated = <String, LocalMediaIndexItem>{};
     for (final item in items) {
-      deduplicated[item.id] = item;
+      // 移除后若重新导入原对象，旧任务仍持有原快照，不能给它续用新代次。
+      final previous = _state.itemGenerations[item];
+      final generation = _generation(item.sourceLocation);
+      final current =
+          previous == null || previous == generation ? item : item.copyWith();
+      _state.itemGenerations[current] = generation;
+      deduplicated[current.id] = current;
     }
     final payload = deduplicated.values.toList()..sort(_compareItems);
     await _storage.write(
       SettingBoxKey.localMediaIndex,
-      payload.map((item) => item.toJson()).toList(growable: false),
+      _encodeSnapshot(payload),
     );
     _cachedItems = List<LocalMediaIndexItem>.unmodifiable(payload);
+  }
+
+  String _catalogKey(Map<Object?, Object?> catalog) =>
+      sha256.convert(utf8.encode(jsonEncode(catalog))).toString();
+
+  Map<String, dynamic> _catalogSummary(Map<Object?, Object?> catalog) =>
+      Map<String, dynamic>.from(catalog)
+        ..remove('seasons')
+        ..remove('episodeGroups')
+        ..remove('cast')
+        ..remove('directors')
+        ..remove('similar');
+
+  // 同一份索引只展开一次相同的全季资料。单条导出及旧版读取仍有可用的作品摘要。
+  List<Map<String, dynamic>> _encodeSnapshot(List<LocalMediaIndexItem> items) {
+    final rows = <Map<String, dynamic>>[];
+    final byObject = Map<TmdbMetadata, int>.identity();
+    final byContent = <TmdbMetadata, int>{};
+    for (final item in items) {
+      final metadata = item.tmdb;
+      if (metadata == null ||
+          metadata.seasons.isEmpty && metadata.episodeGroups.isEmpty) {
+        rows.add(item.toJson());
+        continue;
+      }
+      final first = byObject.putIfAbsent(
+        metadata,
+        () => byContent.putIfAbsent(metadata, () => rows.length),
+      );
+      if (first == rows.length) {
+        rows.add(item.toJson());
+        continue;
+      }
+      final owner = rows[first];
+      final full = owner['tmdb'] as Map<String, dynamic>;
+      final key = owner.putIfAbsent('tmdbKey', () => _catalogKey(full));
+      rows.add(item.toJson(includeTmdb: false)
+        ..['tmdbRef'] = key
+        ..['tmdb'] = _catalogSummary(full));
+    }
+    return rows;
   }
 
   int _compareItems(LocalMediaIndexItem a, LocalMediaIndexItem b) {

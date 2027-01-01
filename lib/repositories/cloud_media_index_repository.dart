@@ -90,7 +90,7 @@ class CloudMediaIndexRepository {
         count: (snapshot) => snapshot.items.length,
       );
 
-  static CloudMediaIndexSnapshot _snapshotFromData(
+  static List<CloudMediaIndexItem> _sourceItems(
     String sourceId,
     Map<String, Object?> data,
   ) {
@@ -107,6 +107,14 @@ class CloudMediaIndexRepository {
         }
       }
     }
+    return items;
+  }
+
+  static CloudMediaIndexSnapshot _snapshotFromData(
+    String sourceId,
+    Map<String, Object?> data,
+  ) {
+    final items = _sourceItems(sourceId, data);
     final fingerprints = <String, String>{};
     final rawFingerprints = data['fingerprints'];
     if (rawFingerprints is Map) {
@@ -213,10 +221,28 @@ class CloudMediaIndexRepository {
     List<CloudMediaIndexItem> items,
     Map<String, String> fingerprints,
     Map<String, List<CloudFileEntry>> directoryEntries,
-    List<String> indexedRoots,
-  ) =>
+    List<String> indexedRoots, {
+    List<CloudMediaIndexItem>? scanBaseline,
+  }) =>
       _lock.synchronized(() async {
         final data = await _storage.read();
+        // 扫描可能持续数分钟。提交时重新核对完整匹配资料，包含单独换图或更名。
+        final concurrent = <(String, String), CloudMediaIndexItem>{};
+        if (scanBaseline != null) {
+          final before = {
+            for (final item in scanBaseline)
+              (item.remoteId, item.remotePath): item,
+          };
+          for (final item in _sourceItems(sourceId, data)) {
+            final key = (item.remoteId, item.remotePath);
+            final old = before[key];
+            if (old == null ||
+                item.hasSavedMatch ||
+                !_sameIndexValue(_itemToJson(old), _itemToJson(item))) {
+              concurrent[key] = item;
+            }
+          }
+        }
         final retainedItems = <Object?>[];
         final rawItems = data['items'];
         if (rawItems is List) {
@@ -224,7 +250,10 @@ class CloudMediaIndexRepository {
             if (raw['sourceId'] != sourceId) retainedItems.add(raw);
           }
         }
-        retainedItems.addAll(items.map(_itemToJson));
+        for (final file in items) {
+          final newer = concurrent[(file.remoteId, file.remotePath)];
+          retainedItems.add(_itemToJson(newer?.withScannedFile(file) ?? file));
+        }
         final retainedFingerprints = <String, Object?>{};
         final rawFingerprints = data['fingerprints'];
         if (rawFingerprints is Map) {
@@ -275,38 +304,85 @@ class CloudMediaIndexRepository {
     bool Function(CloudMediaIndexItem item) matches,
     CloudMediaIndexItem Function(CloudMediaIndexItem item) update,
   ) =>
+      updateMatchingBatch(sourceId, matches,
+          (items) => items.map(update).toList(growable: false));
+
+  /// 在同一把锁内按目录批量判断季集，提交时保留原始文件顺序与身份。
+  /// 文件身份校验通过后才保存关联记录，回调内不能再次写入此索引。
+  Future<int> updateMatchingBatch(
+    String sourceId,
+    bool Function(CloudMediaIndexItem item) matches,
+    List<CloudMediaIndexItem> Function(List<CloudMediaIndexItem> items)
+        update, {
+    Future<void> Function()? beforeWrite,
+  }) =>
       _lock.synchronized(() async {
         final data = await _storage.read();
         final rawItems = data['items'];
         if (rawItems is! List) return 0;
-        var count = 0;
-        final items = <Object?>[];
-        for (final raw in rawItems) {
-          if (raw is! Map) {
-            items.add(raw);
-            continue;
-          }
-          if (raw['sourceId'] != sourceId) {
-            items.add(raw);
-            continue;
-          }
+        final selected = <CloudMediaIndexItem>[];
+        final positions = <int>[];
+        final items = List<Object?>.of(rawItems);
+        for (var index = 0; index < items.length; index++) {
+          final raw = items[index];
+          if (raw is! Map || raw['sourceId'] != sourceId) continue;
+          final CloudMediaIndexItem item;
           try {
-            final item = _itemFromJson(Map<String, Object?>.from(raw));
-            if (item.sourceId == sourceId && matches(item)) {
-              items.add(_itemToJson(update(item)));
-              count++;
-            } else {
-              items.add(raw);
-            }
+            item = _itemFromJson(Map<String, Object?>.from(raw));
           } on Object {
-            items.add(raw);
+            // 损坏的旧索引仍原样保留，业务判断和映射失败则整批取消。
+            continue;
+          }
+          if (matches(item)) {
+            selected.add(item);
+            positions.add(index);
           }
         }
-        if (count > 0) {
+        if (selected.isEmpty) return 0;
+        final updated = update(List.unmodifiable(selected));
+        if (updated.length != selected.length) {
+          throw StateError('批量更新不能改变网盘索引条数');
+        }
+        var changed = false;
+        for (var i = 0; i < selected.length; i++) {
+          final item = selected[i];
+          final next = updated[i];
+          if (identical(next, item)) continue;
+          if (next.sourceId != sourceId ||
+              next.remoteId != item.remoteId ||
+              next.remotePath != item.remotePath) {
+            throw StateError('批量更新不能改变网盘文件身份');
+          }
+          final position = positions[i];
+          final encoded = _itemToJson(next);
+          if (!_sameIndexValue(items[position], encoded)) {
+            items[position] = encoded;
+            changed = true;
+          }
+        }
+        if (beforeWrite != null) await beforeWrite();
+        // 调用方用命中数确认匹配成功。即使没有写入，也保留原返回语义。
+        if (changed) {
           await _storage.write(<String, Object?>{...data, 'items': items});
         }
-        return count;
+        return selected.length;
       });
+
+  // Hive 读出的嵌套列表和映射不保证与新对象同一实例。
+  static bool _sameIndexValue(Object? left, Object? right) {
+    if (left == right) return true;
+    if (left is List && right is List && left.length == right.length) {
+      for (var i = 0; i < left.length; i++) {
+        if (!_sameIndexValue(left[i], right[i])) return false;
+      }
+      return true;
+    }
+    if (left is Map && right is Map && left.length == right.length) {
+      return right.keys.every((key) =>
+          left.containsKey(key) && _sameIndexValue(left[key], right[key]));
+    }
+    return false;
+  }
 
   static CloudMediaIndexItem _itemFromJson(Map<String, Object?> json) {
     String requiredString(String key) {
@@ -335,6 +411,9 @@ class CloudMediaIndexRepository {
           json['seasonNumber'] is int ? json['seasonNumber'] as int : null,
       episodeNumber:
           json['episodeNumber'] is int ? json['episodeNumber'] as int : null,
+      absoluteEpisodeNumber: json['absoluteEpisodeNumber'] as int?,
+      manualEpisodeOverride: json['manualEpisodeOverride'] == true,
+      episodeMatchPending: json['episodeMatchPending'] == true,
       mediaType: CloudMediaType.values.firstWhere(
         (value) => value.name == json['mediaType'],
         orElse: () => CloudMediaType.unknown,
@@ -392,6 +471,10 @@ class CloudMediaIndexRepository {
         'seriesName': item.seriesName,
         'seasonNumber': item.seasonNumber,
         'episodeNumber': item.episodeNumber,
+        if (item.absoluteEpisodeNumber != null)
+          'absoluteEpisodeNumber': item.absoluteEpisodeNumber,
+        if (item.manualEpisodeOverride) 'manualEpisodeOverride': true,
+        if (item.episodeMatchPending) 'episodeMatchPending': true,
         'mediaType': item.mediaType.name,
         'subtitlePaths': item.subtitlePaths,
         'subtitleRefs':

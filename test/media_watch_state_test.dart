@@ -3,6 +3,45 @@ import 'package:kanyingyin/features/library/application/media_watch_state.dart';
 import 'package:kanyingyin/features/player/application/player_bookmark.dart';
 
 void main() {
+  test('海报仅显示相同来源且尚未被替换的文件进度，缺少记录的集数按零计入', () {
+    final now = DateTime(2027, 1, 1);
+    final states = {
+      'a|1': MediaWatchState(
+        watched: false,
+        position: const Duration(seconds: 45),
+        duration: const Duration(seconds: 90),
+        updatedAt: now,
+      ),
+      'a|2': MediaWatchState(
+        watched: true,
+        position: Duration.zero,
+        duration: Duration.zero,
+        updatedAt: now,
+      ),
+      'a|3': MediaWatchState(
+        watched: false,
+        position: Duration.zero,
+        duration: Duration.zero,
+        updatedAt: now,
+      ),
+    };
+    expect(posterWatchProgress(states, const []), isNull);
+    expect(posterWatchProgress(states, [(key: 'b|1', modified: now)]), isNull);
+    expect(posterWatchProgress(states, [(key: 'a|3', modified: null)]), isNull);
+    expect(
+        posterWatchProgress(states, [
+          (key: 'a|2', modified: now.add(const Duration(seconds: 1))),
+        ]),
+        isNull);
+    expect(
+        posterWatchProgress(states, [
+          (key: 'a|1', modified: now),
+          (key: 'a|2', modified: null),
+          (key: 'a|4', modified: null),
+        ]),
+        0.5);
+  });
+
   test('临近末尾不推断已看，真实完播持久保存且重播不清除', () async {
     final storage = _Storage();
     final repo = MediaWatchStateRepository(storage);

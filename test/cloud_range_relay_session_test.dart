@@ -318,6 +318,39 @@ void main() {
     }
   });
 
+  test('115 的读取并发逐级增减，后台恢复不打断正在观看的画面', () async {
+    const tuning = CloudRangeRelayTuning.windows115;
+    expect(tuning.chunkSize * tuning.maxChunks, 2 << 30);
+    expect(tuning.minRemoteReadSize, 2 << 20);
+    expect(tuning.chunkSize, 16 << 20);
+    final root = await Directory.systemTemp.createTemp('kyy-115-adaptive-');
+    final remote = _AdaptiveRangeReader(
+        totalLength: 512, delay: const Duration(milliseconds: 50));
+    final relay = await CloudRangeRelaySession.start(
+        reader: remote,
+        directory: root,
+        providerName: '115',
+        tuning: tuning,
+        chunkSize: 4,
+        log: (_) {});
+    addTearDown(relay.close);
+    final phases = <CloudRangeRelayPhase>[];
+    final sub = relay.statuses.listen((s) => phases.add(s.phase));
+    addTearDown(sub.cancel);
+    for (final value in [3, 4, 5, 5]) {
+      remote.emit(CloudRangeReaderEvent.healthy);
+      expect(relay.currentMaxConcurrentReads, value);
+      expect(relay.currentMaxConcurrentPrefetch, value - 1);
+    }
+    for (final value in [4, 3, 2, 1, 1]) {
+      remote.emit(CloudRangeReaderEvent.reconnecting);
+      expect(relay.currentMaxConcurrentReads, value);
+    }
+    await _waitUntil(
+        () => relay.currentStatus.phase == CloudRangeRelayPhase.ready);
+    expect(phases, isNot(contains(CloudRangeRelayPhase.reconnecting)));
+  });
+
   test('Windows 夸克按健康吞吐恢复五路并在慢速事件后退回两路', () async {
     final adaptiveDirectory =
         await Directory.systemTemp.createTemp('cloud-relay-windows-adaptive-');
@@ -571,6 +604,45 @@ void main() {
     client.connectionTimeout = const Duration(milliseconds: 200);
     await expectLater(client.getUrl(uri), throwsA(isA<SocketException>()));
     client.close(force: true);
+  });
+
+  test('播放器跳转中断旧请求，退出时释放仍在发送的缓存文件', () async {
+    await session.close();
+    session = await CloudRangeRelaySession.start(
+      reader: _DelayedRangeReader(
+        totalLength: 4 * 1024 * 1024,
+        delay: Duration.zero,
+      ),
+      directory: directory,
+      providerName: 'OpenList',
+      chunkSize: 2 * 1024 * 1024,
+    );
+    Future<Socket> startReading(int offset) async {
+      final socket = await Socket.connect('127.0.0.1', session.uri.port);
+      socket.write('GET ${session.uri.path} HTTP/1.1\r\n'
+          'Host: 127.0.0.1:${session.uri.port}\r\nRange: bytes=$offset-\r\n\r\n');
+      await socket.flush();
+      final received = Completer<void>();
+      var bytes = 0;
+      socket.listen((data) {
+        bytes += data.length;
+        if (bytes >= 4096 && !received.isCompleted) received.complete();
+      }, onError: (Object error) {
+        if (!received.isCompleted) received.completeError(error);
+      });
+      await received.future.timeout(const Duration(seconds: 5));
+      return socket;
+    }
+
+    final old = await startReading(0);
+    old.destroy();
+    final current = await startReading(2 * 1024 * 1024);
+    try {
+      await session.close().timeout(const Duration(seconds: 5));
+      expect(await directory.exists(), isFalse);
+    } finally {
+      current.destroy();
+    }
   });
 
   test('远端不支持 Range 时只允许完整顺序流', () async {

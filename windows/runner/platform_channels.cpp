@@ -7,6 +7,7 @@
 
 #include "external_player_utils.h"
 #include "fullscreen_utils.h"
+#include "network_counters.h"
 #include "shortcut_utils.h"
 
 void FlutterWindow::RegisterIntentChannel() {
@@ -17,18 +18,37 @@ void FlutterWindow::RegisterIntentChannel() {
           &flutter::StandardMethodCodec::GetInstance());
 
   window_channel->SetMethodCallHandler([this](const auto& call, auto result) {
-    if (call.method_name().compare("enterFullscreen") == 0) {
+    if (call.method_name() == "playbackNetworkCounters") {
+      const auto* peer = call.arguments() ? std::get_if<std::string>(call.arguments()) : nullptr;
+      const auto counters = peer ? PlaybackNetworkCounters(*peer) : std::nullopt;
+      if (counters) {
+        flutter::EncodableList values;
+        for (const auto value : *counters) values.emplace_back(value);
+        result->Success(flutter::EncodableValue(values));
+      } else {
+        result->Success();
+      }
+    } else if (call.method_name() == "enterFullscreen" ||
+               call.method_name() == "exitFullscreen") {
+      const auto* live = call.arguments() ? std::get_if<bool>(call.arguments()) : nullptr;
+      FullscreenUtils::FrameRequest redraw;
+      if (live && *live) {
+        redraw = [this](FullscreenUtils::Completion ready) {
+          if (!flutter_controller_) return;
+          flutter_controller_->engine()->SetNextFrameCallback(std::move(ready));
+          flutter_controller_->ForceRedraw();
+        };
+      }
       auto pending_result = std::make_shared<
-          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>>(
-          std::move(result));
-      FullscreenUtils::EnterNativeFullscreen(
-          GetHandle(), [pending_result]() { (*pending_result)->Success(); });
-    } else if (call.method_name().compare("exitFullscreen") == 0) {
-      auto pending_result = std::make_shared<
-          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>>(
-          std::move(result));
-      FullscreenUtils::ExitNativeFullscreen(
-          GetHandle(), [pending_result]() { (*pending_result)->Success(); });
+          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>>(std::move(result));
+      auto complete = [pending_result]() {
+        (*pending_result)->Success(flutter::EncodableValue(FullscreenUtils::LastReport()));
+      };
+      if (call.method_name() == "enterFullscreen") {
+        FullscreenUtils::EnterNativeFullscreen(GetHandle(), complete, std::move(redraw));
+      } else {
+        FullscreenUtils::ExitNativeFullscreen(GetHandle(), complete, std::move(redraw));
+      }
     } else if (call.method_name().compare("openWithMime") == 0) {
       const auto* arguments =
           std::get_if<flutter::EncodableMap>(call.arguments());

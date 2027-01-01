@@ -1,9 +1,9 @@
 import 'dart:convert';
-import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/cloud/cloud_resource_tmdb_record.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 import 'package:kanyingyin/repositories/cloud_resource_tmdb_repository.dart';
+import 'package:kanyingyin/services/cloud/cloud_episode_binding.dart';
 import 'package:kanyingyin/services/cloud/cloud_poster_cache.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_search.dart';
@@ -56,10 +56,17 @@ class CloudResourceTmdbTarget {
 }
 
 class CloudResourceTmdbOutcome {
-  const CloudResourceTmdbOutcome({required this.candidates, this.selected});
+  const CloudResourceTmdbOutcome({
+    required this.candidates,
+    this.selected,
+    this.indexSynced,
+    this.skipped = false,
+  });
 
   final List<TmdbMetadata> candidates;
   final CloudResourceTmdbRecord? selected;
+  final bool? indexSynced;
+  final bool skipped;
 }
 
 class CloudResourceTmdbService {
@@ -109,6 +116,9 @@ class CloudResourceTmdbService {
     TmdbScrapeOptions options = const TmdbScrapeOptions.defaults(),
   }) async {
     final existing = await _repository.get(target.stableKey);
+    if (existing?.protectedFromAutoMatch == true) {
+      return const CloudResourceTmdbOutcome(candidates: [], skipped: true);
+    }
     void checkCurrent(CloudResourceTmdbRecord? current) {
       if (isCurrent?.call() == false ||
           jsonEncode(current?.toJson()) != jsonEncode(existing?.toJson())) {
@@ -123,10 +133,6 @@ class CloudResourceTmdbService {
     final search = await _engine.search(subject, options);
     checkCurrent(await _repository.get(target.stableKey));
     if (search.ranked.candidates.isEmpty) {
-      if (existing?.status == CloudResourceTmdbStatus.matched ||
-          existing?.status == CloudResourceTmdbStatus.conflict) {
-        return const CloudResourceTmdbOutcome(candidates: <TmdbMetadata>[]);
-      }
       final record = CloudResourceTmdbRecord.unmatched(
         sourceId: target.sourceId,
         remoteId: target.remote.id,
@@ -149,30 +155,29 @@ class CloudResourceTmdbService {
       );
     }
     final best = search.ranked.best!;
-    if (existing?.tmdbId != null &&
-        (existing!.tmdbId != best.metadata.id ||
-            existing.mediaType != best.metadata.mediaType)) {
-      await _repository.upsert(existing.asConflict(_now()),
-          checkCurrent: checkCurrent);
+    final CloudResourceTmdbSelectionOutcome selected;
+    try {
+      selected = await _selectWithOutcome(
+        target,
+        best.metadata.copyWith(matchConfidence: best.score),
+        options: options,
+        origin: TmdbMatchOrigin.automatic,
+        existing: existing,
+        checkCurrent: checkCurrent,
+      );
+    } on CloudEpisodeCatalogConflict {
       return CloudResourceTmdbOutcome(
         candidates: search.ranked.candidates
             .map((candidate) => candidate.metadata)
             .toList(growable: false),
       );
     }
-    final selected = await _selectWithOutcome(
-      target,
-      best.metadata,
-      options: options,
-      origin: TmdbMatchOrigin.automatic,
-      existing: existing,
-      checkCurrent: checkCurrent,
-    );
     return CloudResourceTmdbOutcome(
       candidates: search.ranked.candidates
           .map((candidate) => candidate.metadata)
           .toList(growable: false),
       selected: selected.record,
+      indexSynced: selected.indexSynced,
     );
   }
 
@@ -210,6 +215,19 @@ class CloudResourceTmdbService {
     final resolvedOptions = request.options.copyWith(
       mediaTypeMode: request.mediaTypeMode,
     );
+    if (request.queryTmdbId case final tmdbId?) {
+      final mediaType = request.tmdbIdMediaType;
+      if (mediaType == null) {
+        throw StateError('按 TMDB ID 搜索时请先选择电影或电视剧 / 综艺');
+      }
+      return CloudResourceTmdbSearchOutcome(
+        ranked: await _engine.searchById(
+          tmdbId,
+          mediaType,
+          language: resolvedOptions.language,
+        ),
+      );
+    }
     final plan = const TmdbScrapePolicy().build(subject, resolvedOptions);
     final query = plan.queries.firstOrNull;
     if (query == null || query.isEmpty) {
@@ -264,18 +282,31 @@ class CloudResourceTmdbService {
       candidate.mediaType,
       language: options.language,
     );
+    if (fetched.id != candidate.id ||
+        fetched.mediaType != candidate.mediaType) {
+      throw StateError('TMDB 返回的剧目与当前选择不一致');
+    }
     final hydrated = await _engine.hydrateSeasons(
       fetched,
-      seasonNumbers: subject.seasonNumbers,
+      subject: subject,
       language: options.language,
     );
+    if (hydrated.mediaType == TmdbMediaType.tv && hydrated.seasons.isNotEmpty) {
+      CloudEpisodeBinding.checkTargetCatalog(
+        await _indexRepository.getBySource(target.sourceId),
+        hydrated,
+        target.remote,
+        directory: target.resourceKind == CloudResourceKind.directory,
+      );
+    }
     var metadata = const TmdbMetadataMergePolicy().merge(
       existing: subject.existingMetadata,
       fetched: hydrated,
       options: options,
       locks: subject.fieldLocks,
-      matchConfidence: candidate.matchConfidence,
-      existingSeasons: subject.seasonNumbers,
+      matchConfidence:
+          origin == TmdbMatchOrigin.manual ? 1 : candidate.matchConfidence,
+      existingSeasons: const <int>{},
     );
     String? posterCachePath;
     var posterCached = true;
@@ -304,7 +335,7 @@ class CloudResourceTmdbService {
       final seasons = <TmdbSeasonMetadata>[];
       for (final season in metadata.seasons) {
         final posterUrl = season.posterUrl;
-        if (season.seasonNumber <= 0 || posterUrl == null) {
+        if (season.seasonNumber < 0 || posterUrl == null) {
           seasons.add(season);
           continue;
         }
@@ -344,7 +375,8 @@ class CloudResourceTmdbService {
     await _repository.upsert(record, checkCurrent: checkCurrent);
     var indexSynced = true;
     try {
-      await _syncIndex(target, metadata, posterCachePath);
+      await _syncIndex(target, metadata, posterCachePath,
+          preserveExisting: origin != TmdbMatchOrigin.manual);
     } on Object {
       indexSynced = false;
     }
@@ -358,34 +390,28 @@ class CloudResourceTmdbService {
   Future<bool> syncRecordToIndex(
     CloudResourceTmdbTarget target,
     CloudResourceTmdbRecord record,
-  ) async {
-    final id = record.tmdbId;
-    final mediaType = record.mediaType;
-    final title = record.title;
-    if (record.status != CloudResourceTmdbStatus.matched ||
-        id == null ||
-        mediaType == null ||
-        title == null ||
-        title.trim().isEmpty) {
+  ) =>
+      _syncRecord(target, record);
+
+  Future<bool> syncImageToIndex(
+    CloudResourceTmdbTarget target,
+    CloudResourceTmdbRecord record,
+    CloudImageEdit imageEdit,
+  ) =>
+      _syncRecord(target, record, imageEdit: imageEdit);
+
+  Future<bool> _syncRecord(
+    CloudResourceTmdbTarget target,
+    CloudResourceTmdbRecord record, {
+    CloudImageEdit? imageEdit,
+  }) async {
+    final metadata = record.toMetadata(matchConfidence: 1);
+    if (record.status != CloudResourceTmdbStatus.matched || metadata == null) {
       return false;
     }
-    final metadata = TmdbMetadata(
-      id: id,
-      mediaType: mediaType,
-      title: title,
-      originalTitle: record.originalTitle,
-      overview: record.overview,
-      rating: record.rating,
-      posterUrl: record.posterUrl,
-      backdropUrl: record.backdropUrl,
-      imageOverride: record.imageOverride,
-      language: 'zh-CN',
-      matchedAt: record.checkedAt,
-      matchConfidence: 1,
-      genres: record.genres,
-    );
     try {
-      await _syncIndex(target, metadata, record.posterCachePath);
+      await _syncIndex(target, metadata, record.posterCachePath,
+          preserveExisting: true, imageEdit: imageEdit);
       return true;
     } on Object {
       return false;
@@ -409,46 +435,23 @@ class CloudResourceTmdbService {
   Future<void> _syncIndex(
     CloudResourceTmdbTarget target,
     TmdbMetadata metadata,
-    String? posterCachePath,
-  ) async {
+    String? posterCachePath, {
+    required bool preserveExisting,
+    CloudImageEdit? imageEdit,
+  }) async {
     final targetPath = _normalizePath(target.remote.path);
-    await _indexRepository.updateMatching(
+    await _indexRepository.updateMatchingBatch(
       target.sourceId,
       (item) {
         final itemPath = _normalizePath(item.remotePath);
         return target.resourceKind == CloudResourceKind.directory
-            ? itemPath.startsWith(targetPath == '/' ? '/' : '$targetPath/')
-            : itemPath == targetPath;
+            ? (item.tmdbId == null || item.tmdbId == metadata.id) &&
+                itemPath.startsWith(targetPath == '/' ? '/' : '$targetPath/')
+            : itemPath == targetPath && item.remoteId == target.remote.id;
       },
-      (item) => _replaceMetadata(item, metadata, posterCachePath),
+      (items) => CloudEpisodeBinding.sync(items, metadata, posterCachePath,
+          preserveExisting: preserveExisting, imageEdit: imageEdit),
     );
-  }
-
-  static CloudMediaIndexItem _replaceMetadata(
-    CloudMediaIndexItem item,
-    TmdbMetadata metadata,
-    String? posterCachePath,
-  ) {
-    return item.replaceTmdb(
-      tmdbId: metadata.id,
-      tmdbTitle: metadata.title,
-      tmdbOriginalTitle: metadata.originalTitle,
-      tmdbOverview: metadata.overview,
-      tmdbRating: metadata.rating,
-      tmdbPosterUrl: _posterPath(item, metadata),
-      tmdbBackdropUrl: metadata.imageOverride.backdrop ?? metadata.backdropUrl,
-      tmdbGenres: metadata.genres,
-      posterCachePath: posterCachePath,
-    );
-  }
-
-  static String? _posterPath(
-    CloudMediaIndexItem item,
-    TmdbMetadata metadata,
-  ) {
-    return metadata.imageOverride.seasonPosters[item.seasonNumber] ??
-        metadata.imageOverride.poster ??
-        metadata.posterUrl;
   }
 
   static String _normalizePath(String value) {

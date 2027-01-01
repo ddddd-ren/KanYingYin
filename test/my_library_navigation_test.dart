@@ -22,7 +22,7 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       final search = TextEditingController();
       addTearDown(search.dispose);
-      var selected = 3;
+      var selected = resolveNavigationIndex(defaultStartupPage);
       await tester.pumpWidget(MaterialApp(
           home: Align(
               alignment: Alignment.topLeft,
@@ -71,7 +71,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    var selected = 3;
+    var selected = resolveNavigationIndex(defaultStartupPage);
     await tester.pumpWidget(MaterialApp(
         home: StatefulBuilder(
             builder: (context, setState) => AdaptiveNavigationShell(
@@ -90,12 +90,13 @@ void main() {
     await tester.pumpAndSettle();
     tester.view.physicalSize = const Size(640, 900);
     await tester.pumpAndSettle();
-    expect(
-        tester
-            .widget<NavigationRail>(find.byType(NavigationRail))
-            .selectedIndex,
-        selected);
+    final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
+    expect((rail.destinations[rail.selectedIndex!].label as Text).data, '我的片库');
     expect(appNavigationDestinations[selected].path, '/my-library');
+    rail.onDestinationSelected!(rail.destinations
+        .indexWhere((item) => (item.label as Text).data == '网盘媒体库'));
+    await tester.pumpAndSettle();
+    expect(appNavigationDestinations[selected].path, '/cloud');
     expect(tester.takeException(), isNull);
   });
 }

@@ -4,6 +4,7 @@ import 'package:kanyingyin/modules/local/local_episode_info.dart';
 import 'package:kanyingyin/modules/local/local_file_item.dart';
 import 'package:kanyingyin/modules/local/media_location.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_episode_section.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_episode_title_resolver.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 import 'package:path/path.dart' as p;
@@ -47,6 +48,9 @@ class LocalMediaIndexItem {
   final TmdbMatchOrigin tmdbMatchOrigin;
   final int tmdbRuleVersion;
   final bool manualOverride;
+
+  /// 作品已确认，但当前文件的季集证据不足，展示时保留原名。
+  final bool episodeMatchPending;
   final String pathFingerprint;
   final int derivedMetadataVersion;
   final DateTime indexedAt;
@@ -85,6 +89,7 @@ class LocalMediaIndexItem {
     this.tmdbMatchOrigin = TmdbMatchOrigin.legacyUnknown,
     this.tmdbRuleVersion = 0,
     this.manualOverride = false,
+    this.episodeMatchPending = false,
     String? pathFingerprint,
     this.derivedMetadataVersion = currentDerivedMetadataVersion,
   })  : originalNames = List<String>.unmodifiable(originalNames),
@@ -141,7 +146,10 @@ class LocalMediaIndexItem {
     );
   }
 
-  factory LocalMediaIndexItem.fromJson(Map<String, dynamic> json) {
+  factory LocalMediaIndexItem.fromJson(
+    Map<String, dynamic> json, {
+    TmdbMetadata? sharedTmdb,
+  }) {
     MediaLocation readLocation(String key, String legacyKey) {
       final raw = json[key];
       if (raw is Map) {
@@ -174,7 +182,7 @@ class LocalMediaIndexItem {
       source: _asNullableString(json['source']),
       codec: _asNullableString(json['codec']),
       originalNames: _asStringList(json['originalNames']),
-      tmdb: _parseTmdb(json),
+      tmdb: sharedTmdb ?? _parseTmdb(json),
       tmdbIdentity: _asNullableString(json['tmdbIdentity']),
       titleLocked: json['titleLocked'] == true,
       posterLocked: json['posterLocked'] == true,
@@ -183,6 +191,7 @@ class LocalMediaIndexItem {
       tmdbMatchOrigin: _parseTmdbMatchOrigin(json['tmdbMatchOrigin']),
       tmdbRuleVersion: _asInt(json['tmdbRuleVersion']),
       manualOverride: json['manualOverride'] == true,
+      episodeMatchPending: json['episodeMatchPending'] == true,
       pathFingerprint: _asNullableString(json['pathFingerprint']) ??
           _fallbackFingerprint(
             json['path'] as String? ?? '',
@@ -195,7 +204,7 @@ class LocalMediaIndexItem {
     );
   }
 
-  Map<String, dynamic> toJson() {
+  Map<String, dynamic> toJson({bool includeTmdb = true}) {
     return {
       'location': location.toJson(),
       'path': path,
@@ -224,7 +233,7 @@ class LocalMediaIndexItem {
       if (source != null && source!.isNotEmpty) 'source': source,
       if (codec != null && codec!.isNotEmpty) 'codec': codec,
       if (originalNames.isNotEmpty) 'originalNames': originalNames,
-      if (tmdb != null) 'tmdb': tmdb!.toJson(),
+      if (includeTmdb && tmdb != null) 'tmdb': tmdb!.toJson(),
       if (tmdbIdentity != null && tmdbIdentity!.isNotEmpty)
         'tmdbIdentity': tmdbIdentity,
       if (titleLocked) 'titleLocked': true,
@@ -236,6 +245,7 @@ class LocalMediaIndexItem {
         'tmdbMatchOrigin': tmdbMatchOrigin.name,
       if (tmdbRuleVersion > 0) 'tmdbRuleVersion': tmdbRuleVersion,
       if (manualOverride) 'manualOverride': manualOverride,
+      if (episodeMatchPending) 'episodeMatchPending': true,
       'pathFingerprint': pathFingerprint,
       'derivedMetadataVersion': derivedMetadataVersion,
       'indexedAtMillis': indexedAt.millisecondsSinceEpoch,
@@ -244,11 +254,29 @@ class LocalMediaIndexItem {
 
   String get id => location.isFile ? normalizePath(path) : location.stableId;
 
+  String get episodeSourcePath =>
+      location.isFile ? path : p.join(seriesName, name);
+
   bool get hasCurrentDerivedMetadata =>
       derivedMetadataVersion >= currentDerivedMetadataVersion;
 
+  TmdbEpisodeSection? get episodeSection {
+    final metadata = tmdb;
+    if (episodeMatchPending ||
+        metadata == null ||
+        effectiveTmdbIdentity != 'tv:${metadata.id}') {
+      return null;
+    }
+    return TmdbEpisodeSection.displayFor(metadata, seasonNumber, episodeNumber);
+  }
+
+  int? get displaySeasonNumber => episodeSection?.seasonHint ?? seasonNumber;
+  int? get displayEpisodeNumber =>
+      episodeSection?.byEpisode[episodeNumber]?.ordinal ?? episodeNumber;
+
   String get displayTitle {
-    final info = episodeInfo;
+    if (episodeMatchPending) return name;
+    final info = displayEpisodeInfo;
     final originalTitle = info?.displayTitle ?? name;
     final episodeName = tmdbEpisodeName;
     if (episodeName == null || episodeName.trim().isEmpty) {
@@ -256,15 +284,16 @@ class LocalMediaIndexItem {
     }
     return const TmdbEpisodeTitleResolver().resolve(
       seriesTitle: tmdb?.title,
-      seasonNumber: seasonNumber,
-      episodeNumber: episodeNumber,
+      seasonNumber: displaySeasonNumber,
+      episodeNumber: displayEpisodeNumber,
       episodeName: episodeName,
       originalFileName: originalTitle,
     );
   }
 
   String get episodeDisplayTitle {
-    final info = episodeInfo;
+    if (episodeMatchPending) return name;
+    final info = displayEpisodeInfo;
     final title = tmdbEpisodeName?.trim();
     if (info == null || title == null || title.isEmpty) {
       return info?.displayTitle ?? name;
@@ -273,10 +302,11 @@ class LocalMediaIndexItem {
   }
 
   String playbackTitleFor(String sourceTitle) {
+    if (episodeMatchPending) return p.basenameWithoutExtension(name);
     return const TmdbEpisodeTitleResolver().resolve(
       seriesTitle: sourceTitle,
-      seasonNumber: seasonNumber,
-      episodeNumber: episodeNumber,
+      seasonNumber: displaySeasonNumber,
+      episodeNumber: displayEpisodeNumber,
       episodeName: tmdbEpisodeName ?? episodeTitle,
       originalFileName: p.basenameWithoutExtension(name),
     );
@@ -284,6 +314,7 @@ class LocalMediaIndexItem {
 
   /// TMDB 有逐集名称时只改变展示标题，不改变原始文件路径或播放身份。
   String? get tmdbEpisodeName {
+    if (episodeMatchPending) return null;
     final metadata = tmdb;
     final seasonNumber = this.seasonNumber;
     final episodeNumber = this.episodeNumber;
@@ -304,22 +335,56 @@ class LocalMediaIndexItem {
 
   bool get hasTmdbEpisodeTitle => tmdbEpisodeName != null;
 
+  bool get hasManualTmdbEdits =>
+      manualOverride ||
+      tmdbMatchOrigin == TmdbMatchOrigin.manual ||
+      titleLocked ||
+      posterLocked ||
+      overviewLocked;
+
+  /// 旧索引的匹配状态、身份和资料可能不齐全，任一存在都应保留原结果。
+  bool get canAutoScrapeTmdb =>
+      tmdb == null &&
+      effectiveTmdbIdentity == null &&
+      scrapeStatus != TmdbScrapeStatus.matched &&
+      !hasManualTmdbEdits;
+
+  bool get needsTmdbEpisodeHydration {
+    final metadata = tmdb;
+    if (metadata == null || metadata.mediaType != TmdbMediaType.tv) {
+      return false;
+    }
+    if (metadata.seasons.any((season) => season.needsRetry)) return true;
+    if (manualOverride && episodeNumber == null) return false;
+    if (episodeNumber == null && seasonNumber != 0) return false;
+    if (metadata.seasons.isEmpty) return true;
+    if (episodeMatchPending) return false;
+    if (seasonNumber == null) return !manualOverride;
+    return !hasTmdbEpisodeTitle;
+  }
+
   String get seriesKey {
     final normalizedSeries =
         seriesName.trim().isEmpty ? p.basename(parentPath) : seriesName.trim();
     final season = seasonNumber;
-    if (season != null && season > 0) {
+    if (season != null && season >= 0) {
       return '$normalizedSeries#S$season';
     }
     return normalizedSeries;
   }
 
-  LocalEpisodeInfo? get episodeInfo {
-    final episode = episodeNumber;
-    if (episode == null || episode <= 0) return null;
+  LocalEpisodeInfo? get episodeInfo =>
+      _episodeInfo(seasonNumber, episodeNumber);
+
+  LocalEpisodeInfo? get displayEpisodeInfo =>
+      _episodeInfo(displaySeasonNumber, displayEpisodeNumber);
+
+  LocalEpisodeInfo? _episodeInfo(int? season, int? episode) {
+    if (episode == null && season != 0) return null;
+    if (episode != null && episode <= 0) return null;
     return LocalEpisodeInfo(
       seriesName: seriesName,
-      seasonNumber: seasonNumber,
+      seasonNumber: season,
       episodeNumber: episode,
       episodeTitle: episodeTitle,
       releaseGroup: releaseGroup,
@@ -359,7 +424,7 @@ class LocalMediaIndexItem {
           : Duration(milliseconds: durationMillis!),
       videoWidth: videoWidth,
       videoHeight: videoHeight,
-      episodeInfo: episodeInfo,
+      episodeInfo: displayEpisodeInfo,
       releaseGroup: releaseGroup,
       resolution: resolution,
       source: source,
@@ -404,6 +469,7 @@ class LocalMediaIndexItem {
     TmdbMatchOrigin? tmdbMatchOrigin,
     int? tmdbRuleVersion,
     bool? manualOverride,
+    bool? episodeMatchPending,
     String? pathFingerprint,
     int? derivedMetadataVersion,
     DateTime? indexedAt,
@@ -447,6 +513,7 @@ class LocalMediaIndexItem {
       tmdbMatchOrigin: tmdbMatchOrigin ?? this.tmdbMatchOrigin,
       tmdbRuleVersion: tmdbRuleVersion ?? this.tmdbRuleVersion,
       manualOverride: manualOverride ?? this.manualOverride,
+      episodeMatchPending: episodeMatchPending ?? this.episodeMatchPending,
       pathFingerprint: pathFingerprint ?? this.pathFingerprint,
       derivedMetadataVersion:
           derivedMetadataVersion ?? this.derivedMetadataVersion,
@@ -458,6 +525,7 @@ class LocalMediaIndexItem {
     required int? seasonNumber,
     required int? episodeNumber,
     required bool manualOverride,
+    bool episodeMatchPending = false,
     TmdbMetadata? metadata,
     TmdbMatchOrigin? matchOrigin,
     String? seriesName,
@@ -498,6 +566,7 @@ class LocalMediaIndexItem {
       tmdbRuleVersion:
           metadata == null ? tmdbRuleVersion : currentTmdbRuleVersion,
       manualOverride: manualOverride,
+      episodeMatchPending: episodeMatchPending,
       pathFingerprint: pathFingerprint,
       derivedMetadataVersion: derivedMetadataVersion,
     );

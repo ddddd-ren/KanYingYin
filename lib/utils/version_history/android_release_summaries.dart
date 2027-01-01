@@ -1,6 +1,21 @@
 part of '../version_history.dart';
 
 /// Android 各正式版/测试版的命名更新说明常量，仅供 [versionHistoryForCurrent] 使用。
+const VersionHistory _androidTwelfthRelease = VersionHistory(
+  version: '1.0.16',
+  date: '2027-01-02',
+  changes: [
+    '新增「综艺」分类，可自动识别真人秀、脱口秀和访谈节目，也可以手动调整分类。',
+    '在「设置 → 网盘数据源」中可以添加 115 网盘。扫码授权需要已获批的 115 开放平台 AppID。',
+    '改进剧集识别，支持更多中日文集数写法，减少不同季度、正片和特别篇混在一起的情况。',
+    '可输入 TMDB ID 直接匹配影片。某一集资料有误时，可在选集页单独重新刮削，无需重新匹配整部剧。',
+    '手动匹配时可切换 TMDB 标准季度和剧集分组，方便核对长篇动漫的分季和集数。',
+    '新增 SUP 蓝光外挂字幕支持，改进 ASS 字幕匹配。播放网盘视频时，可直接选择字幕文件，也可关联字幕文件夹，按集数自动匹配。',
+    '未看完的影片可从详情页继续播放。观看历史会显示剩余时间和观看进度。',
+    '「外观设置」可预览浅色、深色和跟随系统的显示效果。',
+  ],
+);
+
 const VersionHistory _androidEleventhRelease = VersionHistory(
   version: '1.0.15',
   date: '2026-12-15',

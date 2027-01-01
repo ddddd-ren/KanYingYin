@@ -2,6 +2,7 @@ import 'package:kanyingyin/features/library/presentation/library_media_grid.dart
 import 'package:kanyingyin/features/library/application/media_card_info.dart';
 import 'package:kanyingyin/features/library/application/media_library_classification.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
+import 'package:kanyingyin/features/library/application/media_watch_state.dart';
 import 'package:kanyingyin/features/library/application/media_technical_badges.dart';
 import 'package:kanyingyin/modules/local/local_file_item.dart';
 import 'package:kanyingyin/modules/local/local_media_source.dart';
@@ -19,6 +20,7 @@ class LibraryMediaViewDataBuilder {
     String? networkCoverUrl,
     MediaLibrarySeries? librarySeries,
     MediaLibraryUserState? userState,
+    Map<String, MediaWatchState> watchStates = const {},
     MediaClassificationMode classificationMode =
         MediaClassificationMode.conservative,
   }) {
@@ -67,6 +69,13 @@ class LibraryMediaViewDataBuilder {
     );
     return LibraryMediaItemViewData(
       id: first.path,
+      watchProgress: posterWatchProgress(
+        watchStates,
+        group.episodes.map((item) => (
+              key: mediaWatchKey(localPath: item.path),
+              modified: item.modified,
+            )),
+      ),
       title: group.title,
       subtitle: group.subtitle,
       infoText: group.hasMultipleEpisodes
@@ -81,6 +90,7 @@ class LibraryMediaViewDataBuilder {
       scrapeLabel: scrapeLabel,
       unifiedSubtitle: unified.subtitle,
       unifiedDetails: unified.details,
+      posterSummary: unified.posterSummary,
       unifiedBadges: unified.badges,
       technicalBadges: technicalBadges,
       localCoverPath: group.cover,

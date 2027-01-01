@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/services/cloud/cloud_credential_store.dart';
 import 'package:kanyingyin/utils/storage.dart';
+import 'package:kanyingyin/services/cloud/cloud_source_path_scope.dart';
 import 'package:synchronized/synchronized.dart';
 
 abstract interface class CloudSourceStorage {
@@ -114,6 +115,23 @@ class CloudSourceRepository {
       if (source.id == sourceId) return source;
     }
     return null;
+  }
+
+  /// 扫描时核对旧挂载，保留同时发生的编辑、禁用或删除操作。
+  Future<CloudSource?> saveVerifiedRoots(
+      CloudSource scanned, List<String> roots) async {
+    var applied = false;
+    final updated = await updateSource(scanned.id, (current) {
+      if (!current.enabled ||
+          current.type != CloudSourceType.openList ||
+          current.baseUrl != scanned.baseUrl ||
+          CloudSourcePathScope.hasRootSelectionChanged(scanned, current)) {
+        return current;
+      }
+      applied = true;
+      return current.copyWith(openList115Roots: roots);
+    });
+    return applied ? updated : null;
   }
 
   Future<void> save(CloudSource source) => _mutationLock.synchronized(() async {

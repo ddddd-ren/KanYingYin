@@ -13,29 +13,33 @@ class TmdbMetadataMergePolicy {
     required double matchConfidence,
     Set<int> existingSeasons = const <int>{},
   }) {
+    if (existing?.id != fetched.id ||
+        existing?.mediaType != fetched.mediaType) {
+      existing = null;
+    }
     final preserveTitle =
         existing != null && (locks.title || !options.overwriteTitle);
     final preserveOverview =
         existing != null && (locks.overview || !options.overwriteOverview);
     final preservePoster =
         existing != null && (locks.poster || !options.overwritePoster);
-    final seasons = fetched.seasons
-        .where(
-          (season) =>
-              existingSeasons.isEmpty ||
-              existingSeasons.contains(season.seasonNumber),
-        )
-        .toList(growable: false)
-      ..sort(
-        (first, second) => first.seasonNumber.compareTo(second.seasonNumber),
-      );
-    final resolvedSeasons = _mergeSeasons(
-      seasons,
-      existing?.seasons ?? const <TmdbSeasonMetadata>[],
-      preservePosters: !options.fetchPoster || preservePoster,
-      scrapeEpisodeNames: options.scrapeEpisodeNames,
-      allowedSeasonNumbers: existingSeasons,
-    );
+    // existingSeasons 表示用户拥有的季，不能裁剪用于匹配的 TMDB 参考目录。
+    final previous = <int, TmdbSeasonMetadata>{
+      for (final season in existing?.seasons ?? const <TmdbSeasonMetadata>[])
+        season.seasonNumber: season,
+    };
+    final catalog = fetched.seasons.isEmpty ? previous.values : fetched.seasons;
+    final resolvedSeasons = <TmdbSeasonMetadata>[
+      if (fetched.mediaType == TmdbMediaType.tv)
+        for (final season in catalog)
+          if (season.seasonNumber >= 0)
+            mergeSeason(
+              season,
+              previous[season.seasonNumber],
+              preservePosters: !options.fetchPoster || preservePoster,
+              scrapeEpisodeNames: options.scrapeEpisodeNames,
+            ),
+    ]..sort((a, b) => a.seasonNumber.compareTo(b.seasonNumber));
 
     return TmdbMetadata(
       id: fetched.id,
@@ -45,6 +49,7 @@ class TmdbMetadataMergePolicy {
           preserveTitle ? existing.originalTitle : fetched.originalTitle,
       overview: preserveOverview ? existing.overview : fetched.overview,
       releaseDate: fetched.releaseDate,
+      originalLanguage: fetched.originalLanguage ?? existing?.originalLanguage,
       rating: fetched.rating ?? existing?.rating,
       aliases:
           _mergeStrings(existing?.aliases ?? const <String>[], fetched.aliases),
@@ -60,143 +65,114 @@ class TmdbMetadataMergePolicy {
       matchConfidence: matchConfidence,
       genres: fetched.genres,
       seasons: resolvedSeasons,
+      episodeGroups: fetched.episodeGroups.isNotEmpty
+          ? fetched.episodeGroups
+          : existing?.episodeGroups ?? const [],
+      cast: fetched.cast.isEmpty ? existing?.cast ?? const [] : fetched.cast,
+      directors: fetched.directors.isEmpty
+          ? existing?.directors ?? const []
+          : fetched.directors,
+      similar: fetched.similar.isEmpty
+          ? existing?.similar ?? const []
+          : fetched.similar,
       imageOverride: existing?.imageOverride ?? fetched.imageOverride,
     );
   }
 
-  List<TmdbSeasonMetadata> _mergeSeasons(
-    List<TmdbSeasonMetadata> fetched,
-    List<TmdbSeasonMetadata> existing, {
-    required bool preservePosters,
-    required bool scrapeEpisodeNames,
-    required Set<int> allowedSeasonNumbers,
-  }) {
-    final byNumber = <int, TmdbSeasonMetadata>{
-      for (final season in existing)
-        if (allowedSeasonNumbers.isEmpty ||
-            allowedSeasonNumbers.contains(season.seasonNumber))
-          season.seasonNumber: season,
-    };
-    for (final season in fetched) {
-      if (allowedSeasonNumbers.isNotEmpty &&
-          !allowedSeasonNumbers.contains(season.seasonNumber)) {
-        continue;
-      }
-      final previous = byNumber[season.seasonNumber];
-      if (previous == null) {
-        final episodes = _mergeEpisodes(
-          season.episodes,
-          const <TmdbEpisodeMetadata>[],
-          scrapeEpisodeNames: scrapeEpisodeNames,
-        );
-        byNumber[season.seasonNumber] = preservePosters
-            ? TmdbSeasonMetadata(
-                id: season.id,
-                seasonNumber: season.seasonNumber,
-                name: season.name,
-                episodeCount: season.episodeCount,
-                overview: season.overview,
-                airDate: season.airDate,
-                episodes: episodes,
-                imageOverride: season.imageOverride,
-              )
-            : season.copyWith(episodes: episodes);
-        continue;
-      }
-      byNumber[season.seasonNumber] = _mergeSeason(
-        season,
-        previous,
-        preservePosters: preservePosters,
-        scrapeEpisodeNames: scrapeEpisodeNames,
-      );
-    }
-    final result = byNumber.values.toList(growable: false)
-      ..sort(
-        (first, second) => first.seasonNumber.compareTo(second.seasonNumber),
-      );
-    return result;
-  }
-
-  TmdbSeasonMetadata _mergeSeason(
+  TmdbSeasonMetadata mergeSeason(
     TmdbSeasonMetadata fetched,
-    TmdbSeasonMetadata existing, {
-    required bool preservePosters,
-    required bool scrapeEpisodeNames,
+    TmdbSeasonMetadata? existing, {
+    bool preservePosters = false,
+    bool scrapeEpisodeNames = true,
   }) {
+    if (existing != null &&
+        (existing.seasonNumber != fetched.seasonNumber ||
+            _differentIds(existing.id, fetched.id))) {
+      existing = null;
+    }
+    if (existing == null && !preservePosters && scrapeEpisodeNames) {
+      return fetched;
+    }
+    final previousEpisodes =
+        existing?.episodes ?? const <TmdbEpisodeMetadata>[];
     final posterUrl = preservePosters
-        ? existing.posterUrl
-        : (fetched.posterUrl ?? existing.posterUrl);
-    final posterCachePath = preservePosters
-        ? existing.posterCachePath
-        : (fetched.posterCachePath ?? existing.posterCachePath);
+        ? existing?.posterUrl
+        : fetched.posterUrl ?? existing?.posterUrl;
     return TmdbSeasonMetadata(
-      id: fetched.id,
+      id: fetched.id > 0 ? fetched.id : existing?.id ?? 0,
       seasonNumber: fetched.seasonNumber,
-      name: existing.name.trim().isNotEmpty ? existing.name : fetched.name,
-      episodeCount: fetched.episodeCount > 0
+      name:
+          fetched.name.trim().isNotEmpty ? fetched.name : existing?.name ?? '',
+      aliases: _mergeStrings(fetched.aliases, existing?.aliases ?? const []),
+      needsRetry: fetched.needsRetry,
+      episodeCount: fetched.episodeCount > 0 || !fetched.needsRetry
           ? fetched.episodeCount
-          : existing.episodeCount,
-      overview: existing.overview?.trim().isNotEmpty == true
-          ? existing.overview
-          : fetched.overview,
-      airDate: existing.airDate?.trim().isNotEmpty == true
-          ? existing.airDate
-          : fetched.airDate,
+          : existing?.episodeCount ?? 0,
+      overview: fetched.overview ?? existing?.overview,
+      airDate: fetched.airDate ?? existing?.airDate,
       posterUrl: posterUrl,
-      posterCachePath: posterCachePath,
+      posterCachePath: preservePosters
+          ? existing?.posterCachePath
+          : fetched.posterCachePath ??
+              (existing?.posterUrl == posterUrl
+                  ? existing?.posterCachePath
+                  : null),
       episodes: _mergeEpisodes(
-        fetched.episodes,
-        existing.episodes,
+        fetched,
+        previousEpisodes,
         scrapeEpisodeNames: scrapeEpisodeNames,
       ),
-      imageOverride: existing.imageOverride.isEmpty
-          ? fetched.imageOverride
-          : existing.imageOverride,
+      imageOverride: existing != null && !existing.imageOverride.isEmpty
+          ? existing.imageOverride
+          : fetched.imageOverride,
     );
   }
 
   List<TmdbEpisodeMetadata> _mergeEpisodes(
-      List<TmdbEpisodeMetadata> fetched, List<TmdbEpisodeMetadata> existing,
-      {required bool scrapeEpisodeNames}) {
-    final byNumber = <int, TmdbEpisodeMetadata>{
-      for (final episode in existing) episode.episodeNumber: episode,
+    TmdbSeasonMetadata season,
+    List<TmdbEpisodeMetadata> existing, {
+    required bool scrapeEpisodeNames,
+  }) {
+    final byNumber = {for (final item in existing) item.episodeNumber: item};
+    // 完整响应可以删除 TMDB 已撤销的集，失败或摘要响应继续沿用旧资料。
+    final merged = <int, TmdbEpisodeMetadata>{
+      if (season.needsRetry || season.episodes.length < season.episodeCount)
+        ...byNumber,
     };
-    for (final episode in fetched) {
+    for (final episode in season.episodes) {
       final previous = byNumber[episode.episodeNumber];
-      if (previous == null) {
-        byNumber[episode.episodeNumber] = episode.copyWith(
-          name: scrapeEpisodeNames ? episode.name : '',
-        );
+      if (previous == null || _differentIds(previous.id, episode.id)) {
+        merged[episode.episodeNumber] = episode;
         continue;
       }
-      byNumber[episode.episodeNumber] = episode.copyWith(
-        name: scrapeEpisodeNames ? episode.name : '',
-        overview: previous.overview?.trim().isNotEmpty == true
-            ? previous.overview
-            : episode.overview,
-        airDate: previous.airDate?.trim().isNotEmpty == true
-            ? previous.airDate
-            : episode.airDate,
-        stillUrl: previous.stillUrl?.trim().isNotEmpty == true
-            ? previous.stillUrl
-            : episode.stillUrl,
+      merged[episode.episodeNumber] = episode.copyWith(
+        id: episode.id > 0 ? episode.id : previous.id,
+        name: episode.name.trim().isEmpty ? previous.name : episode.name,
+        aliases: _mergeStrings(episode.aliases, previous.aliases),
+        runtime: episode.runtime ?? previous.runtime,
+        overview: episode.overview ?? previous.overview,
+        airDate: episode.airDate ?? previous.airDate,
+        stillUrl: episode.stillUrl ?? previous.stillUrl,
         rating: episode.rating ?? previous.rating,
         imageOverride: previous.imageOverride.isEmpty
             ? episode.imageOverride
             : previous.imageOverride,
       );
     }
-    if (!scrapeEpisodeNames) {
-      for (final entry in byNumber.entries) {
-        byNumber[entry.key] = entry.value.copyWith(name: '');
-      }
-    }
-    final result = byNumber.values.toList(growable: false)
-      ..sort(
-        (first, second) => first.episodeNumber.compareTo(second.episodeNumber),
-      );
-    return result;
+    final result = merged.values.toList(growable: false)
+      ..sort((a, b) => a.episodeNumber.compareTo(b.episodeNumber));
+    if (scrapeEpisodeNames) return result;
+    // 设置只控制展示，匹配仍可使用别名核实原始文件。
+    return [
+      for (final episode in result)
+        episode.copyWith(
+          name: '',
+          aliases: _mergeStrings(episode.aliases, [episode.name]),
+        ),
+    ];
   }
+
+  bool _differentIds(int a, int b) => a > 0 && b > 0 && a != b;
 
   List<String> _mergeStrings(List<String> first, List<String> second) {
     final result = <String>[];

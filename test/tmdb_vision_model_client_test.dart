@@ -244,6 +244,36 @@ void main() {
     expect(result, isNull);
   });
 
+  test('AI 仅允许将高置信度的电视节目补充归入综艺', () async {
+    for (final (type, confidence, expected) in [
+      (TmdbMediaType.tv, 0.92, '综艺'),
+      (TmdbMediaType.tv, 0.5, null),
+      (TmdbMediaType.movie, 0.92, null),
+    ]) {
+      final adapter = _CaptureAdapter(jsonEncode({
+        'choices': [
+          {
+            'message': {'content': '{"category":"综艺","confidence":$confidence}'}
+          }
+        ]
+      }));
+      final result = await TmdbVisionModelClient(
+        dio: Dio()..httpClientAdapter = adapter,
+      ).classify(
+        config: const TmdbVisionModelConfig(
+          enabled: true,
+          baseUrl: 'https://llm.example.com/v1',
+          model: 'vision-model',
+        ),
+        apiKey: 'test',
+        title: '周末舞台',
+        mediaType: type,
+      );
+      expect(result?.category, expected);
+      expect(jsonEncode(adapter.options?.data), contains('综艺'));
+    }
+  });
+
   test('解析受限的 AI 主分类结果', () async {
     final adapter = _CaptureAdapter(
       jsonEncode(<String, Object?>{

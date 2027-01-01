@@ -433,7 +433,7 @@ void main() {
   });
 
   group('parseStoredThemeColor', () {
-    const fallback = Color(0xFF78A9D4);
+    const fallback = Color(0xFF9DCEFF);
 
     test('兼容默认值、十六进制字符串和整数', () {
       expect(parseStoredThemeColor(null), fallback);

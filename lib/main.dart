@@ -23,6 +23,7 @@ import 'package:kanyingyin/features/settings/application/typed_settings.dart'
 import 'package:provider/provider.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:kanyingyin/utils/logger.dart';
+import 'package:kanyingyin/utils/windows_startup_trace.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_credential_manager.dart';
 import 'package:kanyingyin/services/storage/storage_path_resolver.dart';
 import 'package:kanyingyin/services/storage/app_data_migration_service.dart';
@@ -30,6 +31,7 @@ import 'package:kanyingyin/services/storage/app_data_migration_service.dart';
 void main() {
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
+    if (detectAppPlatform().isWindows) WindowsStartupTrace.begin();
     _installGlobalErrorLogging();
     final sessionId = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
     AppLogger().i(
@@ -70,12 +72,26 @@ void _installGlobalErrorLogging() {
 }
 
 Future<void> _startApplication() async {
-  MediaKit.ensureInitialized();
   final capabilities = await loadAppPlatformCapabilities();
+  final desktopWindow = WindowsDesktopWindowPort();
   final bootstrap = AppBootstrap(
     capabilities: capabilities,
-    desktopWindow: const WindowsDesktopWindowPort(),
+    desktopWindow: desktopWindow,
   );
+  final isLowResolution =
+      capabilities.desktopShell && await Utils.isLowResolution();
+  if (capabilities.isWindows) {
+    // 先用系统标题栏显示同一个窗口，读取设置后再应用用户的标题栏偏好。
+    runApp(const WindowsStartupView());
+    try {
+      await WindowsStartupTrace.firstFrame();
+      await desktopWindow.initialize(
+          showWindowButtons: true, lowResolution: isLowResolution);
+    } on Object catch (error) {
+      AppLogger().w('启动窗口暂不可用，将在主页重试（${error.runtimeType}）');
+    }
+  }
+  MediaKit.ensureInitialized();
   late final TmdbCredentialManager tmdbCredentialManager;
   try {
     final storageResolver = await StoragePathResolver.load();
@@ -107,6 +123,7 @@ Future<void> _startApplication() async {
     final hivePath = StoragePathResolver.current!.hiveRoot.path;
     await Hive.initFlutter(hivePath);
     await GStorage.init(hivePath: hivePath);
+    WindowsStartupTrace.storageReady();
     tmdbCredentialManager = TmdbCredentialManager(
       store: SecureTmdbCredentialStore(),
       legacyReader: () =>
@@ -139,8 +156,6 @@ Future<void> _startApplication() async {
     SettingBoxKey.showWindowButton,
     defaultValue: false,
   );
-  final isLowResolution =
-      capabilities.desktopShell && await Utils.isLowResolution();
   Modular.setInitialRoute(resolveInitialRoute(
     platformRoute: PlatformDispatcher.instance.defaultRouteName,
     isAndroidTv: capabilities.isAndroidTv,
@@ -156,6 +171,7 @@ Future<void> _startApplication() async {
       ),
     ),
   );
+  WindowsStartupTrace.waitForWindow();
   await bootstrap.prepareWindow(
     showWindowButtons: showWindowButton,
     lowResolution: isLowResolution,

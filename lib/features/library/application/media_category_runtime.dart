@@ -26,6 +26,11 @@ export 'package:kanyingyin/services/cloud/cloud_media_library.dart'
         MediaLibraryVersionGroup,
         MediaSourceKind;
 
+String mediaCategoryPlaybackError(MediaSourceKind kind, Object error) =>
+    kind == MediaSourceKind.cloud
+        ? cloudPlaybackErrorMessage(error)
+        : '视频加载失败，请稍后重试';
+
 typedef MediaCategoryLibraryProvider = CloudMediaLibrary Function();
 typedef MediaCategoryEpisodeAction = Future<void> Function(
   MediaLibrarySeries series,
@@ -45,6 +50,7 @@ class MediaCategoryRuntime extends ChangeNotifier {
     required Future<void> Function() navigateToPlayer,
     MediaLibraryUserStateRepository? userStateRepository,
     this.includeUnavailable = false,
+    this.playbackResolver,
   })  : _localLibrary = localLibrary,
         _cloudLibrary = cloudLibrary,
         _playback = playback,
@@ -56,6 +62,7 @@ class MediaCategoryRuntime extends ChangeNotifier {
   }
 
   final bool includeUnavailable;
+  final CloudPlaybackResolver Function()? playbackResolver;
   final LocalLibraryPort _localLibrary;
   final CloudLibraryPort _cloudLibrary;
   final PlaybackPort _playback;
@@ -362,14 +369,18 @@ class MediaCategoryRuntime extends ChangeNotifier {
           ),
     ];
     if (targets.isEmpty) return false;
-    await _playback.openCloud(
-      seriesTitle: series.title,
-      workKey: series.seriesKey,
-      legacySeriesTitles: series.legacySeriesTitles,
-      targets: targets,
-      selectedStableId: episode.stableId,
-      resolver: CloudPlaybackResolver().resolve,
-    );
+    try {
+      await _playback.openCloud(
+        seriesTitle: series.title,
+        workKey: series.seriesKey,
+        legacySeriesTitles: series.legacySeriesTitles,
+        targets: targets,
+        selectedStableId: episode.stableId,
+        resolver: (playbackResolver?.call() ?? CloudPlaybackResolver()).resolve,
+      );
+    } on CloudPlaybackCancelled {
+      return false;
+    }
     return true;
   }
 }

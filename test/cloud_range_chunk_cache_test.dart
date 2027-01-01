@@ -37,6 +37,31 @@ void main() {
     if (await directory.exists()) await directory.delete(recursive: true);
   });
 
+  test('115 首尾小分段与中间分段无缝衔接，整除、余数和小文件均可跳转', () {
+    for (var length = 1; length < 100; length++) {
+      final layout = CloudRangeChunkCache(
+          directory: directory,
+          totalLength: length,
+          chunkSize: 16,
+          edgeSize: 2);
+      var offset = 0;
+      var index = 0;
+      while (offset < length) {
+        final range = layout.rangeAt(index);
+        expect(range.start, offset);
+        expect(layout.indexOf(range.start), index);
+        expect(layout.indexOf(range.endInclusive), index);
+        expect(range.length, inInclusiveRange(1, 16));
+        if (length > 32 && (offset == 0 || range.endInclusive == length - 1)) {
+          expect(range.length, 2);
+        }
+        index++;
+        offset = range.endInclusive + 1;
+      }
+      expect(offset, length);
+    }
+  });
+
   test('按分段边界加载且最后一段使用真实长度', () async {
     final first = await cache.acquire(1, loader);
     final last = await cache.acquire(9, loader);
@@ -182,6 +207,34 @@ void main() {
       throwsA(isA<StateError>()),
     );
   });
+
+  test('退出时仅重试短暂的文件共享冲突，不掩盖其他目录错误', () async {
+    final locked = _LockedDirectory(32);
+    final delayed = CloudRangeChunkCache(directory: locked, totalLength: 10);
+    await Future.wait([delayed.close(), delayed.close()]);
+    expect(locked.attempts, 2);
+    final denied = _LockedDirectory(5);
+    final blocked = CloudRangeChunkCache(directory: denied, totalLength: 10);
+    await expectLater(blocked.close(), throwsA(isA<FileSystemException>()));
+    expect(denied.attempts, 1);
+  });
+}
+
+class _LockedDirectory extends Fake implements Directory {
+  _LockedDirectory(this.code);
+  final int code;
+  int attempts = 0;
+
+  @override
+  Future<bool> exists() async => true;
+
+  @override
+  Future<Directory> delete({bool recursive = false}) async {
+    if (++attempts == 1) {
+      throw FileSystemException('测试目录', '', OSError('占用', code));
+    }
+    return this;
+  }
 }
 
 Future<List<int>> _read(

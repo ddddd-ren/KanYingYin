@@ -52,7 +52,9 @@ void main() {
         width: 640, textScale: 2, onOpenPath: (path) => openedPath = path);
     await tester.tap(find.text('备份与迁移'));
     expect(openedPath, '/settings/backup-migration');
-    await tester.scrollUntilVisible(find.text('关于'), 250);
+    await tester.scrollUntilVisible(find.text('关于').hitTestable(), 250);
+    await tester.pumpAndSettle();
+    expect(find.text('关于').hitTestable(), findsOneWidget);
     await tester.tap(find.text('关于'));
     expect(openedPath, '/settings/about/');
     expect(tester.takeException(), isNull);

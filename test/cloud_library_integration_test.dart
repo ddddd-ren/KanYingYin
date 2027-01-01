@@ -407,7 +407,7 @@ void main() {
       });
     });
 
-    test('同季度未匹配资源只对应一个同名 TMDB 作品时继承其分类卡片', () {
+    test('同季度未匹配资源不跨目录继承同名 TMDB 分类卡片', () {
       const title = '无职转生～到了异世界就拿出真本事～';
       final matched = _cloud(
         'openlist',
@@ -460,19 +460,19 @@ void main() {
         },
       );
 
-      expect(library.series, hasLength(1));
-      expect(library.series.single.title, '$title S02');
-      expect(library.series.single.tmdbPosterUrl, '/mushoku-season-2.jpg');
-      expect(
-        library.series.single.episodes.map((episode) => episode.remotePath),
-        containsAll(<String>[
-          '/无职转生第二季/无职转生 S02E01.mkv',
-          '/来自：BT磁力链下载/无职转生 S02E00.mkv',
-        ]),
-      );
+      expect(library.series, hasLength(2));
+      final known =
+          library.series.singleWhere((series) => series.tmdbMetadata != null);
+      expect(known.title, '$title S02');
+      expect(known.tmdbPosterUrl, '/mushoku-season-2.jpg');
+      expect(known.episodes.single.remotePath, matched.remotePath);
+      final pending =
+          library.series.singleWhere((series) => series.tmdbMetadata == null);
+      expect(pending.episodes.single.remotePath, unmatchedSpecial.remotePath);
+      expect(pending.tmdbPosterUrl, isNull);
     });
 
-    test('匹配电视剧的 S02E00 独立索引资源按路径季号并入第二季', () {
+    test('S02E00 独立资源保留路径季号且不继承其他目录的剧目', () {
       const title = '规则标题';
       final matched = _cloud(
         'openlist',
@@ -529,16 +529,12 @@ void main() {
         },
       );
 
-      expect(library.series, hasLength(1));
-      expect(library.series.single.title, '$title S02');
-      expect(library.series.single.episodes, hasLength(2));
-      expect(
-        library.series.single.episodes
-            .firstWhere(
-                (episode) => episode.remotePath == standalone.remotePath)
-            .seasonNumber,
-        2,
-      );
+      expect(library.series, hasLength(2));
+      final pending =
+          library.series.singleWhere((series) => series.tmdbMetadata == null);
+      expect(pending.episodes.single.remotePath, standalone.remotePath);
+      expect(pending.episodes.single.seasonNumber, 2);
+      expect(pending.tmdbPosterUrl, isNull);
     });
 
     test('同名标题对应多个 TMDB 作品时未匹配资源保持独立', () {

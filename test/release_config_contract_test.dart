@@ -30,14 +30,14 @@ void main() {
       currentReleaseNotes,
       contains(isPrerelease
           ? 'Android 手机测试版：$version ($buildNumber)'
-          : 'Android 正式版：1.0.15 (10015)'),
+          : 'Android 正式版：1.0.16 (10016)'),
     );
     for (final text in <String>[
       '版本',
-      if (!isPrerelease) '智能合集',
+      if (!isPrerelease) '115 网盘',
       isPrerelease ? 'Windows 测试版' : 'Windows 正式版',
       isPrerelease ? 'Android 手机测试版' : 'Android 正式版',
-      if (!isPrerelease) '设备同步',
+      if (!isPrerelease) '综艺',
       '不会修改',
     ]) {
       expect(currentReleaseNotes, contains(text));
@@ -76,7 +76,7 @@ void main() {
       updateDialogCopy,
       contains(isPrerelease
           ? 'Android 手机测试版：$version ($buildNumber)'
-          : 'Android 手机正式版：1.0.15 (10015)'),
+          : 'Android 手机正式版：1.0.16 (10016)'),
     );
     expect(versionHistory, contains("version: '$version'"));
     expect(gradle,
@@ -99,13 +99,14 @@ void main() {
         .allMatches(body)
         .map((match) => match.group(1));
     expect(headings, ['更新内容', 'Android 版本说明：', 'Windows 版本说明：', '下载包：']);
-    expect(body, contains('Android 应用版本：1.0.15（versionCode：10015）'));
+    expect(body, contains('Android 应用版本：1.0.16（versionCode：10016）'));
     expect(body, contains('Windows 应用及安装器版本：$version'));
-    expect(body, isNot(matches(RegExp('测试版|首次正式发布|Android TV|综合'))));
+    expect(
+        body, isNot(matches(RegExp('测试版|首次正式发布|Android TV|综合|调试中|资源搜索|磁力转存'))));
     final artifacts = [
       'KanYingYin-$version.exe',
-      'KanYingYin-1.0.15.apk',
-      'KanYingYin-1.0.15.aab',
+      'KanYingYin-1.0.16.apk',
+      'KanYingYin-1.0.16.aab',
     ];
     expect(
       RegExp(r'`(KanYingYin-[^`]+)`').allMatches(body).map((m) => m.group(1)),

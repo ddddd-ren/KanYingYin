@@ -22,7 +22,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: AdaptiveNavigationShell(
-          selectedIndex: 3,
+          selectedIndex: resolveNavigationIndex(defaultStartupPage),
           destinations: appNavigationDestinations,
           onDestinationSelected: (_) {},
           content: const Text('内容'),
@@ -38,6 +38,7 @@ void main() {
     expect(find.text('电影'), findsNothing);
     expect(find.text('动漫'), findsNothing);
     expect(find.text('电视剧'), findsNothing);
+    expect(find.text('综艺'), findsNothing);
     expect(find.text('分类'), findsOneWidget);
     expect(find.text('媒体库'), findsOneWidget);
     expect(find.text('网盘媒体库'), findsOneWidget);
@@ -46,6 +47,7 @@ void main() {
     expect(find.text('电影'), findsOneWidget);
     expect(find.text('动漫'), findsOneWidget);
     expect(find.text('电视剧'), findsOneWidget);
+    expect(find.text('综艺'), findsOneWidget);
     expect(
       find.byKey(const ValueKey<String>('mobile-safe-content')),
       findsOneWidget,

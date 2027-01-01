@@ -523,7 +523,7 @@ class LocalVideoController implements IVideoPageController {
         } catch (error) {
           await prepared.lease?.close();
           if (!_playbackOperations.isCurrent(requestToken)) return;
-          errorMessage = '播放器加载失败：$error';
+          errorMessage = cloudPlaybackErrorMessage(error);
           rethrow;
         } finally {
           if (_playbackOperations.isCurrent(requestToken)) loading = false;
@@ -587,7 +587,7 @@ class LocalVideoController implements IVideoPageController {
       errorMessage = null;
     } catch (error) {
       if (!_playbackOperations.isCurrent(requestToken)) return;
-      errorMessage = '网盘视频解析或加载失败：$error';
+      errorMessage = cloudPlaybackErrorMessage(error);
       rethrow;
     } finally {
       if (_playbackOperations.isCurrent(requestToken)) loading = false;
@@ -614,6 +614,7 @@ class LocalVideoController implements IVideoPageController {
       currentRoad: 0,
       mediaTitle: _cloudSeriesTitle,
       subtitlePath: resolved.subtitlePath,
+      cloudSubtitles: resolved.cloudSubtitles,
       subtitleDisplayName: target.subtitleDisplayName,
       subtitleStorageKey: target.subtitleOffsetKey,
       stableMediaKey: '${target.sourceId}|${target.stableId}',
@@ -624,6 +625,7 @@ class LocalVideoController implements IVideoPageController {
           'remote:${target.size ?? resolved.totalBytes ?? ''}:${target.modifiedAt?.microsecondsSinceEpoch ?? ''}',
       networkRoute: resolved.networkRoute,
       cloudProviderName: resolved.cloudProviderName,
+      cloudTarget: target,
       transport: resolved.transport,
       lease: resolved.lease,
       totalBytes: resolved.totalBytes,

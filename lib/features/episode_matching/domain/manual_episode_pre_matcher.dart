@@ -45,6 +45,8 @@ final class ManualEpisodePreMatcher {
     'video',
     'videos',
     '电视剧',
+    '综艺',
+    '綜藝',
     '剧集',
     '电视',
     '媒体库',
@@ -72,12 +74,16 @@ final class ManualEpisodePreMatcher {
     if (combined != null) {
       final seasonNumber = _readInt(combined, 'season');
       final episodeNumber = _readInt(combined, 'episode');
-      if (!_positive(seasonNumber) || !_positive(episodeNumber)) return null;
+      if (seasonNumber == null ||
+          seasonNumber < 0 ||
+          !_positive(episodeNumber)) {
+        return null;
+      }
       if (directorySeason != null && directorySeason != seasonNumber) {
         return null;
       }
       return ManualEpisodePreMatch(
-        seasonNumber: seasonNumber!,
+        seasonNumber: seasonNumber,
         episodeNumber: episodeNumber!,
       );
     }
@@ -86,9 +92,11 @@ final class ManualEpisodePreMatcher {
     if (episodeMatch == null) return null;
     final episodeNumber = _readInt(episodeMatch, 'episode');
     final seasonNumber = directorySeason ?? selectedSeasonNumber;
-    if (!_positive(seasonNumber) || !_positive(episodeNumber)) return null;
+    if (seasonNumber == null || seasonNumber < 0 || !_positive(episodeNumber)) {
+      return null;
+    }
     return ManualEpisodePreMatch(
-      seasonNumber: seasonNumber!,
+      seasonNumber: seasonNumber,
       episodeNumber: episodeNumber!,
     );
   }

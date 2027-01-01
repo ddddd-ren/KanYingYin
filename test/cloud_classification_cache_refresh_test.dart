@@ -4,6 +4,7 @@ import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_tree.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/modules/cloud/cloud_work_tmdb_record.dart';
+import 'package:kanyingyin/modules/local/tmdb_image_metadata.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resources_controller.dart';
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
@@ -15,6 +16,19 @@ import 'package:kanyingyin/services/cloud/cloud_media_tree_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_work_tmdb_coordinator.dart';
 
 void main() {
+  test('主动更换或清除海报后详情立即读取新图片', () async {
+    final fixture = await _Fixture.create();
+    addTearDown(fixture.dispose);
+    final controller = fixture.controller;
+    final old = controller.detailsFor(_video);
+    await controller.saveTmdbImageForItem(old,
+        kind: TmdbImageKind.poster, filePath: '/chosen.jpg');
+    expect(controller.detailsFor(_video).tmdbPosterUrl, '/chosen.jpg');
+    await controller.clearTmdbImageForItem(old, kind: TmdbImageKind.poster);
+    expect(controller.detailsFor(_video).tmdbPosterUrl, old.tmdbPosterUrl);
+    expect(controller.detailsFor(_video).tmdbId, old.tmdbId);
+  });
+
   test('重刮先刷新分类缓存再清除失效题材筛选', () async {
     final fixture = await _Fixture.create();
     addTearDown(fixture.dispose);

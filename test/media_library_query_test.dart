@@ -125,7 +125,7 @@ void main() {
     expect(query.categoriesForSeries(tv), const <String>['电视剧']);
   });
 
-  test('网盘电影剧集和动画类型可直接用于三个主入口筛选', () {
+  test('电影、动漫、电视剧和综艺各自筛选，不重复展示', () {
     final movie = _series(
       'quark',
       '网盘电影',
@@ -144,29 +144,33 @@ void main() {
       const <String>['剧情'],
       mediaType: TmdbMediaType.tv,
     );
+    final variety = _series('quark', '网盘综艺', const ['真人秀', '喜剧'],
+        mediaType: TmdbMediaType.tv);
+    final works = [movie, anime, tv, variety];
     const query = MediaLibraryQuery();
 
     expect(
       query.apply(
-        series: <MediaLibrarySeries>[movie, anime, tv],
+        series: works,
         selectedCategories: const <String>{'电影'},
       ).map((item) => item.title),
       const <String>['网盘电影'],
     );
     expect(
       query.apply(
-        series: <MediaLibrarySeries>[movie, anime, tv],
+        series: works,
         selectedCategories: const <String>{'动漫'},
       ).map((item) => item.title),
       const <String>['网盘动画'],
     );
     expect(
       query.apply(
-        series: <MediaLibrarySeries>[movie, anime, tv],
+        series: works,
         selectedCategories: const <String>{'电视剧'},
       ).map((item) => item.title),
       const <String>['网盘电视剧'],
     );
+    expect(query.apply(series: works, selectedCategories: {'综艺'}), [variety]);
   });
 
   test('主分类入口不受同名自定义标签影响', () {

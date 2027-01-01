@@ -1,5 +1,6 @@
 import 'package:kanyingyin/services/media_name_analyzer.dart';
 import 'package:kanyingyin/modules/media/media_name_analysis.dart';
+import 'package:kanyingyin/services/cloud/cloud_video_info.dart';
 
 enum MediaTechnicalBadgeKind {
   resolution,
@@ -26,6 +27,50 @@ class MediaTechnicalBadge {
 
 class MediaTechnicalBadgeResolver {
   const MediaTechnicalBadgeResolver();
+
+  /// 播放器没有提供的字段继续按发行名识别，不能从视频参数推断 WEB-DL 等来源。
+  List<MediaTechnicalBadge> withMeasurement(
+      List<MediaTechnicalBadge> named, CloudVideoInfo info) {
+    final replaced = {
+      if (info.hasDimensions) MediaTechnicalBadgeKind.resolution,
+      if (info.codec != null) MediaTechnicalBadgeKind.codec,
+      if (info.bitDepth != null) MediaTechnicalBadgeKind.bitDepth,
+      if (info.range != null) ...[
+        MediaTechnicalBadgeKind.dolbyVision,
+        MediaTechnicalBadgeKind.hdr,
+      ],
+    };
+    final dimensions = (info.width, info.height);
+    return [
+      if (info.hasDimensions)
+        MediaTechnicalBadge(
+          switch (dimensions) {
+            (7680, 4320) => '8K',
+            (1280, 720) => '720P',
+            _ => _fromDimensions(info.width, info.height) ??
+                '${info.width}×${info.height}',
+          },
+          MediaTechnicalBadgeKind.resolution,
+        ),
+      if (info.codec != null)
+        MediaTechnicalBadge(info.codec!, MediaTechnicalBadgeKind.codec),
+      if (info.bitDepth != null)
+        MediaTechnicalBadge(
+            '${info.bitDepth}bit', MediaTechnicalBadgeKind.bitDepth),
+      if (info.range == CloudVideoRange.dolbyVision)
+        const MediaTechnicalBadge('杜比视界', MediaTechnicalBadgeKind.dolbyVision),
+      if (info.range == CloudVideoRange.hdr)
+        const MediaTechnicalBadge('HDR', MediaTechnicalBadgeKind.hdr),
+      if (info.hasAac == true)
+        const MediaTechnicalBadge('AAC', MediaTechnicalBadgeKind.audio),
+      for (final badge in named)
+        if (!replaced.contains(badge.kind) &&
+            !(info.hasAac != null &&
+                badge.kind == MediaTechnicalBadgeKind.audio &&
+                badge.label == 'AAC'))
+          badge,
+    ];
+  }
 
   List<MediaTechnicalBadge> resolve({
     required Iterable<String> names,
@@ -118,7 +163,13 @@ class MediaTechnicalBadgeResolver {
           '杜比全景声',
           MediaTechnicalBadgeKind.dolbyAtmos,
         ),
-      ..._posterAudioBadges(audio),
+      ..._posterAudioBadges([
+        ...audio,
+        if (RegExp(r'(?<![A-Za-z0-9])AAC[1-8]\.[01](?![A-Za-z0-9])',
+                caseSensitive: false)
+            .hasMatch(combined))
+          'AAC',
+      ]),
       ..._posterSubtitleBadges(subtitles),
     ];
   }
@@ -260,10 +311,11 @@ class MediaTechnicalBadgeResolver {
 
   List<MediaTechnicalBadge> _posterAudioBadges(Iterable<String> values) {
     final labels = values
-        .where((value) => RegExp(r'^(?:TrueHD|DTS|DTS-HD|LPCM|FLAC|DDP)',
+        .map((value) => value.trim())
+        .where((value) => RegExp(r'^(?:TrueHD|DTS|DTS-HD|LPCM|FLAC|DDP|AAC$)',
                 caseSensitive: false)
             .hasMatch(value))
-        .map((value) => value.trim())
+        .map((value) => value.toUpperCase() == 'AAC' ? 'AAC' : value)
         .toSet();
     return labels
         .map((value) =>

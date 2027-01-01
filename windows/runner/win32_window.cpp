@@ -4,6 +4,7 @@
 #include <flutter_windows.h>
 
 #include "resource.h"
+#include "fullscreen_utils.h"
 
 namespace {
 
@@ -179,7 +180,14 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
+    case FullscreenUtils::kFrameReadyMessage:
+      FullscreenUtils::OnFrameReady(hwnd, wparam);
+      return 0;
+    case FullscreenUtils::kFrameMessage:
+      FullscreenUtils::OnFrame(hwnd, wparam);
+      return 0;
     case WM_DESTROY:
+      FullscreenUtils::OnWindowDestroyed(hwnd);
       window_handle_ = nullptr;
       Destroy();
       if (quit_on_close_) {
@@ -200,9 +208,13 @@ Win32Window::MessageHandler(HWND hwnd,
     case WM_SIZE: {
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {
-        // Size and position the child window.
-        MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
-                   rect.bottom - rect.top, TRUE);
+        RECT child{};
+        if (!::GetClientRect(child_content_, &child) || !::EqualRect(&rect, &child)) {
+          // 只提交新尺寸，让系统合并重绘，避免逐帧同步刷新 Flutter 子窗口。
+          ::SetWindowPos(child_content_, nullptr, 0, 0, rect.right - rect.left,
+                         rect.bottom - rect.top,
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+        }
       }
       return 0;
     }

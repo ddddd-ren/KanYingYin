@@ -105,7 +105,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, '搜索 TMDB'));
     await tester.pump();
 
-    expect(find.text('请输入搜索词'), findsOneWidget);
+    expect(find.text('请输入搜索词或 TMDB ID'), findsOneWidget);
     expect(searchCalls, 0);
   });
 

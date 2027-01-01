@@ -540,15 +540,14 @@ class LocalMediaIndexer
     final retainedFiltered = <LocalMediaIndexItem>[];
     for (final id in filteredEntries.keys) {
       final old = previous.remove(id);
-      if (old != null) {
-        retainedFiltered.add(old.copyWith(
-          size: filteredEntries[id]!.size,
-          modified: filteredEntries[id]!.modified,
-        ));
+      if (old != null && _isSameEntry(old, filteredEntries[id]!)) {
+        retainedFiltered.add(old);
       }
     }
     final currentMoveSignatureCounts = <String, int>{};
+    final currentIds = <String>{};
     for (final located in files) {
+      currentIds.add(_entryId(located.entry));
       final signature = _moveSignature(
         located.entry.size,
         located.entry.modified,
@@ -629,17 +628,18 @@ class LocalMediaIndexer
             indexed.add(await _metadataRefresher.refreshItem(
               oldItem,
               indexedAt: DateTime.now(),
+              scanSession: subtitleSession,
             ));
             updatedCount++;
           } else {
+            final coverPath = oldItem.posterLocked ? null : located.coverPath;
             final companionChanged = entry.location.isDocument &&
                 ((located.subtitlePath != null &&
                         located.subtitlePath != oldItem.subtitlePath) ||
-                    (located.coverPath != null &&
-                        located.coverPath != oldItem.cover));
+                    (coverPath != null && coverPath != oldItem.cover));
             indexed.add(oldItem.copyWith(
               subtitlePath: located.subtitlePath,
-              cover: located.coverPath,
+              cover: coverPath,
               indexedAt: DateTime.now(),
             ));
             if (companionChanged) {
@@ -653,7 +653,8 @@ class LocalMediaIndexer
         final moveCandidate = oldItem == null
             ? _uniqueMoveCandidate(
                 entry,
-                remaining: previous.values,
+                remaining: previous.values
+                    .where((item) => !currentIds.contains(item.id)),
                 currentSignatureCounts: currentMoveSignatureCounts,
               )
             : null;
@@ -677,7 +678,7 @@ class LocalMediaIndexer
         final documentMediaInfo = entry.location.isDocument && enrichMediaInfo
             ? await _mediaProbe.probe(entry.location.value)
             : null;
-        var documentCover = located.coverPath ?? oldItem?.cover;
+        var documentCover = located.coverPath;
         if (entry.location.isDocument &&
             documentCover == null &&
             generateThumbnails) {
@@ -691,7 +692,6 @@ class LocalMediaIndexer
                 entry,
                 subtitleSession: subtitleSession,
                 sourceLocation: sourceLocation,
-                oldItem: oldItem,
                 episodeInfo: effectiveEpisodeInfo,
                 seriesNameOverride: _standaloneRootTitle(
                   entry,
@@ -719,30 +719,17 @@ class LocalMediaIndexer
                 source: episodeInfo?.source,
                 codec: episodeInfo?.codec,
                 cover: documentCover,
-                subtitlePath: located.subtitlePath ?? oldItem?.subtitlePath,
-                durationMillis: documentMediaInfo?.duration?.inMilliseconds ??
-                    oldItem?.durationMillis,
-                videoWidth: documentMediaInfo?.width ?? oldItem?.videoWidth,
-                videoHeight: documentMediaInfo?.height ?? oldItem?.videoHeight,
+                subtitlePath: located.subtitlePath,
+                durationMillis: documentMediaInfo?.duration?.inMilliseconds,
+                videoWidth: documentMediaInfo?.width,
+                videoHeight: documentMediaInfo?.height,
                 pathFingerprint: _entryFingerprint(entry),
                 indexedAt: DateTime.now(),
               );
-        final resolvedItem = item.copyWith(
-          releaseGroup: oldItem?.manualOverride == true
-              ? oldItem?.releaseGroup
-              : episodeInfo?.releaseGroup,
-          resolution: oldItem?.manualOverride == true
-              ? oldItem?.resolution
-              : episodeInfo?.resolution,
-          source: oldItem?.manualOverride == true
-              ? oldItem?.source
-              : episodeInfo?.source,
-          codec: oldItem?.manualOverride == true
-              ? oldItem?.codec
-              : episodeInfo?.codec,
-          seriesName: seriesTitleOverride ?? item.seriesName,
-          manualOverride: oldItem?.manualOverride ?? false,
-        );
+        // 先用当前文件独立判断身份，旧手动季集和技术信息只能在确认后继承。
+        final resolvedItem = seriesTitleOverride == null
+            ? item
+            : item.copyWith(seriesName: seriesTitleOverride);
         final canMigrate = moveCandidate != null &&
             _mediaInfoCompatible(moveCandidate, resolvedItem);
         if (canMigrate) {
@@ -750,10 +737,10 @@ class LocalMediaIndexer
           mediaIdAliases[moveCandidate.id] = resolvedItem.id;
         }
         final inheritedFrom = oldItem ?? (canMigrate ? moveCandidate : null);
-        final allowLogicalRename = inheritedFrom == moveCandidate;
         final canInherit = inheritedFrom != null &&
-            (allowLogicalRename ||
-                _logicalIdentityMatches(resolvedItem, inheritedFrom));
+            (canMigrate ||
+                _mediaInfoCompatible(inheritedFrom, resolvedItem) &&
+                    _logicalIdentityMatches(resolvedItem, inheritedFrom));
         indexed.add(canInherit
             ? _inheritTrustedState(resolvedItem, inheritedFrom)
             : resolvedItem);
@@ -815,6 +802,7 @@ class LocalMediaIndexer
       [...indexed, ...retainedFiltered],
       fingerprints: directoryFingerprints,
       mediaIdAliases: mediaIdAliases,
+      isCancelled: isCancelled,
     );
     if (!committed || isCancelled?.call() == true) {
       return LocalMediaIndexResult(
@@ -890,7 +878,6 @@ class LocalMediaIndexer
     LocalMediaEntry entry, {
     required LocalSubtitleScanSession subtitleSession,
     required MediaLocation sourceLocation,
-    required LocalMediaIndexItem? oldItem,
     required LocalEpisodeInfo? episodeInfo,
     String? seriesNameOverride,
     required bool enrichMediaInfo,
@@ -916,11 +903,10 @@ class LocalMediaIndexer
         file.path,
         scanSession: subtitleSession,
       ),
-      episodeInfo:
-          oldItem?.manualOverride == true ? oldItem?.episodeInfo : episodeInfo,
-      duration: mediaInfo?.duration ?? oldItem?.toFileItem().duration,
-      videoWidth: mediaInfo?.width ?? oldItem?.videoWidth,
-      videoHeight: mediaInfo?.height ?? oldItem?.videoHeight,
+      episodeInfo: episodeInfo,
+      duration: mediaInfo?.duration,
+      videoWidth: mediaInfo?.width,
+      videoHeight: mediaInfo?.height,
     );
     if (seriesNameOverride == null || seriesNameOverride.isEmpty) {
       return indexed;
@@ -1057,10 +1043,16 @@ class LocalMediaIndexer
     LocalMediaIndexItem current,
     LocalMediaIndexItem previous,
   ) {
-    if (previous.manualOverride) return true;
-    final currentEpisode =
+    if (current.id == previous.id &&
+        current.name == previous.name &&
+        current.size == previous.size &&
+        current.modified.millisecondsSinceEpoch ==
+            previous.modified.millisecondsSinceEpoch) {
+      return true;
+    }
+    final currentEpisode = current.seasonNumber == 0 ||
         (current.seasonNumber ?? 0) > 0 && (current.episodeNumber ?? 0) > 0;
-    final previousEpisode =
+    final previousEpisode = previous.seasonNumber == 0 ||
         (previous.seasonNumber ?? 0) > 0 && (previous.episodeNumber ?? 0) > 0;
     if (currentEpisode != previousEpisode ||
         _normalizeSeries(current.seriesName) !=
@@ -1080,18 +1072,19 @@ class LocalMediaIndexer
     LocalMediaIndexItem previous,
   ) {
     var inherited = current;
-    if (previous.manualOverride) {
+    if (!previous.canAutoScrapeTmdb || previous.episodeMatchPending) {
       inherited = inherited.withEpisodeMapping(
         seriesName: previous.seriesName,
         seasonNumber: previous.seasonNumber,
         episodeNumber: previous.episodeNumber,
-        manualOverride: true,
-        metadata: previous.tmdb,
-        matchOrigin: previous.tmdbMatchOrigin,
+        manualOverride: previous.manualOverride,
       );
     }
     return inherited.copyWith(
-      cover: current.cover ?? previous.cover,
+      cover: previous.posterLocked
+          ? previous.cover ?? current.cover
+          : current.cover ?? previous.cover,
+      episodeTitle: !previous.canAutoScrapeTmdb ? previous.episodeTitle : null,
       subtitlePath: current.subtitlePath ?? previous.subtitlePath,
       durationMillis: current.durationMillis ?? previous.durationMillis,
       videoWidth: current.videoWidth ?? previous.videoWidth,
@@ -1113,6 +1106,7 @@ class LocalMediaIndexer
       tmdbMatchOrigin: previous.tmdbMatchOrigin,
       tmdbRuleVersion: previous.tmdbRuleVersion,
       manualOverride: previous.manualOverride,
+      episodeMatchPending: previous.episodeMatchPending,
     );
   }
 

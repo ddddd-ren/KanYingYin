@@ -93,11 +93,24 @@ class LibraryVersionIndex {
   String scopeFor(MediaLibrarySeries series) => _scopes.putIfAbsent(
         series,
         () =>
-            _trustedIdentity(series) ??
+            trustedIdentity(series) ??
             jsonEncode([series.sourceKind.name, series.sourceId, series.key]),
       );
 
-  static String? _trustedIdentity(MediaLibrarySeries series) {
+  String? preferredFor(
+      MediaLibrarySeries series, String? Function(String) read) {
+    final scope = scopeFor(series);
+    final current = read(scope);
+    if (current != null || !scope.startsWith('tmdb:tv:')) return current;
+    // 旧版按整部剧保存偏好，仅在当前季确实包含该版本时沿用。
+    final legacy = read('tmdb:tv:${series.tmdbMetadata!.id}');
+    if (legacy == null) return null;
+    return optionsFor(series).any((option) => option.key == legacy)
+        ? legacy
+        : null;
+  }
+
+  static String? trustedIdentity(MediaLibrarySeries series) {
     final metadata = series.tmdbMetadata;
     if (metadata == null ||
         metadata.id <= 0 ||
@@ -109,23 +122,68 @@ class LibraryVersionIndex {
       return null;
     }
     for (final episode in series.episodes) {
-      final item = episode.localItem?.tmdb;
-      if (item != null &&
-          (item.id != metadata.id || item.mediaType != metadata.mediaType)) {
+      final local = episode.localItem;
+      if (local == null) continue;
+      final item = local.tmdb;
+      if (local.episodeMatchPending ||
+          local.effectiveTmdbIdentity !=
+              '${metadata.mediaType.name}:${metadata.id}' ||
+          (item != null &&
+              (item.id != metadata.id ||
+                  item.mediaType != metadata.mediaType ||
+                  !item.matchConfidence.isFinite ||
+                  item.matchConfidence < .8 ||
+                  item.matchConfidence > 1))) {
         return null;
       }
     }
-    return 'tmdb:${metadata.mediaType.name}:${metadata.id}';
+    final identity = 'tmdb:${metadata.mediaType.name}:${metadata.id}';
+    if (metadata.mediaType != TmdbMediaType.tv) return identity;
+    final seasons = <int>{};
+    final arrangements = <String?>{};
+    for (final episode in series.episodes) {
+      final season = episode.seasonNumber;
+      if (season == null || season < 0) return null;
+      seasons.add(season);
+      arrangements.add(episode.episodeSection?.displayKey);
+    }
+    if (seasons.isEmpty || arrangements.length != 1) return null;
+    final section = arrangements.single;
+    final suffix = section == null ? '' : ':section:$section';
+    return '$identity:seasons:${(seasons.toList()..sort()).join(',')}$suffix';
   }
 
   List<LibraryVersion> optionsFor(MediaLibrarySeries original) {
     final matches = _byScope[scopeFor(original)] ?? const [];
+    final episodes = original.tmdbMetadata?.mediaType == TmdbMediaType.tv
+        ? _episodeNumbers(original.episodes).toSet()
+        : null;
     return [
       ..._versions.putIfAbsent(original, () => versionsOf(original)),
       for (final other in matches)
         if (other.key != original.key || other.sourceId != original.sourceId)
-          ..._versions.putIfAbsent(other, () => versionsOf(other)),
+          for (final version
+              in _versions.putIfAbsent(other, () => versionsOf(other)))
+            if (episodes == null ||
+                _episodeNumbers(version.episodes).any(episodes.contains))
+              version,
     ];
+  }
+
+  // 互补目录和从其他版本借来的集数都不能证明存在另一份同集文件。
+  static Iterable<(int, int)> _episodeNumbers(
+      Iterable<MediaLibraryEpisode> episodes) sync* {
+    for (final episode in episodes) {
+      final season = episode.seasonNumber;
+      final number = episode.episodeNumber;
+      if (season != null &&
+          season >= 0 &&
+          number != null &&
+          number > 0 &&
+          episode.sharedFromVersionLabel == null) {
+        yield (season, number);
+      }
+    }
   }
 
   static List<LibraryVersion> versionsOf(MediaLibrarySeries series) {
@@ -140,7 +198,7 @@ class LibraryVersionIndex {
     if (episodes.length > 1 &&
         (series.mediaType ?? series.tmdbMetadata?.mediaType) ==
             TmdbMediaType.movie &&
-        _trustedIdentity(series) != null) {
+        trustedIdentity(series) != null) {
       return [
         for (final episode in episodes)
           LibraryVersion(
@@ -152,13 +210,20 @@ class LibraryVersionIndex {
       ];
     }
     // 已确认同季同集有多个发行规格时才拆分，避免普通剧集因为单集画质变化被切开。
-    if (episodes.length > 1 && series.sourceKind == MediaSourceKind.local) {
+    if (episodes.length > 1 &&
+        series.sourceKind == MediaSourceKind.local &&
+        series.tmdbMetadata?.mediaType == TmdbMediaType.tv &&
+        trustedIdentity(series) != null) {
       final seen = <(int, int), String>{};
       final groups = <String, List<MediaLibraryEpisode>>{};
-      var hasVariants = false;
+      final proven = <String>{};
+      final multipleSeasons = episodes.any(
+        (episode) => episode.seasonNumber != episodes.first.seasonNumber,
+      );
       for (final episode in episodes) {
         final local = episode.localItem;
         final profile = jsonEncode([
+          if (multipleSeasons) episode.seasonNumber,
           local?.parentPath,
           local?.releaseGroup,
           local?.resolution,
@@ -167,14 +232,20 @@ class LibraryVersionIndex {
         groups.putIfAbsent(profile, () => []).add(episode);
         final season = episode.seasonNumber;
         final number = episode.episodeNumber;
-        if (season == null || number == null || season <= 0 || number <= 0) {
+        if (season == null ||
+            number == null ||
+            season < 0 ||
+            number <= 0 ||
+            episode.sharedFromVersionLabel != null) {
           continue;
         }
-        if (seen.putIfAbsent((season, number), () => profile) != profile) {
-          hasVariants = true;
+        final previous = seen.putIfAbsent((season, number), () => profile);
+        if (previous != profile) {
+          proven.addAll([previous, profile]);
         }
       }
-      if (hasVariants) {
+      // 不把独立存放的互补集或未知集单列为版本，也不猜测它们属于哪一套。
+      if (proven.length > 1 && proven.length == groups.length) {
         return [
           for (final group in groups.entries)
             LibraryVersion(

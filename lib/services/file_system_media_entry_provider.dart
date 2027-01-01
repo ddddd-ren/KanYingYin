@@ -18,27 +18,31 @@ class FileSystemMediaEntryProvider implements LocalMediaEntryProvider {
 
   @override
   Future<List<LocalMediaEntry>> listChildren(
-    MediaLocation directory,
-  ) async {
+    MediaLocation directory, {
+    bool Function()? isCancelled,
+  }) =>
+      streamChildren(directory, isCancelled: isCancelled).toList();
+
+  Stream<LocalMediaEntry> streamChildren(
+    MediaLocation directory, {
+    bool Function()? isCancelled,
+  }) async* {
     if (!supports(directory)) {
       throw const FileSystemException('不支持该媒体位置');
     }
-    final entries = <LocalMediaEntry>[];
     await for (final entity in Directory(directory.value).list(
       followLinks: false,
     )) {
+      if (isCancelled?.call() == true) break;
       if (entity is Link) continue;
       final stat = await entity.stat();
-      entries.add(
-        LocalMediaEntry(
-          location: MediaLocation.file(entity.path),
-          name: p.basename(entity.path),
-          isDirectory: entity is Directory,
-          size: entity is File ? stat.size : 0,
-          modified: stat.modified,
-        ),
+      yield LocalMediaEntry(
+        location: MediaLocation.file(entity.path),
+        name: p.basename(entity.path),
+        isDirectory: entity is Directory,
+        size: entity is File ? stat.size : 0,
+        modified: stat.modified,
       );
     }
-    return entries;
   }
 }

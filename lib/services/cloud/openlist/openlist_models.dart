@@ -4,11 +4,13 @@ class OpenListFile {
   const OpenListFile({
     required this.entry,
     this.rawUrl,
+    this.provider = '',
     this.headers = const <String, String>{},
   });
 
   final CloudFileEntry entry;
   final Uri? rawUrl;
+  final String provider;
   final Map<String, String> headers;
 
   factory OpenListFile.fromJson(
@@ -29,10 +31,13 @@ class OpenListFile {
         isDirectory: json['is_dir'] == true,
       ),
       rawUrl: rawUrl.isEmpty ? null : Uri.tryParse(rawUrl),
+      provider: _string(json['provider']),
       headers: headerValue is Map
-          ? headerValue.map(
-              (key, value) => MapEntry(key.toString(), value.toString()),
-            )
+          ? <String, String>{
+              for (final item in headerValue.entries)
+                if (item.key is String && item.value is String)
+                  item.key as String: item.value as String,
+            }
           : const <String, String>{},
     );
   }
@@ -60,11 +65,15 @@ class OpenListListPage {
     required String parentPath,
   }) {
     final content = json['content'];
+    if (content == null && json['total'] == 0) {
+      return const OpenListListPage(files: [], total: 0);
+    }
     if (content is! List || json['total'] is! num) {
       throw const FormatException('OpenList 列表结构不兼容');
     }
     return OpenListListPage(
-      files: content.whereType<Map<Object?, Object?>>().map((item) {
+      files: content.map((item) {
+        if (item is! Map) throw const FormatException();
         final data = Map<String, dynamic>.from(item);
         return OpenListFile.fromJson(
           data,
@@ -78,6 +87,9 @@ class OpenListListPage {
   static String _string(Object? value) => value is String ? value : '';
 
   static String _joinPath(String parent, String name) {
+    if (name.isEmpty || name == '.' || name == '..' || name.contains('/')) {
+      throw const FormatException();
+    }
     final segments = <String>[
       ...parent.trim().split('/').where((part) => part.isNotEmpty),
       ...name.split('/').where((part) => part.isNotEmpty),

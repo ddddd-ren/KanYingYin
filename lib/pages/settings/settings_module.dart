@@ -1,5 +1,8 @@
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_ai_search_assist.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
+import 'package:kanyingyin/features/episode_matching/application/episode_repair_service.dart';
+import 'package:kanyingyin/features/episode_matching/presentation/episode_repair_page.dart';
 import 'package:kanyingyin/modules/cloud/cloud_resource_tmdb_record.dart';
 import 'package:kanyingyin/modules/cloud/cloud_work_tmdb_record.dart';
 import 'package:kanyingyin/repositories/cloud_resource_tmdb_repository.dart';
@@ -37,12 +40,14 @@ import 'package:kanyingyin/pages/cloud/openlist_source_editor.dart';
 import 'package:kanyingyin/pages/cloud/quark/quark_source_editor.dart';
 import 'package:kanyingyin/pages/cloud/quark/quark_share_import_page.dart';
 import 'package:kanyingyin/pages/cloud/baidu/baidu_source_editor.dart';
+import 'package:kanyingyin/pages/cloud/p115/p115_source_editor.dart';
 import 'package:kanyingyin/pages/cloud/xunlei/xunlei_source_editor.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/pages/local/local_controller.dart';
 import 'package:kanyingyin/providers/cloud_library_controller.dart';
 import 'package:kanyingyin/services/cloud/cloud_source_root_refresh_coordinator.dart';
 import 'package:kanyingyin/services/cloud/cloud_credential_store.dart';
+import 'package:kanyingyin/services/cloud/cloud_source_badge.dart';
 import 'package:kanyingyin/services/media_recognition_settings.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_api_key_provider.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_credential_manager.dart';
@@ -54,6 +59,12 @@ import 'package:kanyingyin/features/tv_pairing/application/tv_pairing_file_impor
 import 'package:kanyingyin/features/tv_pairing/presentation/tv_pairing_page.dart';
 import 'package:kanyingyin/features/configuration_transfer/application/configuration_importer.dart';
 
+final _settingsTransition = CustomTransition(
+  transitionBuilder: SettingsMotion.pageTransition,
+  transitionDuration: SettingsMotion.pageDuration,
+  reverseTransitionDuration: SettingsMotion.pageDuration,
+);
+
 void _child(
   RouteManager r,
   String path, {
@@ -62,8 +73,8 @@ void _child(
   r.child(
     path,
     child: child,
-    transition: TransitionType.rightToLeftWithFade,
-    duration: SettingsMotion.pageDuration,
+    transition: TransitionType.custom,
+    customTransition: _settingsTransition,
   );
 }
 
@@ -146,14 +157,32 @@ class SettingsModule extends Module {
     r.module(
       "/about",
       module: AboutModule(),
-      transition: TransitionType.rightToLeftWithFade,
-      duration: SettingsMotion.pageDuration,
+      transition: TransitionType.custom,
+      customTransition: _settingsTransition,
     );
     _child(
       r,
       "/tmdb/transfer",
       child: (_) => ScrapedMetadataTransferPage(
         service: Modular.get<ScrapedMetadataTransferService>(),
+      ),
+    );
+    _child(
+      r,
+      "/tmdb/episode-repair",
+      child: (_) => EpisodeRepairPage(
+        service: Modular.get<EpisodeRepairService>(),
+        onApplied: (result) async {
+          final local = Modular.get<LocalController>();
+          if (result.local > 0) local.reloadLocalLibraryIndex();
+          if (result.cloud > 0) {
+            await Future.wait([
+              local.reloadCloudLibraryIndex(throwOnFailure: true),
+              Modular.get<CloudResourcesController>()
+                  .reloadSourcesAndSnapshot(),
+            ]);
+          }
+        },
       ),
     );
     _child(
@@ -165,6 +194,9 @@ class SettingsModule extends Module {
         apiKeyProvider: Modular.get<TmdbApiKeyProvider>(),
         visionCredentials: Modular.get<TmdbVisionModelCredentials>(),
         onVisionSettingsSaved: _refreshAiMatching,
+        onOpenEpisodeRepair: () =>
+            Modular.to.pushNamed('/settings/tmdb/episode-repair'),
+        clientRegistry: Modular.get<TmdbClientContextRegistry>(),
       ),
     );
     _child(
@@ -247,6 +279,11 @@ class SettingsModule extends Module {
       "/cloud-sources/openlist/edit",
       child: (_) => OpenListSourceEditorPage(
         controller: Modular.get<CloudLibraryController>(),
+        onSourceChanged:
+            Modular.get<CloudSourceRootRefreshCoordinator>().reloadSources,
+        connection: r.args.data is CloudConnection
+            ? r.args.data as CloudConnection
+            : null,
         onRootSelectionChanged:
             Modular.get<CloudSourceRootRefreshCoordinator>().refreshSource,
         source: r.args.data is CloudSource ? r.args.data as CloudSource : null,
@@ -257,6 +294,17 @@ class SettingsModule extends Module {
       "/cloud-sources/quark/edit",
       child: (_) => QuarkSourceEditorPage(
         controller: Modular.get<CloudLibraryController>(),
+        onRootSelectionChanged:
+            Modular.get<CloudSourceRootRefreshCoordinator>().refreshSource,
+        source: r.args.data is CloudSource ? r.args.data as CloudSource : null,
+      ),
+    );
+    _child(
+      r,
+      "/cloud-sources/115/edit",
+      child: (_) => P115SourceEditorPage(
+        controller: Modular.get<CloudLibraryController>(),
+        credentialStore: Modular.get<CloudCredentialStore>(),
         onRootSelectionChanged:
             Modular.get<CloudSourceRootRefreshCoordinator>().refreshSource,
         source: r.args.data is CloudSource ? r.args.data as CloudSource : null,
@@ -299,6 +347,8 @@ class SettingsModule extends Module {
       "/cloud-sources/edit",
       child: (_) => OpenListSourceEditorPage(
         controller: Modular.get<CloudLibraryController>(),
+        onSourceChanged:
+            Modular.get<CloudSourceRootRefreshCoordinator>().reloadSources,
         onRootSelectionChanged:
             Modular.get<CloudSourceRootRefreshCoordinator>().refreshSource,
         source: r.args.data is CloudSource ? r.args.data as CloudSource : null,

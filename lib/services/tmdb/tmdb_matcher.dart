@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 
 class TmdbMatchResult {
   final TmdbMetadata? best;
@@ -133,7 +134,9 @@ class TmdbMatcher {
         ranked.any(
           (candidate) => candidate.metadata.mediaType == TmdbMediaType.tv,
         );
-    final hasTitleEvidence = best.titleMatched || best.titleSimilarity >= 0.78;
+    final hasTitleEvidence =
+        (best.titleMatched || best.titleSimilarity >= 0.78) &&
+            !(seasonEvidence && TmdbScrapeSubject.isEpisodeLabel(queryTitle));
     final conservativeTypeBoundary = mixedTypes && !seasonEvidence;
     final requiredLead = best.aliasMatched ? minimumLead * 0.75 : minimumLead;
     return TmdbRankedResult(
@@ -198,7 +201,10 @@ class TmdbMatcher {
       }
     }
 
-    final typeMatched = expectedTypes.contains(candidate.mediaType);
+    final typeMatched = expectedTypes.contains(candidate.mediaType) &&
+        !(seasonEvidence &&
+            expectedTypes.contains(TmdbMediaType.tv) &&
+            candidate.mediaType == TmdbMediaType.movie);
     score += typeMatched ? 0.14 : -0.50;
     final seasonEvidenceMatched =
         seasonEvidence && candidate.mediaType == TmdbMediaType.tv;
@@ -259,7 +265,7 @@ class TmdbMatcher {
   String _normalize(String value) {
     return value
         .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9\u4e00-\u9fff]'), '');
+        .replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
   }
 
   double _similarity(String query, String candidate) {
@@ -279,15 +285,16 @@ class TmdbMatcher {
   }
 
   Set<String> _tokens(String value) {
-    return RegExp(r'[a-z0-9]+|[\u4e00-\u9fff]')
+    return RegExp(r'[a-z0-9]+|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]')
         .allMatches(value)
         .map((match) => match.group(0)!)
         .toSet();
   }
 
   double _cjkSimilarity(String query, String candidate) {
-    final queryCjk = query.replaceAll(RegExp(r'[^\u4e00-\u9fff]'), '');
-    final candidateCjk = candidate.replaceAll(RegExp(r'[^\u4e00-\u9fff]'), '');
+    final separator = RegExp(r'[^\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]');
+    final queryCjk = query.replaceAll(separator, '');
+    final candidateCjk = candidate.replaceAll(separator, '');
     if (queryCjk.isEmpty || candidateCjk.isEmpty) return 0;
     var longest = 0;
     for (var start = 0; start < queryCjk.length; start++) {

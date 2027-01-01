@@ -66,12 +66,13 @@ void main() {
     expect(merged.backdropUrl, '/old-backdrop.jpg');
   });
 
-  test('只保留媒体库实际存在的季度并按季度号排序', () {
+  test('本地目录只有部分季度时仍保留特别篇和全季参考资料', () {
     final fetched = _metadata(
       title: '三体',
       type: TmdbMediaType.tv,
       seasons: <TmdbSeasonMetadata>[
         _season(3, '/s3.jpg'),
+        _season(0, '/s0.jpg'),
         _season(1, '/s1.jpg'),
         _season(2, '/s2.jpg'),
       ],
@@ -86,8 +87,54 @@ void main() {
 
     expect(
       merged.seasons.map((season) => season.seasonNumber),
-      <int>[1, 3],
+      <int>[0, 1, 2, 3],
     );
+  });
+
+  test('切换作品或媒体类型时隔离旧别名、图片、季集和人员资料', () {
+    final old = _metadata(
+      title: '旧作',
+      type: TmdbMediaType.tv,
+      seasons: [
+        _season(1, '/old.jpg', episodes: [_episode(1, '旧集')])
+      ],
+    ).copyWith(
+      aliases: ['旧别名'],
+      imageOverride: const TmdbImageOverride(poster: '/old.jpg'),
+      cast: const [TmdbPersonMetadata(id: 1, name: '旧演员')],
+    );
+    for (final type in TmdbMediaType.values) {
+      final fetched = TmdbMetadata(
+        id: type == TmdbMediaType.tv ? 2 : 1,
+        mediaType: type,
+        title: '新作',
+        language: 'zh-CN',
+        matchedAt: DateTime.utc(2026),
+        matchConfidence: 1,
+      );
+      final merged = mergePolicy.merge(
+        existing: old,
+        fetched: fetched,
+        options: const TmdbScrapeOptions.defaults(),
+        matchConfidence: 1,
+      );
+      expect(merged, fetched);
+    }
+  });
+
+  test('同一季缺集时保留旧资料，TMDB 更换单集 ID 后不继承旧集信息', () {
+    final old = _season(1, null, episodes: [
+      _episode(1, '旧集').copyWith(aliases: ['old'], runtime: 33),
+      _episode(2, '已保存的集'),
+    ]);
+    final fresh = _season(1, null, episodes: [
+      const TmdbEpisodeMetadata(id: 99, episodeNumber: 1, name: '新集'),
+    ]).copyWith(needsRetry: true);
+    final merged = mergePolicy.mergeSeason(fresh, old);
+    expect(merged.episodes.first.aliases, isEmpty);
+    expect(merged.episodes.first.runtime, isNull);
+    expect(merged.episodes.last.name, '已保存的集');
+    expect(merged.needsRetry, isTrue);
   });
 
   test('电视剧优先季度海报且缺失时回退作品海报', () {
@@ -285,6 +332,7 @@ void main() {
     );
 
     expect(merged.seasons.single.episodes.single.name, isEmpty);
+    expect(merged.seasons.single.episodes.single.aliases, ['死而复生']);
   });
 
   test('首次刮削关闭逐集名称时不写入 TMDB 集名', () {

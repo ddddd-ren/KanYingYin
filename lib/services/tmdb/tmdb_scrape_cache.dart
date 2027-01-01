@@ -46,11 +46,12 @@ class TmdbScrapeCache {
   /// 当前正在加载的请求数量，主要用于诊断和测试。
   int get inFlightCount => _inFlight.length;
 
-  /// 获取缓存值；同一键的并发加载只执行一次。
+  /// 获取缓存值；同一键的并发加载只执行一次。读写时都检查资料是否仍可复用。
   Future<T> getOrLoad<T>(
     String key,
     Future<T> Function() loader, {
     TmdbScrapeCacheKind? kind,
+    bool Function(T value)? cacheIf,
   }) {
     final normalizedKey = key.trim();
     if (normalizedKey.isEmpty) {
@@ -59,7 +60,8 @@ class TmdbScrapeCache {
 
     final cached = _entries.remove(normalizedKey);
     if (cached != null) {
-      if (_now().isBefore(cached.expiresAt)) {
+      if (_now().isBefore(cached.expiresAt) &&
+          (cacheIf?.call(cached.value as T) ?? true)) {
         // 移除后重新插入，使 LinkedHashMap 的首项始终是最久未访问项。
         _entries[normalizedKey] = cached;
         return Future<T>.value(cached.value as T);
@@ -74,7 +76,7 @@ class TmdbScrapeCache {
     final generation = _generation;
     late final Future<Object?> shared;
     shared = Future<T>.sync(loader).then<Object?>((value) {
-      if (generation == _generation) {
+      if (generation == _generation && (cacheIf?.call(value) ?? true)) {
         _store(
           normalizedKey,
           value,

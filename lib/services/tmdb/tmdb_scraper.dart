@@ -84,7 +84,8 @@ class TmdbScraper {
         best.metadata.mediaType,
         language: language,
       );
-      final metadata = details.copyWith(matchConfidence: best.score);
+      final hydrated = await engine.hydrateSeasons(details, language: language);
+      final metadata = hydrated.copyWith(matchConfidence: best.score);
       await repository.save(mediaKey, metadata);
       return TmdbScrapeResult(
         status: TmdbScrapeStatus.matched,

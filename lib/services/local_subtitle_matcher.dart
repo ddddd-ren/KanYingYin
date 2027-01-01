@@ -20,6 +20,7 @@ class LocalSubtitleMatcher {
     '.ass',
     '.ssa',
     '.srt',
+    '.sup',
     '.vtt',
   };
 
@@ -148,7 +149,12 @@ class LocalSubtitleMatcher {
     final videoEpisode = _episodeParser.parse(videoEpisodePath);
     final subtitleEpisode = _episodeParser.parse(subtitlePath);
     if (videoEpisode == null || subtitleEpisode == null) return false;
-    if (subtitleEpisode.episodeNumber != videoEpisode.episodeNumber) {
+    if (videoEpisode.episodeNumber == null ||
+        subtitleEpisode.episodeNumber != videoEpisode.episodeNumber) {
+      return false;
+    }
+    if ((videoEpisode.seasonNumber == 0) !=
+        (subtitleEpisode.seasonNumber == 0)) {
       return false;
     }
     if (videoEpisode.seasonNumber != null &&

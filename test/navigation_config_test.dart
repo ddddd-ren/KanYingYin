@@ -1,24 +1,35 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kanyingyin/core/app_version.dart';
+import 'package:kanyingyin/features/library/application/media_library_category.dart';
+import 'package:kanyingyin/features/library/media_category_module.dart';
 import 'package:kanyingyin/pages/navigation/navigation_config.dart';
 import 'package:kanyingyin/pages/settings/settings_module.dart';
 
 void main() {
   test('navigation config drives startup page validation', () {
+    final allowSearch =
+        Platform.isWindows && AppVersion.current.startsWith('2.');
+    expect(resourceSearchAvailable, allowSearch);
+    if (!allowSearch) {
+      expect(navigationIndexForStartupPage('/tab/resource-search/'), -1);
+    }
     expect(appNavigationDestinations.map((item) => item.label), [
       '电影',
       '动漫',
       '电视剧',
+      '综艺',
       '媒体库',
       '网盘媒体库',
+      if (allowSearch) '资源搜索',
       '我的片库',
       '观看历史',
       '设置',
     ]);
     expect(
-      appNavigationDestinations.take(3).map((item) => item.path),
-      const <String>['/movies', '/anime', '/tv-series'],
+      appNavigationDestinations.take(4).map((item) => item.path),
+      const <String>['/movies', '/anime', '/tv-series', '/variety'],
     );
     expect(
       appNavigationDestinations
@@ -28,14 +39,20 @@ void main() {
     );
     expect(isValidStartupPage('/tab/popular/'), isFalse);
     expect(isValidStartupPage('/tab/cloud/'), isTrue);
+    expect(isValidStartupPage('/tab/variety/'), isFalse);
     expect(isValidStartupPage('/tab/my-library/'), isFalse);
+    expect(isValidStartupPage('/tab/resource-search/'), isFalse);
     expect(isValidStartupPage('/tab/local/'), isTrue);
     final removedLegacyPath = '/tab/${'tv'}${'box'}/movie/';
     expect(isValidStartupPage(removedLegacyPath), isFalse);
-    expect(navigationIndexForStartupPage('/tab/local/'), 3);
-    expect(resolveNavigationIndex('/tab/local/'), 3);
-    expect(resolveNavigationIndex('/tab/removed/'), 3);
-    expect(resolveNavigationIndex(null), 3);
+    expect(resolveNavigationIndex('/tab/variety/'), 3);
+    final variety = appNavigationDestinations[3].moduleBuilder();
+    expect((variety as MediaCategoryModule).category,
+        MediaLibraryCategory.variety);
+    expect(navigationIndexForStartupPage('/tab/local/'), 4);
+    expect(resolveNavigationIndex('/tab/local/'), 4);
+    expect(resolveNavigationIndex('/tab/removed/'), 4);
+    expect(resolveNavigationIndex(null), 4);
     expect(defaultStartupPage, '/tab/local/');
   });
 
@@ -149,7 +166,7 @@ void main() {
         r'onRootSelectionChanged:\s*Modular\.get<'
         r'CloudSourceRootRefreshCoordinator>\(\)\.refreshSource',
       ).allMatches(settingsModule),
-      hasLength(5),
+      hasLength(6),
     );
   });
 

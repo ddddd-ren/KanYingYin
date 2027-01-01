@@ -30,12 +30,17 @@ Future<void> scrapeLocalEpisode({
   if (!context.mounted) return;
   final messenger = ScaffoldMessenger.of(context);
   if (result.status == TmdbScrapeStatus.matched) {
+    final updated = controller.localLibraryItems
+        .where((item) => item.id == episode.id)
+        .firstOrNull;
     messenger.showSnackBar(SnackBar(
-      content: Text(result.posterDownloadFailures > 0
-          ? '此集 TMDB 信息已更新，封面下载失败'
-          : result.isolatedItemIds.isEmpty
-              ? '此集 TMDB 信息已更新'
-              : '此集已更新，其他人工确认剧集未修改'),
+      content: Text(updated?.episodeMatchPending == true
+          ? '作品已匹配，季集待确认，已保留原文件名'
+          : result.posterDownloadFailures > 0
+              ? '此集 TMDB 信息已更新，封面下载失败'
+              : result.isolatedItemIds.isEmpty
+                  ? '此集 TMDB 信息已更新'
+                  : '此集已更新，其他人工确认剧集未修改'),
     ));
     return;
   }
@@ -70,13 +75,14 @@ Future<void> openLocalEpisodeTmdbDialog({
       context: context,
       builder: (_) => TmdbMatchDialog<TmdbScrapeResult>(
         title: reassignSeriesName ? '更正此集归属' : '手动匹配此集',
-        safetyText: '仅更新看影音中的此集资料，不会修改本地文件',
+        safetyText: '同目录下可确认属于同剧同季的文件也会更新资料，原文件保持原样。',
         draft: draft,
         initialOptions: controller.tmdbScrapeOptions,
         onSearch: (request) => controller.searchLocalTmdbItem(
           episode.id,
           TmdbPreparedSearchRequest(
             queryTitle: request.queryTitle,
+            queryTmdbId: request.queryTmdbId,
             queryYear: request.queryYear,
             mediaTypeMode: request.mediaTypeMode,
             options: request.options,
@@ -93,12 +99,20 @@ Future<void> openLocalEpisodeTmdbDialog({
       ),
     );
     if (!context.mounted || selected == null) return;
+    if (selected.status != TmdbScrapeStatus.matched) {
+      throw selected.error ?? StateError('此集资料已变化，请重新匹配');
+    }
+    final updated = controller.localLibraryItems
+        .where((item) => item.id == episode.id)
+        .firstOrNull;
     messenger.showSnackBar(SnackBar(
-      content: Text(selected.posterDownloadFailures > 0
-          ? '此集已保存匹配，封面下载失败'
-          : reassignSeriesName
-              ? '此集归属已更正'
-              : '此集匹配已保存'),
+      content: Text(updated?.episodeMatchPending == true
+          ? '作品已匹配，请通过“匹配剧集”确认季集'
+          : selected.posterDownloadFailures > 0
+              ? '此集已保存匹配，封面下载失败'
+              : reassignSeriesName
+                  ? '此集归属已更正'
+                  : '此集匹配已保存'),
     ));
   } on Object catch (error) {
     if (!context.mounted) return;

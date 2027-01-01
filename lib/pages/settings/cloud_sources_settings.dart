@@ -6,6 +6,7 @@ import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
 import 'package:kanyingyin/providers/cloud_library_controller.dart';
+import 'package:kanyingyin/services/cloud/cloud_source_badge.dart';
 
 class CloudSourcesSettingsPage extends StatefulWidget {
   const CloudSourcesSettingsPage({
@@ -100,7 +101,7 @@ class _CloudSourcesSettingsPageState extends State<CloudSourcesSettingsPage> {
     final capabilities = widget.capabilities ?? detectAppPlatform();
     return KSettingsScaffold(
       title: '网盘数据源',
-      description: '管理个人夸克、百度、迅雷与 OpenList 网盘媒体来源；OpenList 功能仍在调试。',
+      description: '管理个人网盘和 OpenList 连接。各来源分别保存账号和媒体目录。',
       body: _controller.loading
           ? ListView.builder(
               padding: const EdgeInsets.all(24),
@@ -133,11 +134,18 @@ class _CloudSourcesSettingsPageState extends State<CloudSourcesSettingsPage> {
                 if (!capabilities.isAndroidTv)
                   for (final source in _controller.sources)
                     ListTile(
-                      leading: const Icon(Icons.cloud_outlined),
+                      leading: Icon(switch (source.connection) {
+                        CloudConnection.local => Icons.computer,
+                        CloudConnection.server => Icons.dns_outlined,
+                        CloudConnection.official => Icons.cloud_outlined,
+                      }),
                       title: Text(source.name),
                       subtitle: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          if (source.type == CloudSourceType.openList)
+                            Text(
+                                '${source.connection.label}${source.enabled ? '' : ' · 已停用'}'),
                           Text(_safeDisplayUrl(source.baseUrl)),
                           Text(_scanSummary(source)),
                         ],
@@ -156,17 +164,17 @@ class _CloudSourcesSettingsPageState extends State<CloudSourcesSettingsPage> {
                               ),
                             ),
                           IconButton(
-                            tooltip: '扫描数据源',
+                            tooltip: _controller.isScanningSource(source.id)
+                                ? '停止扫描'
+                                : '扫描数据源',
                             icon: _controller.isScanningSource(source.id)
                                 ? const Icon(Icons.stop_circle_outlined)
                                 : const Icon(Icons.manage_search_outlined),
-                            onPressed: _controller.deleting
+                            onPressed: _controller.deleting || !source.enabled
                                 ? null
                                 : _controller.isScanningSource(source.id)
                                     ? () => _controller.cancelScan(source.id)
-                                    : _controller.scanningSourceId != null
-                                        ? null
-                                        : () => _scan(source.id),
+                                    : () => _scan(source.id),
                           ),
                           IconButton(
                             tooltip: '删除数据源',
@@ -196,27 +204,34 @@ class _CloudSourcesSettingsPageState extends State<CloudSourcesSettingsPage> {
                 if (!capabilities.isAndroidTv)
                   Align(
                     alignment: Alignment.centerRight,
-                    child: PopupMenuButton<CloudSourceType>(
-                      onSelected: (type) => Modular.to.pushNamed(
-                        _editorRoute(type),
+                    child: PopupMenuButton<(CloudSourceType, CloudConnection?)>(
+                      onSelected: (choice) => Modular.to.pushNamed(
+                        _editorRoute(choice.$1),
+                        arguments: choice.$2,
                       ),
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(
-                          value: CloudSourceType.openList,
-                          child: Text('添加 OpenList（调试中）'),
-                        ),
-                        PopupMenuItem(
-                          value: CloudSourceType.quark,
-                          child: Text('添加夸克网盘'),
-                        ),
-                        PopupMenuItem(
-                          value: CloudSourceType.baidu,
-                          child: Text('添加百度网盘'),
-                        ),
-                        PopupMenuItem(
-                          value: CloudSourceType.xunlei,
-                          child: Text('添加迅雷网盘'),
-                        ),
+                      itemBuilder: (_) => [
+                        for (final entry in const {
+                          CloudSourceType.quark: '夸克网盘',
+                          CloudSourceType.p115: '115 网盘',
+                          CloudSourceType.baidu: '百度网盘',
+                          CloudSourceType.xunlei: '迅雷网盘',
+                        }.entries)
+                          PopupMenuItem(
+                              value: (entry.key, null),
+                              child: Text(
+                                  '添加${entry.key == CloudSourceType.p115 ? ' ' : ''}${entry.value}')),
+                        if (capabilities.isWindows)
+                          for (final connection in [
+                            CloudConnection.local,
+                            CloudConnection.server
+                          ])
+                            PopupMenuItem(
+                                value: (CloudSourceType.openList, connection),
+                                child: Text('添加${connection.label}'))
+                        else
+                          const PopupMenuItem(
+                              value: (CloudSourceType.openList, null),
+                              child: Text('添加 OpenList')),
                       ],
                       child: const Padding(
                         padding:
@@ -310,6 +325,7 @@ class _CloudSourcesSettingsPageState extends State<CloudSourcesSettingsPage> {
         CloudSourceType.quark => '/settings/cloud-sources/quark/edit',
         CloudSourceType.baidu => '/settings/cloud-sources/baidu/edit',
         CloudSourceType.xunlei => '/settings/cloud-sources/xunlei/edit',
+        CloudSourceType.p115 => '/settings/cloud-sources/115/edit',
       };
 }
 
@@ -326,7 +342,7 @@ class CloudSourceTypePickerPage extends StatelessWidget {
               tiles: <Widget>[
                 KSettingsTile<void>.navigation(
                   leading: const Icon(Icons.cloud_outlined),
-                  title: const Text('添加 OpenList（调试中）'),
+                  title: const Text('添加 OpenList'),
                   onPressed: (_) => Modular.to
                       .pushNamed('/settings/cloud-sources/openlist/edit'),
                 ),

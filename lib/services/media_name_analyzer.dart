@@ -1,7 +1,10 @@
 import 'package:kanyingyin/modules/media/media_name_analysis.dart';
+import 'package:kanyingyin/services/episode_name_parser.dart';
 
 class MediaNameAnalyzer {
   const MediaNameAnalyzer();
+
+  static const _episodeNameParser = EpisodeNameParser();
 
   static final RegExp _advertisementPattern = RegExp(
     r'更多.*(?:资源|访问)|全网搜索|防走失|神秘入口|请访问|'
@@ -42,8 +45,15 @@ class MediaNameAnalyzer {
     caseSensitive: false,
     unicode: true,
   );
+  static final directorySeasonPattern = RegExp(
+    r'(?<![a-z0-9])(?:season|s)[ ._-]*(\d{1,2})(?![a-z0-9])|'
+    r'第\s*([零〇一二两三四五六七八九十百\d]+)\s*[季部]',
+    caseSensitive: false,
+  );
   static final RegExp _chineseEpisodePattern = RegExp(
-    r'第\s*(\d{1,3})(?:\s*[-~至]\s*(\d{1,3}))?\s*[话話集]',
+    r'第\s*([零〇一二两三四五六七八九十\d]{1,4})'
+    r'(?:\s*[-~至]\s*([零〇一二两三四五六七八九十\d]{1,4}))?'
+    r'\s*[话話集幕]',
     caseSensitive: false,
     unicode: true,
   );
@@ -67,9 +77,14 @@ class MediaNameAnalyzer {
     r'^(.+?[A-Za-z\u3400-\u9FFF])(\d{2})$',
     unicode: true,
   );
+  static const _dimensions =
+      r'\d{3,4}\s*[x×]\s*\d{3,4}|\d{3,4}[pi](?:\d{2,3})?';
+  static final RegExp _videoDimensions = RegExp(
+    '(?<![a-z0-9])(?:$_dimensions)(?![a-z0-9])',
+    caseSensitive: false,
+  );
   static final RegExp _resolutionPattern = RegExp(
-    r'(?<![A-Za-z0-9])(360p|480p|576p|720p|1080p|1440p|2160p|4K|8K|UHD|'
-    r'3840\s*[x×]\s*2160|2160\s*[x×]\s*3840)(?![A-Za-z0-9])',
+    '(?<![a-z0-9])($_dimensions|4K|8K|UHD)(?![a-z0-9])',
     caseSensitive: false,
   );
   static final RegExp _sourcePattern = RegExp(
@@ -169,16 +184,23 @@ class MediaNameAnalyzer {
 
     final releaseTags = _releaseTags(normalized);
     final contentHint = _contentHint(normalized);
+    final episodeText = withoutVideoDimensions(normalized);
+    final sharedEpisode = _episodeNameParser.parse(
+      episodeText,
+      isDirectory: isDirectory,
+    );
     final transparentDirectory =
         isDirectory && isTransparentDirectoryName(normalized);
     final versionMatch = _versionPattern.firstMatch(normalized);
     final seasonEpisode = _seasonEpisodePattern.firstMatch(normalized);
     final chineseSeasonEpisode =
         _chineseSeasonEpisodePattern.firstMatch(normalized);
-    final season = _seasonPattern.firstMatch(normalized);
+    final season = isDirectory && isMultiSeasonDirectory(normalized)
+        ? null
+        : _seasonPattern.firstMatch(normalized);
     final chineseEpisode = _chineseEpisodePattern.firstMatch(normalized);
-    final englishEpisode = _englishEpisodePattern.firstMatch(normalized);
-    final delimitedEpisode = _delimitedEpisodePattern.firstMatch(normalized);
+    final englishEpisode = _englishEpisodePattern.firstMatch(episodeText);
+    final delimitedEpisode = _delimitedEpisodePattern.firstMatch(episodeText);
     final bracketedEpisode = _bracketedEpisodePattern.firstMatch(normalized);
     final standaloneEpisode = _standaloneEpisodePattern.firstMatch(normalized);
     final hasExplicitEpisode = seasonEpisode != null ||
@@ -187,7 +209,8 @@ class MediaNameAnalyzer {
         englishEpisode != null ||
         delimitedEpisode != null ||
         bracketedEpisode != null ||
-        standaloneEpisode != null;
+        standaloneEpisode != null ||
+        sharedEpisode != null;
     final concatenatedEpisode = isDirectory || hasExplicitEpisode
         ? null
         : _concatenatedEpisodePattern.firstMatch(normalized);
@@ -198,6 +221,7 @@ class MediaNameAnalyzer {
       season?.group(1),
       season?.group(2),
       season?.group(3),
+      sharedEpisode?.seasonNumber?.toString(),
     ]);
     final episodeNumber = _firstPositive(<String?>[
       seasonEpisode?.group(2),
@@ -208,11 +232,13 @@ class MediaNameAnalyzer {
       bracketedEpisode?.group(1),
       standaloneEpisode?.group(1),
       concatenatedEpisode?.group(2),
+      sharedEpisode?.episodeNumber.toString(),
     ]);
     final episodeEndNumber = _firstPositive(<String?>[
       seasonEpisode?.group(3),
       chineseSeasonEpisode?.group(3),
       chineseEpisode?.group(2),
+      sharedEpisode?.episodeEndNumber?.toString(),
     ]);
 
     final role = transparentDirectory
@@ -233,6 +259,7 @@ class MediaNameAnalyzer {
             role: role,
             releaseTags: releaseTags,
             hasConcatenatedEpisode: concatenatedEpisode != null,
+            sharedEpisode: sharedEpisode,
           );
     final evidence = <String>[
       if (versionMatch != null) _versionEvidence(versionMatch.group(0)!),
@@ -264,6 +291,31 @@ class MediaNameAnalyzer {
       },
       evidence: evidence,
     );
+  }
+
+  static String withoutVideoDimensions(String value) =>
+      value.replaceAll(_videoDimensions, ' ');
+
+  // 合季目录中的多个季号只说明收录范围，不能当作单个文件的季度。
+  static bool isMultiSeasonDirectory(String name) {
+    int? first;
+    for (final match in directorySeasonPattern.allMatches(name)) {
+      final season = EpisodeNameParser.parseNumber(match[1] ?? match[2]);
+      if (season == null) continue;
+      first ??= season;
+      if (first != season) return true;
+    }
+    return false;
+  }
+
+  static String? dimensionForNumber(String value, int number) {
+    for (final match in _videoDimensions.allMatches(value)) {
+      final tag = match[0]!;
+      if (tag.split(RegExp(r'\D+')).any((n) => int.tryParse(n) == number)) {
+        return tag;
+      }
+    }
+    return null;
   }
 
   String cleanReleaseTokens(String value) {
@@ -369,17 +421,23 @@ class MediaNameAnalyzer {
     required MediaNodeRole role,
     required MediaReleaseTags releaseTags,
     required bool hasConcatenatedEpisode,
+    EpisodeNameMatch? sharedEpisode,
   }) {
     final hasStructuralNoise = _hasStructuralNoise(
       value,
       releaseTags,
       hasConcatenatedEpisode: hasConcatenatedEpisode,
+      hasSharedEpisode: sharedEpisode != null,
     );
     if (!hasStructuralNoise && role == MediaNodeRole.work) {
       return <String>[value];
     }
 
     final candidates = <String>[];
+    if (sharedEpisode != null && sharedEpisode.series.trim().isNotEmpty) {
+      final sharedTitle = _cleanTitle(sharedEpisode.series);
+      if (sharedTitle.isNotEmpty) candidates.add(sharedTitle);
+    }
     final quoted = RegExp(r'《([^》]+)》', unicode: true).firstMatch(value);
     if (quoted != null) {
       final candidate = _cleanTitle(quoted.group(1)!);
@@ -389,7 +447,9 @@ class MediaNameAnalyzer {
       value,
       stripConcatenatedEpisode: hasConcatenatedEpisode,
     );
-    if (cleaned.isNotEmpty && !candidates.contains(cleaned)) {
+    if (cleaned.isNotEmpty &&
+        !candidates.contains(cleaned) &&
+        (sharedEpisode == null || sharedEpisode.series.trim().isEmpty)) {
       candidates.add(cleaned);
     }
     return candidates;
@@ -399,6 +459,7 @@ class MediaNameAnalyzer {
     String value,
     MediaReleaseTags tags, {
     required bool hasConcatenatedEpisode,
+    required bool hasSharedEpisode,
   }) {
     return _seasonEpisodePattern.hasMatch(value) ||
         _chineseSeasonEpisodePattern.hasMatch(value) ||
@@ -409,6 +470,7 @@ class MediaNameAnalyzer {
         _bracketedEpisodePattern.hasMatch(value) ||
         _standaloneEpisodePattern.hasMatch(value) ||
         hasConcatenatedEpisode ||
+        hasSharedEpisode ||
         _versionPattern.hasMatch(value) ||
         tags.resolution != null ||
         tags.source != null ||
@@ -438,6 +500,17 @@ class MediaNameAnalyzer {
         .replaceAll(_chineseSeasonEpisodePattern, ' ')
         .replaceAll(_seasonPattern, ' ')
         .replaceAll(_chineseEpisodePattern, ' ')
+        .replaceAll(
+          RegExp(
+            r'第\s*[零〇一二两三四五六七八九十\d]{1,4}\s*[话話集幕]',
+            unicode: true,
+          ),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(r'その\s*\d{1,2}', unicode: true),
+          ' ',
+        )
         .replaceAll(_englishEpisodePattern, ' ')
         .replaceAll(_delimitedEpisodePattern, ' ')
         .replaceAll(_bracketedEpisodePattern, ' ')

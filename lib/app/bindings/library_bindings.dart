@@ -3,6 +3,8 @@ import 'package:kanyingyin/features/library/application/media_ai_classifier.dart
 import 'package:flutter/foundation.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kanyingyin/core/app_version.dart';
+import 'package:kanyingyin/features/episode_matching/application/episode_repair_service.dart';
+import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/features/scraped_metadata_transfer/application/scraped_metadata_archive_codec.dart';
 import 'package:kanyingyin/features/scraped_metadata_transfer/application/scraped_metadata_exporter.dart';
 import 'package:kanyingyin/features/scraped_metadata_transfer/application/scraped_metadata_import_planner.dart';
@@ -19,6 +21,7 @@ import 'package:kanyingyin/platform/android/android_document_provider.dart';
 import 'package:kanyingyin/platform/android/android_platform_channel.dart';
 import 'package:kanyingyin/providers/cloud_library_controller.dart';
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
+import 'package:kanyingyin/repositories/cloud_episode_match_rule_repository.dart';
 import 'package:kanyingyin/repositories/cloud_resource_tmdb_repository.dart';
 import 'package:kanyingyin/repositories/cloud_series_match_rule_repository.dart';
 import 'package:kanyingyin/repositories/cloud_source_repository.dart';
@@ -34,6 +37,7 @@ import 'package:kanyingyin/services/local_media_entry_provider.dart';
 import 'package:kanyingyin/services/media_recognition_settings.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_api_key_provider.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_scrape_engine.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_frame_extractor.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_client.dart';
@@ -62,6 +66,28 @@ void registerLibraryBindings(Injector i) {
   i.addSingleton<ILocalMediaIndexRepository>(LocalMediaIndexRepository.new);
   i.addSingleton<ILocalMediaSourceRepository>(LocalMediaSourceRepository.new);
   i.addSingleton<ILocalLibraryPreferences>(LocalLibraryPreferences.new);
+  i.addSingleton<EpisodeRepairService>(() => EpisodeRepairService(
+        localIndex: Modular.get<ILocalMediaIndexRepository>(),
+        cloudIndex: Modular.get<CloudMediaIndexRepository>(),
+        sources: Modular.get<CloudSourceRepository>(),
+        works: Modular.get<CloudWorkTmdbRepository>(),
+        resources: Modular.get<CloudResourceTmdbRepository>(),
+        rules: Modular.get<CloudEpisodeMatchRuleRepository>(),
+        options: () => TmdbScrapeOptions.fromMap(
+            Modular.get<TypedSettings>().get('tmdbScrapeOptions')),
+        loadCatalog: (id, seasons, language) async {
+          final key = Modular.get<TmdbApiKeyProvider>().read();
+          if (key.isEmpty) throw const EpisodeRepairMissingKey();
+          final context =
+              Modular.get<TmdbClientContextRegistry>().contextFor(key);
+          final engine =
+              TmdbScrapeEngine(client: context.client, cache: context.cache);
+          final series =
+              await engine.details(id, TmdbMediaType.tv, language: language);
+          return engine.hydrateSeasons(series,
+              seasonNumbers: seasons, language: language);
+        },
+      ));
   i.addSingleton<ScrapedMetadataTransferService>(() {
     final codec = ScrapedMetadataArchiveCodec();
     final exporter = ScrapedMetadataExporter(

@@ -251,6 +251,7 @@ final class LocalLibraryMetadataCoordinator {
 
   Future<LocalDerivedMetadataBatchResult> refreshDerivedMetadata({
     LocalLibraryCancellationCheck? isCancelled,
+    LocalLibraryProgressCallback? onProgress,
   }) async {
     if (isCancelled?.call() ?? false) {
       return LocalDerivedMetadataBatchResult.cancelledResult;
@@ -262,6 +263,16 @@ final class LocalLibraryMetadataCoordinator {
     final result = await _metadataRefresher.refreshRepository(
       repository,
       isCancelled: isCancelled,
+      onProgress: onProgress == null
+          ? null
+          : (current, total, fileName) {
+              if (isCancelled?.call() == true) return;
+              onProgress(LocalLibraryBatchProgress(
+                current: current,
+                total: total,
+                fileName: fileName,
+              ));
+            },
     );
     if (isCancelled?.call() ?? false) {
       return LocalDerivedMetadataBatchResult.cancelledResult;

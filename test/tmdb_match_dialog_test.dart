@@ -153,6 +153,7 @@ void main() {
     expect(find.byKey(const ValueKey<String>('tmdb-match-dialog')),
         findsOneWidget);
     expect(find.text('第 2 季'), findsOneWidget);
+    expect(find.text('电视剧 / 综艺'), findsOneWidget);
     expect(find.text('仅更新看影音资料，不会修改媒体文件'), findsOneWidget);
 
     await tester.tap(find.widgetWithText(FilledButton, '搜索 TMDB'));
@@ -160,6 +161,7 @@ void main() {
     expect(request?.queryTitle, '神探夏洛克');
     expect(request?.queryYear, 2012);
     expect(request?.mediaTypeMode, TmdbMediaTypeMode.tv);
+    expect(find.text('2012 · 剧集'), findsOneWidget);
     final candidatePoster = find.byKey(
       const ValueKey<String>('tmdb-candidate-poster-42'),
     );
@@ -170,6 +172,65 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, '应用匹配'));
     await tester.pumpAndSettle();
     expect(dialogResult, 'saved:42');
+  });
+
+  testWidgets('TMDB ID 搜索允许空片名并要求明确选择媒体类型', (tester) async {
+    TmdbPreparedSearchRequest? request;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => FilledButton(
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (_) => TmdbMatchDialog<void>(
+                title: 'TMDB 刮削',
+                safetyText: '不会修改媒体文件',
+                draft: const TmdbMatchDraft(
+                  originalName: '未知视频',
+                  searchTitle: '',
+                  mediaTypeMode: TmdbMediaTypeMode.auto,
+                ),
+                initialOptions: const TmdbScrapeOptions.defaults(),
+                onSearch: (value) async {
+                  request = value;
+                  return const TmdbPreparedSearchOutcome(
+                    ranked: TmdbRankedResult(
+                      candidates: <TmdbRankedCandidate>[],
+                      shouldAutoMatch: false,
+                    ),
+                  );
+                },
+                onApply: (_, __) async {},
+              ),
+            ),
+            child: const Text('打开'),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('tmdb-search-id')),
+      '977142',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, '搜索 TMDB'));
+    await tester.pump();
+    expect(find.text('按 ID 搜索时请先选择电影或电视剧 / 综艺'), findsOneWidget);
+    expect(request, isNull);
+
+    await tester.tap(find.byKey(const ValueKey<String>('tmdb-media-type')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('电影').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '搜索 TMDB'));
+    await tester.pumpAndSettle();
+
+    expect(request?.queryTmdbId, 977142);
+    expect(request?.queryTitle, isEmpty);
+    expect(request?.mediaTypeMode, TmdbMediaTypeMode.movie);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('共享对话框校验空搜索词和非法年份', (tester) async {
@@ -216,7 +277,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, '搜索 TMDB'));
     await tester.pump();
 
-    expect(find.text('请输入搜索词'), findsOneWidget);
+    expect(find.text('请输入搜索词或 TMDB ID'), findsOneWidget);
     expect(find.text('请输入四位年份'), findsOneWidget);
     expect(searchCount, 0);
   });

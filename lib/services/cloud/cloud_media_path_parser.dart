@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:kanyingyin/services/local_episode_parser.dart';
+import 'package:kanyingyin/services/media_name_analyzer.dart';
 import 'package:path/path.dart' as p;
 
 @immutable
@@ -44,23 +45,31 @@ class CloudMediaPathParser {
     unicode: true,
   );
   static const Set<String> _genericDirectoryNames = <String>{
+    '影视',
+    '电影',
     '电视剧',
     '剧集',
     'tv',
     'shows',
     'series',
     '动漫',
+    '综艺',
+    '綜藝',
     'anime',
     '媒体',
     'media',
     '视频',
     'video',
+    'videos',
     '网盘',
     '夸克网盘',
     '已整理',
   };
 
   final LocalEpisodeParser _episodeParser;
+
+  static bool isGenericDirectory(String name) =>
+      _genericDirectoryNames.contains(name.trim().toLowerCase());
 
   CloudMediaPathMatch parse(String remotePath) {
     final normalizedPath = remotePath.trim().replaceAll('\\', '/');
@@ -86,6 +95,9 @@ class CloudMediaPathParser {
   }
 
   (String?, int?) _parseFolder(String parentName, String remotePath) {
+    if (MediaNameAnalyzer.isMultiSeasonDirectory(parentName)) {
+      return (null, null);
+    }
     final match = _folderSeasonPattern.firstMatch(parentName.trim());
     if (match == null) return (null, null);
     final season = _parseSeasonNumber(
@@ -115,7 +127,7 @@ class CloudMediaPathParser {
   int? _parseSeasonNumber(String value) {
     final arabic = int.tryParse(value);
     if (arabic != null) {
-      return arabic >= 1 && arabic <= 99 ? arabic : null;
+      return arabic >= 0 && arabic <= 99 ? arabic : null;
     }
     const digits = <String, int>{
       '零': 0,
@@ -132,8 +144,7 @@ class CloudMediaPathParser {
       '九': 9,
     };
     if (!value.contains('十')) {
-      final result = digits[value];
-      return result == null || result <= 0 ? null : result;
+      return digits[value];
     }
     final parts = value.split('十');
     if (parts.length != 2) return null;
@@ -151,7 +162,7 @@ class CloudMediaPathParser {
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
     if (normalized == null || normalized.isEmpty) return null;
-    if (_genericDirectoryNames.contains(normalized.toLowerCase())) return null;
+    if (isGenericDirectory(normalized)) return null;
     return normalized;
   }
 }

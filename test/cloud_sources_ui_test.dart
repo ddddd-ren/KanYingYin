@@ -112,7 +112,16 @@ void main() {
     expect(find.text('还没有添加网盘数据源'), findsOneWidget);
   });
 
-  testWidgets('添加菜单保留 OpenList 并标注调试中', (tester) async {
+  testWidgets('网盘来源选择页显示「添加 OpenList」', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: CloudSourceTypePickerPage()),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('添加 OpenList'), findsOneWidget);
+  });
+
+  testWidgets('添加菜单分开提供本机和服务器 OpenList', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(home: CloudSourcesSettingsPage()),
     );
@@ -121,10 +130,12 @@ void main() {
     await tester.tap(find.text('添加网盘来源'));
     await tester.pumpAndSettle();
 
-    expect(find.text('添加 OpenList（调试中）'), findsOneWidget);
+    expect(find.text('添加本机 OpenList'), findsOneWidget);
+    expect(find.text('添加服务器 OpenList'), findsOneWidget);
     expect(find.text('添加夸克网盘'), findsOneWidget);
     expect(find.text('添加百度网盘'), findsOneWidget);
     expect(find.text('添加迅雷网盘'), findsOneWidget);
+    expect(find.text('添加 115 网盘'), findsOneWidget);
   });
 
   testWidgets('只有存在可用夸克来源时显示分享导入操作', (tester) async {
@@ -247,6 +258,7 @@ void main() {
     expect(source, contains('"/cloud-sources/quark/import"'));
     expect(source, contains('"/cloud-sources/baidu/edit"'));
     expect(source, contains('"/cloud-sources/xunlei/edit"'));
+    expect(source, contains('"/cloud-sources/115/edit"'));
     expect(source, contains('"/cloud-sources/edit"'));
     expect(
       source,
@@ -267,7 +279,7 @@ void main() {
         r'onRootSelectionChanged:\s*Modular\.get<'
         r'CloudSourceRootRefreshCoordinator>\(\)\.refreshSource',
       ).allMatches(source),
-      hasLength(5),
+      hasLength(6),
     );
   });
 

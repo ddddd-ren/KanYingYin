@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kanyingyin/bean/widget/embedded_native_control_area.dart';
 import 'package:kanyingyin/features/settings/application/typed_settings.dart';
+import 'package:kanyingyin/features/resource_search/magnet_transfers.dart';
 import 'package:kanyingyin/features/tv/presentation/tv_back_navigation_guard.dart';
 import 'package:kanyingyin/pages/navigation/navigation_config.dart';
 import 'package:kanyingyin/bean/dialog/dialog_helper.dart';
@@ -12,7 +13,6 @@ import 'package:kanyingyin/utils/constants.dart';
 import 'package:kanyingyin/utils/utils.dart';
 import 'package:kanyingyin/bean/appbar/desktop_window_controls.dart';
 import 'package:kanyingyin/bean/appbar/drag_to_move_bar.dart';
-import 'package:kanyingyin/bean/widget/glass_surface.dart';
 import 'package:provider/provider.dart';
 import 'package:kanyingyin/pages/menu/adaptive_navigation_shell.dart';
 import 'package:kanyingyin/providers/theme_provider.dart';
@@ -95,6 +95,41 @@ class NavigationBarState extends ChangeNotifier {
 }
 
 class _ScaffoldMenu extends State<ScaffoldMenu> {
+  bool _savingTheme = false;
+
+  Future<void> _changeThemeMode(ThemeMode mode) async {
+    if (_savingTheme) return;
+    final provider = Provider.of<ThemeProvider>(context, listen: false);
+    _savingTheme = true;
+    try {
+      await Modular.get<TypedSettings>().put(
+        SettingBoxKey.themeMode,
+        mode == ThemeMode.dark ? 'dark' : 'light',
+      );
+      if (mounted) provider.setThemeMode(mode);
+    } on Object {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('无法保存外观设置，已保留原来的主题。请重试。')),
+      );
+    } finally {
+      _savingTheme = false;
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (resourceSearchAvailable) {
+      final history = Modular.get<TypedSettings>().readRaw(
+        SettingBoxKey.quarkMagnetHistory,
+      );
+      if (history is List && history.isNotEmpty) {
+        Modular.get<MagnetTransfers>();
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ChangeNotifierProvider(
@@ -113,22 +148,14 @@ class _ScaffoldMenu extends State<ScaffoldMenu> {
                   _showCustomWindowControls ? _desktopTitleBar(context) : null,
               navigationWrapper: (child) => EmbeddedNativeControlArea(
                 child: AnimatedOpacity(
-                  duration: StyleString.fastAnimationDuration,
+                  duration: AppMotion.duration(context, AppMotion.change),
                   opacity: state.isHide ? 0 : 1,
                   child: child,
                 ),
               ),
               onDestinationSelected: (index) =>
                   unawaited(state.selectDestination(context, index)),
-              onThemeModeChanged: (mode) async {
-                final themeProvider =
-                    Provider.of<ThemeProvider>(context, listen: false);
-                themeProvider.setThemeMode(mode);
-                await Modular.get<TypedSettings>().put(
-                  SettingBoxKey.themeMode,
-                  mode == ThemeMode.dark ? 'dark' : 'light',
-                );
-              },
+              onThemeModeChanged: _changeThemeMode,
               content: const RouterOutlet(),
             ),
           );
@@ -145,27 +172,15 @@ class _ScaffoldMenu extends State<ScaffoldMenu> {
       );
 
   Widget _desktopTitleBar(BuildContext context) {
-    return GlassSurface(
-      key: const ValueKey<String>('desktop-title-bar-glass'),
-      borderRadius: BorderRadius.zero,
-      blurSigma: 20,
-      color: Theme.of(context).colorScheme.surfaceContainer.withValues(
-            alpha: 0.76,
-          ),
-      border: Border(
-        bottom: BorderSide(
-          color: Theme.of(context)
-              .colorScheme
-              .outlineVariant
-              .withValues(alpha: 0.32),
-        ),
-      ),
-      child: Row(
+    return ColoredBox(
+      key: const ValueKey<String>('desktop-title-bar'),
+      color: Theme.of(context).scaffoldBackgroundColor,
+      child: const Row(
         children: [
-          const Expanded(
+          Expanded(
             child: DragToMoveArea(child: SizedBox(height: 40)),
           ),
-          const DesktopWindowControls(),
+          DesktopWindowControls(),
         ],
       ),
     );

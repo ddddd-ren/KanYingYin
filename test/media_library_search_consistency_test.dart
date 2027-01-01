@@ -41,6 +41,26 @@ void main() {
   );
   const query = MediaLibraryQuery();
 
+  test('相同作品键更换资料后检索使用新快照，不跨字段拼接命中', () {
+    MediaLibrarySeries snapshot(String name) => MediaLibrarySeries(
+          key: 'local|same',
+          seriesKey: 'same',
+          title: name,
+          sourceKind: MediaSourceKind.local,
+          sourceId: 'local',
+          sourceName: '来源',
+          isAvailable: true,
+          episodes: const [],
+        );
+    final old = snapshot('旧名称');
+    final updated = snapshot('新名称');
+    expect(query.matchesSeries(old, '旧名称'), isTrue);
+    expect(query.matchesSeries(old, '名称来源'), isFalse);
+    expect(query.matchesSeries(updated, '旧名称'), isFalse);
+    expect(query.matchesSeries(updated, '新名称'), isTrue);
+    expect(query.matchesSeries(old, '新名称'), isFalse);
+  });
+
   test('搜索保留单集独有元数据与名称，不因作品元数据存在而跳过', () {
     final episodeItem = local.copyWith(
         tmdb: metadata
@@ -103,6 +123,7 @@ void main() {
     for (final keyword in [' original MOVIE ', '别名', '来源名称']) {
       await tester.enterText(
           find.byKey(const ValueKey('media-category-search')), keyword);
+      await tester.pump(const Duration(milliseconds: 280));
       await tester.pumpAndSettle();
       expect(find.byType(ImmersiveMediaCard), findsOneWidget);
     }

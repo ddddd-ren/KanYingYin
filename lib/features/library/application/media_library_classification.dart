@@ -1,3 +1,4 @@
+import 'package:kanyingyin/features/library/application/media_library_category.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
@@ -78,16 +79,20 @@ class MediaClassificationResolver {
       for (final value in metadata) value.mediaType,
     };
     final isAnimation = genres.any(_isAnimation);
+    final varietyGenre =
+        genres.where(MediaLibraryCategory.isVarietyGenre).firstOrNull;
     final hasEpisodeClue = series.episodes.any(
       (episode) =>
           episode.seasonNumber != null || episode.episodeNumber != null,
     );
     final inferredTv = types.isEmpty && !isAnimation && hasEpisodeClue;
     final categories = <String>[
-      if (types.contains(TmdbMediaType.movie)) '电影',
-      if (isAnimation) '动漫',
+      if (types.contains(TmdbMediaType.movie)) MediaLibraryCategory.movie.label,
+      if (isAnimation) MediaLibraryCategory.anime.label,
       if (!isAnimation && (types.contains(TmdbMediaType.tv) || inferredTv))
-        '电视剧',
+        varietyGenre != null
+            ? MediaLibraryCategory.variety.label
+            : MediaLibraryCategory.tvSeries.label,
     ];
     final hasConflict = _hasConflict(series, metadata, types);
     var confidence = genres.isEmpty || inferredTv
@@ -120,7 +125,11 @@ class MediaClassificationResolver {
         MediaClassificationSuggestion(
           label: category,
           confidence: confidence,
-          reason: category == '动漫' ? '题材包含动画；$reason' : reason,
+          reason: switch (category) {
+            '动漫' => '题材包含动画；$reason',
+            '综艺' => '节目题材包含“$varietyGenre”。$reason',
+            _ => reason,
+          },
         ),
     ];
     const genreReason = '题材标签默认跟随 TMDB，不单独触发确认';
@@ -147,11 +156,7 @@ class MediaClassificationResolver {
     final selectedCategories = categoryOverride == null
         ? _automaticSelection(categorySuggestions, mode)
         : _normalized(categoryOverride);
-    if (selectedCategories.any(
-          (value) => !const ['电影', '动漫', '电视剧'].contains(value),
-        ) ||
-        (selectedCategories.contains('动漫') &&
-            selectedCategories.contains('电视剧'))) {
+    if (!MediaLibraryCategory.isValidSelection(selectedCategories)) {
       throw ArgumentError.value(
           categoryOverride, 'categoryOverride', '分类无效或相互冲突');
     }
@@ -227,8 +232,10 @@ class MediaClassificationResolver {
     ];
   }
 
-  Set<String> _genreSet(Iterable<String> values) =>
-      _normalized(values).map((value) => value.toLowerCase()).toSet();
+  Set<String> _genreSet(Iterable<String> values) => {
+        for (final value in _normalized(values))
+          MediaLibraryCategory.varietyGenreKey(value) ?? value.toLowerCase(),
+      };
 
   bool _isAnimation(String value) =>
       const ['动画', '动漫', 'animation', 'anime'].contains(value.toLowerCase());

@@ -98,7 +98,7 @@ class SmartCollection {
       return watch == SmartWatch.watched;
     }
     final started = series.episodes.any((episode) =>
-        (watchStates[mediaWatchKeyForEpisode(episode)]?.progress ?? 0) > 0);
+        (mediaWatchStateForEpisode(episode, watchStates)?.progress ?? 0) > 0);
     return watch == (started ? SmartWatch.inProgress : SmartWatch.unwatched);
   }
 

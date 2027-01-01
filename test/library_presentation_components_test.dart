@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/bean/widget/glass_surface.dart';
 import 'package:kanyingyin/bean/widget/skeleton_loader.dart';
 import 'package:kanyingyin/features/library/application/media_library_classification.dart';
+import 'package:kanyingyin/features/library/application/media_poster_summary.dart';
 import 'package:kanyingyin/features/library/application/media_technical_badges.dart';
 import 'package:kanyingyin/features/library/presentation/directory_address_dropdown.dart';
 import 'package:kanyingyin/features/library/presentation/immersive_media_card.dart';
@@ -41,7 +42,7 @@ Future<void> _tapToolbarAction(WidgetTester tester, String label) async {
 Future<void> _sortToolbar(WidgetTester tester, String label) async {
   await tester.tap(find.byTooltip('排序'));
   await tester.pumpAndSettle();
-  await tester.tap(find.text(label));
+  await tester.tap(find.widgetWithText(CheckedPopupMenuItem<String>, label));
   await tester.pumpAndSettle();
 }
 
@@ -132,10 +133,12 @@ void main() {
       WidgetTester tester, {
       required double width,
       String currentPath = r'D:\a TV\动画',
+      bool loading = false,
       Future<String?> Function(String path)? onPathSubmitted,
       DirectoryChildrenLoader? onLoadChildDirectories,
       DirectoryChildSelected? onChildDirectorySelected,
       Widget? classificationControl,
+      ValueChanged<LibraryDirectoryFilter>? onFilterChanged,
     }) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width, 900);
@@ -147,6 +150,8 @@ void main() {
             body: LibraryPathBar(
               data: LibraryPathBarViewData(
                 currentPath: currentPath,
+                isLoading: loading,
+                canNavigateUp: true,
                 mediaCount: 26,
                 breadcrumbs: const [
                   LibraryBreadcrumbViewData(label: 'D:', path: 'D:\\'),
@@ -172,7 +177,10 @@ void main() {
               searchController: pathBarSearchController,
               onPickDirectory: () async => recordedActions.add('pick'),
               onRefresh: () async => recordedActions.add('refresh'),
+              onCancelDirectoryScan: () => recordedActions.add('stop'),
+              onNavigateUp: () => recordedActions.add('up'),
               onSort: (field) async => recordedActions.add('sort:$field'),
+              onFilterChanged: onFilterChanged,
               onSearchChanged: (value) => recordedActions.add('search:$value'),
               onClearSearch: () => recordedActions.add('clear-search'),
               onBreadcrumbSelected: (path) async =>
@@ -202,6 +210,13 @@ void main() {
         );
         expect(find.text('媒体库'), findsOneWidget);
         expect(find.text('26 部'), findsOneWidget);
+        expect(find.byTooltip('添加文件夹'), findsOneWidget);
+        expect(
+          tester
+              .getSize(find.byKey(const ValueKey('library-path-address')))
+              .width,
+          greaterThanOrEqualTo(190),
+        );
         expect(
           find.byKey(const ValueKey('library-path-breadcrumb-surface')),
           findsOneWidget,
@@ -234,7 +249,7 @@ void main() {
       }
     });
 
-    testWidgets('路径导航靠右且保留上级目录', (tester) async {
+    testWidgets('第一行搜索与添加操作居中对齐，第二行路径在排序左侧并保留上级目录', (tester) async {
       await pumpPathBar(tester, width: 900);
 
       final surface = find.byKey(
@@ -242,7 +257,16 @@ void main() {
       );
       expect(surface, findsOneWidget);
       expect(find.byIcon(Icons.folder_outlined), findsOneWidget);
-      expect(tester.getCenter(surface).dx, greaterThan(900 / 2));
+      final search = find.byKey(const ValueKey('library-path-search-surface'));
+      final add = find.byTooltip('添加文件夹');
+      final sort = find.byTooltip('排序');
+      expect(tester.getCenter(search).dy, closeTo(tester.getCenter(add).dy, 1));
+      expect(tester.getBottomLeft(search).dy,
+          lessThan(tester.getTopLeft(surface).dy));
+      expect(
+          tester.getCenter(surface).dy, closeTo(tester.getCenter(sort).dy, 1));
+      expect(
+          tester.getTopRight(surface).dx, lessThan(tester.getTopLeft(sort).dx));
       final upButton = find.byTooltip('上级目录');
       expect(
         find.descendant(
@@ -273,19 +297,55 @@ void main() {
         tester
             .getSize(find.byKey(const ValueKey('library-path-address')))
             .width,
-        lessThanOrEqualTo(250),
+        greaterThanOrEqualTo(300),
       );
+    });
+
+    testWidgets('扫描中仍能添加文件夹、切换地址、上移和单独停止当前目录扫描', (tester) async {
+      await pumpPathBar(tester, width: 900, loading: true);
+      final field = find.byKey(const ValueKey('library-path-address'));
+      expect(tester.widget<TextField>(field).enabled, isTrue);
+      expect(find.byTooltip('刷新当前目录'), findsNothing);
+      await tester.tap(find.byTooltip('添加文件夹'));
+      await tester.tap(find.byTooltip('上级目录'));
+      await tester.enterText(field, r'Z:\电影');
+      await tester.pump();
+      await tester.tap(find.byTooltip('跳转到此目录'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('停止当前目录扫描'));
+      expect(recordedActions, ['pick', 'up', r'address:Z:\电影', 'stop']);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('目录面包屑和筛选转发各自的参数，筛选不提交搜索草稿', (tester) async {
+      LibraryDirectoryFilter? filter;
+      await pumpPathBar(tester, width: 1280, onFilterChanged: (value) {
+        filter = value;
+      });
+      await tester.tap(find.widgetWithText(TextButton, 'a TV'));
+      await tester.pumpAndSettle();
+      expect(recordedActions, [r'path:D:\a TV']);
+      await tester.enterText(find.widgetWithText(TextField, '搜索当前目录'), 'ab');
+      await tester.tap(find.byTooltip('筛选'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(
+          CheckedPopupMenuItem<LibraryDirectoryFilter>, '多集作品'));
+      await tester.pumpAndSettle();
+      expect(filter, LibraryDirectoryFilter.multiple);
+      expect(pathBarSearchController.text, 'ab');
+      expect(recordedActions, [r'path:D:\a TV']);
     });
 
     testWidgets('轻量优化后全部工具动作仍按原参数转发', (tester) async {
       await pumpPathBar(tester, width: 900);
-      await _tapToolbarAction(tester, '选择目录');
+      await tester.tap(find.byTooltip('添加文件夹'));
       await tester.tap(find.byTooltip('刷新当前目录'));
       await _sortToolbar(tester, '日期');
       await tester.enterText(
         find.widgetWithText(TextField, '搜索当前目录'),
         '关键字',
       );
+      await tester.pump(const Duration(milliseconds: 280));
       await tester.enterText(
         find.byKey(const ValueKey('library-path-address')),
         r'D:\',
@@ -374,13 +434,14 @@ void main() {
       expect(generatedThumbnails, isTrue);
       expect(matchedMetadata, isTrue);
 
-      await _tapToolbarAction(tester, '选择目录');
+      await tester.tap(find.byTooltip('添加文件夹'));
       await tester.tap(find.byTooltip('刷新当前目录'));
       await _sortToolbar(tester, '大小');
       await tester.enterText(
         find.widgetWithText(TextField, '搜索当前目录'),
         '关键字',
       );
+      await tester.pump(const Duration(milliseconds: 280));
       await tester.enterText(
         find.byKey(const ValueKey('library-path-address')),
         r'D:\',
@@ -454,7 +515,28 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
     });
 
-    testWidgets('紧凑地址框按 Enter 跳转并显示失败错误', (tester) async {
+    testWidgets('没有媒体源时扫描项解释禁用原因，点击不会关闭菜单', (tester) async {
+      await pumpPathBar(tester, width: 900);
+      await tester.tap(find.byTooltip('更多媒体库操作'));
+      await tester.pumpAndSettle();
+      final scan = find.ancestor(
+        of: find.text('扫描所有媒体源'),
+        matching: find.byType(PopupMenuItem<LibraryMenuAction>),
+      );
+      expect(tester.widget<PopupMenuItem<LibraryMenuAction>>(scan).enabled,
+          isFalse);
+      expect(find.descendant(of: scan, matching: find.text('请先添加文件夹')),
+          findsOneWidget);
+      await tester.tapAt(tester.getCenter(scan));
+      await tester.pumpAndSettle();
+      expect(scan, findsOneWidget);
+      expect(recordedActions, isEmpty);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(scan, findsNothing);
+    });
+
+    testWidgets('地址框按 Enter 跳转并显示失败错误，Esc 恢复原目录', (tester) async {
       var submitted = '';
       var shouldFail = false;
       await pumpPathBar(
@@ -468,7 +550,7 @@ void main() {
 
       final field = find.byKey(const ValueKey('library-path-address'));
       expect(field, findsOneWidget);
-      expect(tester.getSize(field).width, lessThanOrEqualTo(250));
+      expect(tester.getSize(field).width, greaterThanOrEqualTo(300));
 
       await tester.enterText(field, r' "E:\新目录" ');
       await tester.testTextInput.receiveAction(TextInputAction.go);
@@ -482,6 +564,11 @@ void main() {
       expect(submitted, r'Z:\不存在');
       expect(find.text('目录不存在或无法访问'), findsOneWidget);
       expect(find.text(r'Z:\不存在'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('目录不存在或无法访问'), findsNothing);
+      expect(tester.widget<TextField>(field).controller!.text, r'D:\a TV\动画');
+      expect(find.text('动画'), findsOneWidget);
     });
 
     testWidgets('路径栏转发直接子目录加载和选择', (tester) async {
@@ -570,17 +657,19 @@ void main() {
   });
 
   group('ImmersiveMediaCard', () {
-    testWidgets('技术标签只在信息面板显示且空列表不占位', (tester) async {
+    testWidgets('整张海报悬停上浮 4 像素，贴边浮窗上滑，离开后卸下毛玻璃', (tester) async {
       Future<void> pump(List<MediaTechnicalBadge> badges) => tester.pumpWidget(
             MaterialApp(
-              home: SizedBox(
-                width: 260,
-                height: 380,
-                child: ImmersiveMediaCard(
-                  cover: const ColoredBox(color: Colors.blue),
-                  title: '测试电影',
-                  overlayMode: ImmersiveMediaCardOverlayMode.hover,
-                  technicalBadges: badges,
+              home: Center(
+                child: SizedBox(
+                  width: 220,
+                  height: 330,
+                  child: ImmersiveMediaCard(
+                    cover: const ColoredBox(color: Colors.blue),
+                    title: '测试电影',
+                    overlayMode: ImmersiveMediaCardOverlayMode.hover,
+                    technicalBadges: badges,
+                  ),
                 ),
               ),
             ),
@@ -598,16 +687,26 @@ void main() {
         tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,
         0,
       );
-      expect(
-        tester.widget<AnimatedSlide>(find.byType(AnimatedSlide)).offset,
-        const Offset(0, 0.08),
-      );
+      final information = find.byKey(const ValueKey('poster-information'));
+      expect(find.byType(BackdropFilter), findsNothing);
+      final surface = find.byKey(const ValueKey('poster-surface'));
+      final originalRect = tester.getRect(surface);
+      final distance = tester.getSize(information).height * 0.08;
+      expect(tester.getRect(information).bottom,
+          closeTo(originalRect.bottom + distance, 0.1));
 
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       addTearDown(mouse.removePointer);
       await mouse.addPointer(location: Offset.zero);
       await mouse.moveTo(tester.getCenter(find.byType(ImmersiveMediaCard)));
-      await tester.pump(const Duration(milliseconds: 160));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(tester.getRect(surface).top - originalRect.top,
+          inExclusiveRange(-4, 0));
+      expect(
+          tester.getRect(information).bottom - tester.getRect(surface).bottom,
+          inExclusiveRange(0, distance));
+      await tester.pump(const Duration(milliseconds: 120));
 
       expect(find.text('4K'), findsOneWidget);
       expect(find.text('杜比视界'), findsOneWidget);
@@ -616,18 +715,30 @@ void main() {
         1,
       );
       expect(
-        tester.widget<AnimatedSlide>(find.byType(AnimatedSlide)).offset,
-        Offset.zero,
-      );
-      final glass = tester.getRect(find.byType(GlassSurface));
+          tester.widget<GlassSurface>(find.byType(GlassSurface)).blurSigma, 12);
+      expect(find.byType(BackdropFilter), findsOneWidget);
+      expect(tester.getRect(find.byType(ImmersiveMediaCard)), originalRect);
+      final panel = tester.getRect(information);
+      expect(panel.left, originalRect.left);
+      expect(panel.right, originalRect.right);
+      expect(tester.getRect(surface), originalRect.shift(const Offset(0, -4)));
+      expect(tester.widget<Material>(surface).elevation, 8);
+      expect(panel.bottom, originalRect.bottom - 4);
+      expect(tester.getRect(find.byType(GlassSurface)), panel);
       final row = tester.getRect(
         find.byKey(const ValueKey('media-technical-badges-poster')),
       );
-      expect(row.top, greaterThanOrEqualTo(glass.top));
-      expect(row.bottom, lessThanOrEqualTo(glass.bottom));
+      expect(row.top, greaterThanOrEqualTo(panel.top));
+      expect(row.bottom, lessThanOrEqualTo(panel.bottom));
 
       await mouse.moveTo(const Offset(700, 700));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(find.byType(BackdropFilter), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 140));
+      expect(tester.getRect(surface), originalRect);
+      expect(tester.widget<Material>(surface).elevation, 0);
+      expect(find.byType(BackdropFilter), findsNothing);
       expect(
         tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,
         0,
@@ -654,6 +765,8 @@ void main() {
                 title: '中文片名',
                 subtitle: '真实文件名.mkv',
                 details: '8.7 ★  ·  电影  ·  2025  ·  2.0 GB',
+                posterSummary: const MediaPosterSummary(
+                    description: '2025 · 电影', rating: 8.7, format: 'MKV'),
                 badges: const <ImmersiveMediaCardBadge>[
                   ImmersiveMediaCardBadge(
                     icon: Icons.closed_caption_outlined,
@@ -686,24 +799,237 @@ void main() {
       expect(opacity.opacity, 1);
       expect(opacity.duration, const Duration(milliseconds: 160));
       expect(opacity.curve, Curves.easeOut);
-      expect(
-        tester.widget<AnimatedSlide>(find.byType(AnimatedSlide)).offset,
-        Offset.zero,
-      );
+      final gradient = (tester
+              .widget<DecoratedBox>(
+                  find.byKey(const ValueKey('poster-gradient')))
+              .decoration as BoxDecoration)
+          .gradient! as LinearGradient;
+      expect(gradient.stops, [0, 0.38, 1]);
+      expect(gradient.colors.last.a, closeTo(0.88, 0.001));
+      final glass = tester.widget<GlassSurface>(find.byType(GlassSurface));
+      expect(glass.borderRadius, BorderRadius.circular(10));
+      expect(glass.color!.a, closeTo(0.32, 0.001));
+      final border = glass.border! as Border;
+      expect(border.isUniform, isTrue);
+      expect(border.top.color.a, closeTo(0.18, 0.001));
       expect(find.text('中文片名'), findsOneWidget);
       expect(find.text('真实文件名.mkv'), findsOneWidget);
+      expect(find.textContaining('2.0 GB'), findsOneWidget);
       expect(find.textContaining('2025'), findsOneWidget);
       expect(find.text('有字幕'), findsOneWidget);
       expect(find.text('已刮削'), findsOneWidget);
       final cardRect = tester.getRect(find.byType(ImmersiveMediaCard));
-      final glassRect = tester.getRect(find.byType(GlassSurface));
-      expect(glassRect.left, closeTo(cardRect.left, 0.1));
-      expect(glassRect.right, closeTo(cardRect.right, 0.1));
-      expect(glassRect.top, greaterThan(cardRect.top));
-      expect(glassRect.bottom, closeTo(cardRect.bottom, 0.1));
-      expect(glassRect.height, lessThan(cardRect.height));
+      final panelRect =
+          tester.getRect(find.byKey(const ValueKey('poster-information')));
+      expect(panelRect.left, closeTo(cardRect.left, 0.1));
+      expect(panelRect.right, closeTo(cardRect.right, 0.1));
+      expect(panelRect.top, greaterThan(cardRect.top));
+      expect(panelRect.bottom, closeTo(cardRect.bottom, 0.1));
+      expect(panelRect.height, lessThanOrEqualTo(cardRect.height * 0.5));
       await tester.tap(find.byType(InkWell));
       expect(tapped, isTrue);
+    });
+
+    testWidgets('桌面 125% 字号下季号留在原片名，保留集数和详细资料', (tester) async {
+      const title = 'Re：从零开始的异世界生活';
+      const family = 'PosterTestMiSans';
+      await tester.runAsync(() async {
+        await (FontLoader(family)
+              ..addFont(rootBundle.load('assets/fonts/MiSans-Regular.ttf')))
+            .load();
+      });
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(fontFamily: family),
+        home: const MediaQuery(
+          data: MediaQueryData(textScaler: TextScaler.linear(1.25)),
+          child: Center(
+            child: SizedBox(
+              width: 268,
+              height: 402,
+              child: ImmersiveMediaCard(
+                overlayMode: ImmersiveMediaCardOverlayMode.always,
+                cover: ColoredBox(color: Colors.blue),
+                title: '$title 第 4 季',
+                subtitle: '19 集',
+                details: 'MKV · 8.1 ★',
+                posterSummary: MediaPosterSummary(
+                  seasonNumber: 4,
+                  description: '19 集',
+                  rating: 8.1,
+                  format: 'MKV',
+                ),
+                watchProgress: 0.43,
+              ),
+            ),
+          ),
+        ),
+      ));
+      expect(tester.getSize(find.text('$title 第 4 季')).height, closeTo(48, 1));
+      expect(find.text('19 集'), findsOneWidget);
+      expect(find.text('MKV · 8.1 ★'), findsOneWidget);
+      final panel = find.byKey(const ValueKey('poster-information'));
+      expect(tester.getSize(panel).height, lessThanOrEqualTo(402 * 0.5));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('短片名旁显示进度，彩色技术标签和状态胶囊分组换行', (tester) async {
+      await tester.pumpWidget(const MaterialApp(
+        home: Center(
+          child: SizedBox(
+            width: 288,
+            height: 432,
+            child: ImmersiveMediaCard(
+              overlayMode: ImmersiveMediaCardOverlayMode.always,
+              cover: ColoredBox(color: Colors.indigo),
+              title: '花期',
+              subtitle: '第 1 季 · 第 8 集',
+              details: '2026 · 剧情',
+              watchProgress: 0.43,
+              technicalBadges: [
+                MediaTechnicalBadge('4K', MediaTechnicalBadgeKind.resolution),
+                MediaTechnicalBadge('HDR10', MediaTechnicalBadgeKind.hdr),
+                MediaTechnicalBadge('HEVC', MediaTechnicalBadgeKind.codec),
+                MediaTechnicalBadge(
+                    '杜比全景声', MediaTechnicalBadgeKind.dolbyAtmos),
+                MediaTechnicalBadge('WEB-DL', MediaTechnicalBadgeKind.source),
+              ],
+              badges: [
+                ImmersiveMediaCardBadge(
+                    icon: Icons.closed_caption_outlined, label: '有字幕'),
+                ImmersiveMediaCardBadge(
+                    icon: Icons.image_search_outlined, label: '已匹配'),
+              ],
+            ),
+          ),
+        ),
+      ));
+      final title = tester.getRect(find.text('花期'));
+      final watched = tester.getRect(find.text('已看 43%'));
+      expect(watched.left, greaterThan(title.right));
+      expect(watched.center.dy, inInclusiveRange(title.top, title.bottom));
+      expect(find.byTooltip('花期'), findsNothing);
+      final technical = tester
+          .getRect(find.byKey(const ValueKey('media-technical-badges-poster')));
+      expect(find.text('WEB-DL'), findsOneWidget);
+      expect(find.text('HEVC'), findsOneWidget);
+      expect(find.text('杜比全景声'), findsOneWidget);
+      expect(find.text('已匹配'), findsOneWidget);
+      expect(tester.getTopLeft(find.text('有字幕')).dy,
+          greaterThan(technical.bottom));
+      final capsule = tester.widget<DecoratedBox>(find
+          .ancestor(of: find.text('有字幕'), matching: find.byType(DecoratedBox))
+          .first);
+      expect((capsule.decoration as BoxDecoration).borderRadius,
+          BorderRadius.circular(999));
+      Color? colorOf(String label) {
+        final box = tester.widget<DecoratedBox>(
+            find.byKey(ValueKey('media-technical-badge-$label')));
+        return (box.decoration as BoxDecoration).color;
+      }
+
+      expect(colorOf('4K'), const Color(0xE64338CA));
+      expect(colorOf('HDR10'), const Color(0xE69A3412));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('集名不全时优先保留提醒，窄屏大字按整行收起次要标签', (tester) async {
+      for (final scale in [1.0, 2.0]) {
+        await tester.pumpWidget(MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+            child: const Center(
+              child: SizedBox(
+                width: 190,
+                height: 285,
+                child: ImmersiveMediaCard(
+                  overlayMode: ImmersiveMediaCardOverlayMode.always,
+                  cover: ColoredBox(color: Colors.blue),
+                  title: '长片名示例 第 4 季',
+                  posterSummary: MediaPosterSummary(
+                    seasonNumber: 4,
+                    description: '19 集',
+                    rating: 8.1,
+                    format: 'MKV',
+                  ),
+                  badges: [
+                    ImmersiveMediaCardBadge(
+                        icon: Icons.cloud_outlined, label: '115'),
+                    ImmersiveMediaCardBadge(
+                        icon: Icons.closed_caption_outlined, label: '有字幕'),
+                    ImmersiveMediaCardBadge(
+                        icon: Icons.image_search_outlined, label: '集名待补全'),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ));
+        final panel = find.byKey(const ValueKey('poster-information'));
+        expect(tester.getSize(panel).height, lessThanOrEqualTo(285 * 0.5));
+        expect(find.text('集名待补全'), findsOneWidget);
+        expect(find.text('长片名示例 第 4 季'), findsOneWidget);
+        expect(find.text('19 集'), findsOneWidget);
+        if (scale == 2) expect(find.text('有字幕'), findsNothing);
+        expect(tester.takeException(), isNull);
+      }
+    });
+
+    testWidgets('窄海报和大字号保留观看进度与可点击的确认操作', (tester) async {
+      var confirmed = 0;
+      var played = 0;
+      final name = '特别长的片名' * 8;
+      await tester.pumpWidget(MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+          child: Center(
+            child: SizedBox(
+              width: 190,
+              height: 285,
+              child: ImmersiveMediaCard(
+                overlayMode: ImmersiveMediaCardOverlayMode.always,
+                cover: const ColoredBox(color: Colors.white),
+                title: name,
+                subtitle: '第 1 季 · 第 8 集',
+                watchProgress: 0.43,
+                details: '多版本 · 2026 年',
+                technicalBadges: const [
+                  MediaTechnicalBadge('4K', MediaTechnicalBadgeKind.resolution),
+                  MediaTechnicalBadge(
+                      '杜比视界', MediaTechnicalBadgeKind.dolbyVision),
+                ],
+                badges: [
+                  ImmersiveMediaCardBadge(
+                      icon: Icons.cloud_outlined, label: '很长的来源名称' * 8),
+                  ImmersiveMediaCardBadge(
+                    icon: Icons.image_search_outlined,
+                    label: '需要确认',
+                    onTap: () => confirmed++,
+                  ),
+                ],
+                onTap: () => played++,
+              ),
+            ),
+          ),
+        ),
+      ));
+      expect(find.byTooltip(name), findsNothing);
+      expect(
+          tester
+              .widget<LinearProgressIndicator>(
+                  find.byType(LinearProgressIndicator))
+              .value,
+          0.43);
+      final panel =
+          tester.getRect(find.byKey(const ValueKey('poster-information')));
+      final card = tester.getRect(find.byType(ImmersiveMediaCard));
+      expect(panel.width, card.width);
+      expect(panel.bottom, card.bottom);
+      expect(panel.height, lessThanOrEqualTo(card.height * 0.5));
+      await tester.tap(find.text('需要确认'));
+      await tester.pump();
+      expect(confirmed, 1);
+      expect(played, 0);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('Android 手机默认隐藏信息浮窗并保留点击播放', (tester) async {
@@ -720,6 +1046,8 @@ void main() {
               title: '安卓电影',
               subtitle: '原文件名.mkv',
               details: '8.5 ★  ·  电影  ·  2026',
+              posterSummary: const MediaPosterSummary(
+                  description: '2026 · 电影', rating: 8.5),
               badges: const [
                 ImmersiveMediaCardBadge(
                   icon: Icons.closed_caption_outlined,
@@ -862,11 +1190,11 @@ void main() {
       final regular = await layoutAt(1320);
       final maximized = await layoutAt(1920);
 
-      expect(narrow.columns, lessThan(regular.columns));
-      expect(maximized.columns, greaterThan(regular.columns));
-      expect(narrow.cardWidth, lessThanOrEqualTo(300));
-      expect(regular.cardWidth, lessThanOrEqualTo(300));
-      expect(maximized.cardWidth, lessThanOrEqualTo(300));
+      expect([narrow.columns, regular.columns, maximized.columns], [2, 5, 7]);
+      expect(narrow.cardWidth, 292);
+      expect(narrow.cardWidth, inInclusiveRange(225, 300));
+      expect(regular.cardWidth, inInclusiveRange(225, 300));
+      expect(maximized.cardWidth, inInclusiveRange(225, 300));
       expect(tester.takeException(), isNull);
     });
 
@@ -1076,7 +1404,7 @@ void main() {
       expect(actionItem, item.id);
     });
 
-    testWidgets('悬浮 160ms 后显示信息 overlay 并保持原动画曲线', (tester) async {
+    testWidgets('海报信息悬停和离开均以 160ms 淡入淡出', (tester) async {
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(
           body: LibraryMediaGrid(
@@ -1097,11 +1425,16 @@ void main() {
       await tester.pump();
       opacity = tester.widget<AnimatedOpacity>(opacityFinder);
       expect(opacity.opacity, 1);
+      expect(opacity.duration, const Duration(milliseconds: 160));
       await tester.pump(const Duration(milliseconds: 160));
       expect(tester.widget<AnimatedOpacity>(opacityFinder).opacity, 1);
+      await gesture.moveTo(Offset.zero);
+      await tester.pump();
+      expect(tester.widget<AnimatedOpacity>(opacityFinder).duration,
+          const Duration(milliseconds: 160));
     });
 
-    testWidgets('本地三点菜单常驻且底部信息只在悬停后显示', (tester) async {
+    testWidgets('本地菜单常驻，鼠标离开后仍能打开操作菜单', (tester) async {
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(
           body: LibraryMediaGrid(
@@ -1117,17 +1450,27 @@ void main() {
         ),
       ));
 
-      final opacityFinder = find.byType(AnimatedOpacity);
+      final opacityFinder = find.byKey(const ValueKey('poster-overlay'));
+      final menuFinder = find.byTooltip('本地媒体操作').hitTestable();
       expect(tester.widget<AnimatedOpacity>(opacityFinder).opacity, 0);
-      expect(find.byTooltip('本地媒体操作'), findsOneWidget);
+      expect(menuFinder, findsOneWidget);
 
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       addTearDown(mouse.removePointer);
       await mouse.addPointer(location: Offset.zero);
+      await tester.pumpAndSettle();
+      expect(menuFinder, findsOneWidget);
       await mouse.moveTo(tester.getCenter(find.byType(ImmersiveMediaCard)));
       await tester.pump(const Duration(milliseconds: 160));
       expect(tester.widget<AnimatedOpacity>(opacityFinder).opacity, 1);
-      expect(find.byTooltip('本地媒体操作'), findsOneWidget);
+      expect(menuFinder, findsOneWidget);
+      await mouse.moveTo(Offset.zero);
+      await tester.pumpAndSettle();
+      expect(menuFinder, findsOneWidget);
+      expect(tester.widget<AnimatedOpacity>(opacityFinder).opacity, 0);
+      await tester.tap(menuFinder);
+      await tester.pumpAndSettle();
+      expect(find.text('重新匹配'), findsOneWidget);
     });
 
     testWidgets('媒体项重排后悬浮状态按 id 跟随而不按位置串位', (tester) async {
@@ -1357,6 +1700,23 @@ void main() {
       expect(find.byIcon(Icons.movie_outlined), findsOneWidget);
     });
 
+    testWidgets('停止扫描后可重新扫描，不误报目录为空', (tester) async {
+      var retried = false;
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: LibraryMediaGrid(
+            data: LibraryMediaGridViewData(
+                currentPath: r'D:\', scanStopped: true),
+            onRetry: () => retried = true,
+          ),
+        ),
+      ));
+      expect(find.text('没有发现视频文件'), findsNothing);
+      expect(find.text('已停止扫描'), findsOneWidget);
+      await tester.tap(find.text('重新扫描'));
+      expect(retried, isTrue);
+    });
+
     testWidgets('空目录保留选择文件夹入口', (tester) async {
       var picked = false;
       await tester.pumpWidget(
@@ -1374,6 +1734,23 @@ void main() {
       await tester.tap(find.text('选择文件夹'));
       await tester.pump();
       expect(picked, isTrue);
+    });
+
+    testWidgets('空筛选结果可以单独重置，不清除搜索词', (tester) async {
+      var reset = false;
+      var cleared = false;
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: LibraryMediaGrid(
+        data: LibraryMediaGridViewData(
+            currentPath: 'D:/电影', hasSearchFilter: true),
+        onResetDirectoryFilter: () => reset = true,
+        onClearSearch: () => cleared = true,
+      ))));
+      await tester.tap(find.text('重置筛选'));
+      await tester.pump();
+      expect(reset, isTrue);
+      expect(cleared, isFalse);
     });
   });
 
@@ -1433,9 +1810,10 @@ void main() {
       ),
     );
     expect(menuSource, contains('type: MaterialType.transparency'));
-    expect(menuSource, contains('minimumSize: const Size.square(32)'));
-    expect(menuSource, contains('maximumSize: const Size.square(32)'));
+    expect(menuSource, contains('DesktopControls.posterMenuStyle(context)'));
+    expect(menuSource, contains('AppMotion.menuAnimation(context)'));
     expect(menuSource, contains('iconSize: 16'));
+    expect(menuSource, contains('Icons.more_vert'));
     expect(source, contains('_LocalMediaAction.scrapeTmdb'));
     expect(source, contains('_LocalMediaAction.rematchTmdb'));
     expect(source, contains('TmdbMatchDialog<TmdbScrapeResult>'));

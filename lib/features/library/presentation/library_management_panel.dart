@@ -229,8 +229,9 @@ class _LibraryVersionsPanelState extends State<LibraryVersionsPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final options = _index.optionsFor(widget.series);
-    final preferred = widget.store.preferred(_scope);
+    final index = _index;
+    final options = index.optionsFor(widget.series);
+    final preferred = index.preferredFor(widget.series, widget.store.preferred);
     final available = options.firstWhere(
       (option) => option.key == preferred && option.available,
       orElse: () => options.firstWhere((option) => option.available,

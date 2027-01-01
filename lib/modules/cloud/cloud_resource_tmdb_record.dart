@@ -267,6 +267,14 @@ class CloudResourceTmdbRecord {
   final int tmdbRuleVersion;
   final double? matchConfidence;
 
+  bool get protectedFromAutoMatch =>
+      status == CloudResourceTmdbStatus.matched ||
+      status == CloudResourceTmdbStatus.conflict ||
+      tmdbId != null ||
+      tmdbMatchOrigin == TmdbMatchOrigin.manual ||
+      customTitle?.trim().isNotEmpty == true ||
+      !imageOverride.isEmpty;
+
   // 旧的单文件记录未保存评分，不能把同名文件继承来的资料当成用户确认。
   double? get verifiedConfidence {
     if (status != CloudResourceTmdbStatus.matched) return null;

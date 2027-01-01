@@ -59,7 +59,7 @@ class CloudResourceCardViewData {
             : null;
     final effectiveTitle =
         (record?.customTitle ?? record?.title ?? cached?.tmdbTitle)?.trim();
-    final title = group?.isSeries == true && (group?.seasonNumber ?? 0) > 1
+    final title = group?.isSeries == true && (group?.displaySeasonNumber ?? 0) > 1
         ? group!.displayName
         : effectiveTitle != null && effectiveTitle.isNotEmpty
             ? effectiveTitle
@@ -108,6 +108,7 @@ class CloudResourceCardViewData {
                   modifiedAt: entry.modifiedAt,
                   seasonNumber: entry.seasonNumber,
                   episodeNumber: entry.episodeNumber,
+                  episodeSection: group?.episodeSection,
                   subtitleRemotePaths:
                       hasSubtitle ? const ['/subtitle.srt'] : const [],
                   releaseTags: entry.releaseTags,
@@ -215,6 +216,7 @@ class CloudResourceCardViewData {
                 modifiedAt: video.modifiedAt,
                 seasonNumber: video.seasonNumber,
                 episodeNumber: video.episodeNumber,
+                episodeSection: group.episodeSection,
                 subtitleRemotePaths:
                     hasSubtitle ? const ['/subtitle.srt'] : const [],
                 releaseTags: video.releaseTags,

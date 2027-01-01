@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:kanyingyin/features/library/presentation/directory_address_dropdown.dart';
+import 'package:kanyingyin/features/library/presentation/library_search_field.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
 import 'package:kanyingyin/features/library/presentation/library_source_menu.dart';
 
@@ -335,21 +336,14 @@ class LibraryPathBar extends StatelessWidget {
                 canRequestFocus: false,
                 skipTraversal: true,
                 onKeyEvent: isAndroidTv ? _handleTvSearchKeyEvent : null,
-                child: TextField(
+                child: LibrarySearchField(
                   controller: searchController,
-                  textInputAction: TextInputAction.search,
-                  decoration: InputDecoration(
+                  onClear: onClearSearch,
+                  decoration: const InputDecoration(
                     hintText: '搜索当前目录',
-                    prefixIcon: const Icon(Icons.search, size: 18),
-                    suffixIcon: data.searchKeyword.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: '清空搜索',
-                            icon: const Icon(Icons.close, size: 18),
-                            onPressed: onClearSearch,
-                          ),
+                    prefixIcon: Icon(Icons.search, size: 18),
                     border: InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 8),
                   ),
                   onChanged: onSearchChanged,
                 ),

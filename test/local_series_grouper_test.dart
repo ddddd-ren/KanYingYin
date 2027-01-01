@@ -4,6 +4,31 @@ import 'package:kanyingyin/modules/local/local_file_item.dart';
 import 'package:kanyingyin/services/local_series_grouper.dart';
 
 void main() {
+  test('已确认的作品与其他目录同名未匹配文件分开，海报不会串到另一目录', () {
+    final matched = _video(
+        path: 'D:/甲/同名剧.S01E01.mkv',
+        name: '同名剧.S01E01.mkv',
+        seriesName: '同名剧',
+        seasonNumber: 1,
+        episodeNumber: 1,
+        cover: 'D:/甲/海报.jpg',
+        tmdbIdentity: 'tv:42');
+    final unknown = _video(
+        path: 'D:/乙/同名剧.S01E01.mkv',
+        name: '同名剧.S01E01.mkv',
+        seriesName: '同名剧',
+        seasonNumber: 1,
+        episodeNumber: 1);
+    for (final items in [[matched, unknown], [unknown, matched]]) {
+      final groups = const LocalSeriesGrouper().group(items);
+      expect(groups, hasLength(2));
+      expect(groups.singleWhere((g) => g.episodes.contains(unknown)).cover,
+          isNull);
+      expect(groups.singleWhere((g) => g.episodes.contains(matched)).cover,
+          'D:/甲/海报.jpg');
+    }
+  });
+
   test('补上身份后仍按最初顺序决定跨季影片的归属', () {
     LocalFileItem item(String folder, int part, int? season, String? id) =>
         _video(
@@ -453,6 +478,7 @@ LocalFileItem _video({
   String? episodeTitle,
   String? seriesTitleOverride,
   String? tmdbIdentity,
+  String? cover,
 }) {
   return LocalFileItem(
     path: path,
@@ -463,6 +489,7 @@ LocalFileItem _video({
     isVideo: true,
     seriesTitleOverride: seriesTitleOverride,
     tmdbIdentity: tmdbIdentity,
+    cover: cover,
     episodeInfo: episodeNumber == null || seriesName == null
         ? null
         : LocalEpisodeInfo(

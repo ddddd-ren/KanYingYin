@@ -183,17 +183,25 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
 
   CloudResourceCollection get collection {
     final minSizeBytes = _minRecognizedVideoSizeBytesProvider();
-    final cached = _collectionCache;
-    if (cached != null && _collectionMinSizeBytes == minSizeBytes) {
-      return cached;
+    if (_collectionMinSizeBytes != minSizeBytes) {
+      if (_collectionMinSizeBytes != null) _invalidateCollection();
+      _collectionMinSizeBytes = minSizeBytes;
     }
-    _collectionCache = null;
-    _collectionMinSizeBytes = minSizeBytes;
-    final scopedItems = visibleIndexedItems;
+    final keyword = query.trim().toLowerCase();
+    final cached = _collectionCache;
+    if (cached != null && _collectionQuery == keyword) return cached;
+    final base = _baseCollection ??= _groupVisibleItems(minSizeBytes);
+    final result = base.search(keyword);
+    _collectionQuery = keyword;
+    return _collectionCache = result;
+  }
+
+  CloudResourceCollection _groupVisibleItems(int minSizeBytes) {
     if (_workTmdbCoordinator != null && _works.isNotEmpty) {
+      final scopedItems = visibleIndexedItems;
       final visibleWorkKeys =
           scopedItems.map((item) => item.workKey).whereType<String>().toSet();
-      return _collectionCache = _collectionGrouper.group(
+      return _collectionGrouper.group(
         sourceId: selectedSource?.id,
         items: scopedItems,
         works: _works
@@ -202,11 +210,11 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
         records: tmdbRecords,
         minSizeBytes: minSizeBytes,
         recordsByWorkKey: workTmdbRecords,
-        query: query,
+        query: '',
       );
     }
     final scopeTree = _directoryScopeTree;
-    return _collectionCache = _collectionGrouper.group(
+    return _collectionGrouper.group(
       sourceId: selectedSource?.id ?? '',
       entries: entries
           .where(
@@ -221,7 +229,7 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
           .toList(growable: false),
       records: tmdbRecords,
       minSizeBytes: minSizeBytes,
-      query: query,
+      query: '',
     );
   }
 
@@ -242,7 +250,6 @@ mixin _CloudFilterTagsMixin on _CloudResourcesControllerBase {
     if (query == value) return;
     query = value;
     _applySharedFilters();
-    _invalidateCollection();
     _notify();
   }
 

@@ -12,6 +12,7 @@ import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/modules/local/tmdb_image_metadata.dart';
 import 'package:kanyingyin/modules/local/tmdb_image_override.dart';
 import 'package:kanyingyin/repositories/cloud_resource_tmdb_repository.dart';
+import 'package:kanyingyin/services/cloud/cloud_episode_binding.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_search.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_service.dart';
@@ -115,6 +116,9 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
           if (record.resourceKind == CloudResourceKind.standaloneVideo)
             record.stableKey: record,
       };
+
+  Future<List<CloudResourceTmdbRecord>> storedForSource(String sourceId) =>
+      _repository.getBySource(sourceId);
 
   /// 作品队列已负责自动刮削。零散视频只恢复文件记录，不重复请求 TMDB。
   Future<void> restoreFiles(Set<String> keys) async {
@@ -223,6 +227,9 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
     List<CloudResourceTmdbTarget> propagationCandidates =
         const <CloudResourceTmdbTarget>[],
   }) async {
+    if (_records[target.stableKey]?.protectedFromAutoMatch == true) {
+      return const CloudResourceTmdbOutcome(candidates: [], skipped: true);
+    }
     final ruleApplication = await applySeriesRule(target);
     if (ruleApplication != null) {
       return CloudResourceTmdbOutcome(
@@ -259,7 +266,10 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
     CloudResourceTmdbTarget target,
   ) async {
     final seriesMatchService = _seriesMatchService;
-    if (seriesMatchService == null) return null;
+    if (seriesMatchService == null ||
+        _records[target.stableKey]?.protectedFromAutoMatch == true) {
+      return null;
+    }
     final application = await seriesMatchService.applyRule(
       target: target,
       existingRecord: _records[target.stableKey],
@@ -473,6 +483,7 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
     CloudMediaIndexItem item,
     CloudResourceTmdbRecord record,
   ) {
+    if (item.hasSavedMatch) return true;
     final seasonNumber = item.seasonNumber;
     final seasonPoster = seasonNumber == null
         ? null
@@ -530,6 +541,7 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
         remoteId: entry.id,
         remotePath: entry.remotePath,
       );
+      if (context.indexedItemsByKey[key]?.hasSavedMatch == true) continue;
       await applySeriesRule(_targetForEntry(context, entry, _records[key]));
     }
   }
@@ -622,7 +634,8 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
       _records[updated.stableKey] = updated;
       _markRecordsChanged();
       notifyListeners();
-      final indexSynced = await _syncUpdatedImage(target, updated);
+      final indexSynced = await _syncUpdatedImage(
+          target, updated, (kind: kind, seasonNumber: seasonNumber));
       final readBack = await _repository.get(updated.stableKey);
       TmdbImageSelectionLogger.write(
         scope: 'cloud',
@@ -711,7 +724,8 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
       _records[updated.stableKey] = updated;
       _markRecordsChanged();
       notifyListeners();
-      final indexSynced = await _syncUpdatedImage(target, updated);
+      final indexSynced = await _syncUpdatedImage(
+          target, updated, (kind: kind, seasonNumber: seasonNumber));
       final readBack = await _repository.get(updated.stableKey);
       TmdbImageSelectionLogger.write(
         scope: 'cloud',
@@ -756,9 +770,10 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
   Future<bool> _syncUpdatedImage(
     CloudResourceTmdbTarget target,
     CloudResourceTmdbRecord record,
+    CloudImageEdit imageEdit,
   ) async {
     final service = await _serviceFor(_apiKeyProvider().trim());
-    return service.syncRecordToIndex(target, record);
+    return service.syncImageToIndex(target, record, imageEdit);
   }
 
   static String _targetFor(int? seasonNumber, int? episodeNumber) {
@@ -829,20 +844,18 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
               !LocalVideoFileTypes.isVideoPath(entry.name))) {
         continue;
       }
-      final cached = _records[cloudResourceTmdbKey(
+      final key = cloudResourceTmdbKey(
         sourceId: context.source.id,
         remoteId: entry.id,
         remotePath: entry.remotePath,
-      )];
+      );
+      final cached = _records[key];
+      if (cached?.protectedFromAutoMatch == true ||
+          context.indexedItemsByKey[key]?.hasSavedMatch == true) {
+        continue;
+      }
       final target = _targetForEntry(context, entry, cached);
       if (cached != null && cached.displayName == target.displayName) {
-        if (cached.status == CloudResourceTmdbStatus.conflict) continue;
-        if (cached.status == CloudResourceTmdbStatus.matched &&
-            (cached.tmdbRuleVersion >= currentTmdbRuleVersion ||
-                cached.tmdbMatchOrigin == TmdbMatchOrigin.manual ||
-                cached.customTitle != null)) {
-          continue;
-        }
         if (cached.status == CloudResourceTmdbStatus.unmatched &&
             cached.tmdbRuleVersion >= currentTmdbRuleVersion &&
             cached.checkedAt.add(unmatchedRetryInterval).isAfter(now)) {
@@ -938,8 +951,7 @@ class CloudResourceTmdbCoordinator extends ChangeNotifier {
       // 过期任务或人工修正已接管，不写失败记录。
     } on Object {
       if (generation != _generation) return;
-      if (previous?.status == CloudResourceTmdbStatus.matched ||
-          previous?.status == CloudResourceTmdbStatus.conflict) {
+      if (previous?.protectedFromAutoMatch == true) {
         await _refreshRecord(target);
         return;
       }

@@ -40,6 +40,7 @@ import 'package:kanyingyin/services/cloud/openlist_address.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_auto_organizer.dart';
 import 'package:kanyingyin/services/cloud/cloud_series_identity_resolver.dart';
+import 'package:kanyingyin/services/cloud/cloud_source_badge.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_search.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_coordinator.dart';
 import 'package:kanyingyin/services/cloud/cloud_resource_tmdb_service.dart';
@@ -232,11 +233,8 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
   void _syncPeers(String? primaryId, {required bool startScan});
   void _applySharedFilters() {
     for (final peer in _peers.values) {
-      if (peer.query == query &&
-          setEquals(peer._selectedGenres, _selectedGenres)) {
-        continue;
-      }
       peer.query = query;
+      if (setEquals(peer._selectedGenres, _selectedGenres)) continue;
       peer._selectedGenres
         ..clear()
         ..addAll(_selectedGenres);
@@ -351,6 +349,7 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
   String? errorMessage;
   Set<CloudDriveErrorType> scanFailureTypes = const {};
   CloudMediaScanResult? lastScanResult;
+  String? _retryProvider;
   int get minRecognizedVideoSizeBytes => _minRecognizedVideoSizeBytesProvider();
   CloudDriveErrorType? get scanRecoveryType {
     for (final type in const [
@@ -396,7 +395,9 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
   CloudScanCancellationToken? _scanToken;
   Future<void>? _scanFuture;
   CloudDirectoryScopeTree? _directoryScopeTreeCache;
+  CloudResourceCollection? _baseCollection;
   CloudResourceCollection? _collectionCache;
+  String? _collectionQuery;
   int? _collectionMinSizeBytes;
   int _resourceTmdbRecordsRevision = 0;
   int _workTmdbRecordsRevision = 0;
@@ -498,20 +499,25 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
   Future<void> reloadMediaLibrarySnapshot(
       {bool force = false, String? sourceId});
   Future<void> refresh();
-  Future<void> _loadSnapshot(CloudSource source, int generation,
+  Future<CloudMediaScanResult?> refreshWithResult({String? provider});
+  Future<CloudMediaIndexSnapshot?> _loadSnapshot(
+      CloudSource source, int generation,
       {bool publish = true});
-  void _startScan(CloudSource source, int generation);
+  Future<CloudMediaScanResult?> _startScan(CloudSource source, int generation);
   CloudResourceTmdbTarget tmdbTargetFor(CloudFileEntry entry);
   void _scheduleTmdb(
     CloudSource source,
-    List<CloudFileEntry> loadedEntries,
-  );
+    List<CloudFileEntry> loadedEntries, {
+    String? provider,
+  });
   void _handleTmdbChange();
 
   bool _isCurrent(int generation) => !_disposed && generation == _generation;
 
   void _invalidateCollection() {
+    _baseCollection = null;
     _collectionCache = null;
+    _collectionQuery = null;
     _collectionMinSizeBytes = null;
     _classificationSeriesCache = null;
     _classificationSeriesByKey = null;
@@ -538,6 +544,18 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
     if (metadata == null || !CloudEpisodeBinding.sameWork(item, metadata)) {
       throw StateError('文件与所属作品不一致，请先通过“选择刮削范围或拆分作品”单独匹配');
     }
+  }
+
+  // 自动恢复只补缺失资料。用户主动编辑后从已落盘的索引刷新详情和片库。
+  Future<void> _reloadAfterTmdbEdit(String sourceId, int generation) async {
+    final source = selectedSource;
+    if (source == null || source.id != sourceId || !_isCurrent(generation)) {
+      return;
+    }
+    await _loadSnapshot(source, generation);
+    if (!_isCurrent(generation) || selectedSource?.id != sourceId) return;
+    _classificationInputs.notifyListeners();
+    _notify();
   }
 
   Future<TmdbImageSet> loadTmdbImagesForItem(
@@ -572,6 +590,7 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
     required String filePath,
   }) async {
     _verifyImageTarget(item);
+    final generation = _generation;
     final startedAt = DateTime.now();
     final normalized = normalizeTmdbImagePath(filePath);
     if (normalized == null) throw ArgumentError.value(filePath, 'filePath');
@@ -591,6 +610,7 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
         seasonNumber: season,
         episodeNumber: episode,
       );
+      await _reloadAfterTmdbEdit(item.sourceId, generation);
       _logTmdbImageDisplay(
         item,
         kind: kind,
@@ -615,6 +635,7 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
       seasonNumber: season,
       episodeNumber: episode,
     );
+    await _reloadAfterTmdbEdit(item.sourceId, generation);
     _logTmdbImageDisplay(
       item,
       kind: kind,
@@ -628,6 +649,7 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
     required TmdbImageKind kind,
   }) async {
     _verifyImageTarget(item);
+    final generation = _generation;
     final startedAt = DateTime.now();
     final workKey = item.workKey;
     final workCoordinator = _workTmdbCoordinator;
@@ -642,6 +664,7 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
         seasonNumber: item.seasonNumber,
         episodeNumber: item.episodeNumber,
       );
+      await _reloadAfterTmdbEdit(item.sourceId, generation);
       _logTmdbImageDisplay(item, kind: kind, startedAt: startedAt);
       return;
     }
@@ -660,6 +683,7 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
       seasonNumber: item.seasonNumber,
       episodeNumber: item.episodeNumber,
     );
+    await _reloadAfterTmdbEdit(item.sourceId, generation);
     _logTmdbImageDisplay(item, kind: kind, startedAt: startedAt);
   }
 

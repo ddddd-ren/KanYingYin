@@ -16,20 +16,30 @@ abstract final class CloudSourcePathScope {
   static bool containsPath({
     required Iterable<String> roots,
     required String path,
-  }) {
-    if (path.trim().isEmpty) return false;
-    final normalizedPath = normalizePath(path);
+  }) =>
+      _matcher(roots)(path);
+
+  /// 恢复快照时每个来源只构建一次目录集合，避免逐视频重复规范化所有根目录。
+  static bool Function(String) matcherFor(CloudSource source) =>
+      _matcher(source.remoteRoots.map((root) => root.path));
+
+  static bool Function(String) _matcher(Iterable<String> roots) {
     final normalizedRoots = roots
         .where((root) => root.trim().isNotEmpty)
         .map(normalizePath)
         .toSet();
-    if (normalizedRoots.isEmpty) return false;
-    return normalizedRoots.any(
-      (root) =>
-          root == '/' ||
-          normalizedPath == root ||
-          normalizedPath.startsWith('$root/'),
-    );
+    return (path) {
+      if (normalizedRoots.isEmpty || path.trim().isEmpty) return false;
+      if (normalizedRoots.contains('/')) return true;
+      final normalized = normalizePath(path);
+      if (normalizedRoots.contains(normalized)) return true;
+      for (var i = normalized.lastIndexOf('/');
+          i > 0;
+          i = normalized.lastIndexOf('/', i - 1)) {
+        if (normalizedRoots.contains(normalized.substring(0, i))) return true;
+      }
+      return false;
+    };
   }
 
   static bool containsSourcePath(CloudSource source, String path) =>

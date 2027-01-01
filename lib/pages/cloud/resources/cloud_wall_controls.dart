@@ -115,6 +115,87 @@ class CloudWallFilters extends StatelessWidget {
   }
 }
 
+/// 同名账号按来源列表中的固定顺序区分，不显示账号标识或登录信息。
+String cloudRefreshSourceLabel(CloudSource source, List<CloudSource> sources) {
+  final name = source.connectionName;
+  final sameName = sources.where((s) => s.connectionName == name).toList();
+  if (sameName.length < 2) return name;
+  return '$name（${sameName.indexWhere((s) => s.id == source.id) + 1}）';
+}
+
+class CloudRefreshMenu extends StatelessWidget {
+  const CloudRefreshMenu({
+    super.key,
+    required this.sources,
+    required this.canRefresh,
+    required this.onSelected,
+  });
+
+  final List<CloudSource> sources;
+  final bool Function(CloudSource) canRefresh;
+  final ValueChanged<List<CloudSource>> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final available = sources.any(canRefresh);
+    return PopupMenuButton<List<CloudSource>>(
+      key: const ValueKey('cloud-refresh-menu'),
+      tooltip: '选择刷新范围',
+      position: PopupMenuPosition.under,
+      enabled: available,
+      onSelected: onSelected,
+      itemBuilder: (context) => [
+        PopupMenuItem(
+          key: const ValueKey('cloud-refresh-all'),
+          value: sources,
+          child: const Row(children: [
+            Icon(Icons.refresh, size: 18),
+            SizedBox(width: 10),
+            Flexible(child: Text('刷新全部网盘')),
+          ]),
+        ),
+        const PopupMenuDivider(),
+        for (final source in sources)
+          PopupMenuItem(
+            key: ValueKey('cloud-refresh-source-${source.id}'),
+            enabled: canRefresh(source),
+            value: [source],
+            child: Row(children: [
+              const Icon(Icons.cloud_outlined, size: 18),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(cloudRefreshSourceLabel(source, sources),
+                        maxLines: 2, overflow: TextOverflow.ellipsis),
+                    Text(
+                      [
+                        source.providerBadges.join('、'),
+                        if (source.remoteRoots.isEmpty)
+                          '未设置目录'
+                        else if (!canRefresh(source))
+                          '处理中',
+                      ].join(' · '),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+            ]),
+          ),
+      ],
+      child: SizedBox(
+        width: 30,
+        height: 40,
+        child: Icon(Icons.arrow_drop_down,
+            color: available ? null : Theme.of(context).disabledColor),
+      ),
+    );
+  }
+}
+
 class CloudSourceActivities extends StatelessWidget {
   const CloudSourceActivities(
       {super.key, required this.owners, required this.onRecover});
@@ -266,8 +347,12 @@ Future<CloudVersionChoice?> chooseCloudVersion(
             : 1;
     options.sort((a, b) => rank(a.resource).compareTo(rank(b.resource)));
   }
+  bool isPreferred(CloudWallResource resource, LibraryVersion version) =>
+      preferred != null &&
+      (version.key == preferred || resource.preferenceKey(version) == preferred);
   final index = options.indexWhere((item) =>
-      item.version.key == preferred && !item.resource.owner.unavailable);
+      isPreferred(item.resource, item.version) &&
+      !item.resource.owner.unavailable);
   if (index > 0) options.insert(0, options.removeAt(index));
   bool available(int i) =>
       !options[i].resource.owner.unavailable && options[i].version.available;
@@ -311,7 +396,7 @@ Future<CloudVersionChoice?> chooseCloudVersion(
               resource.label,
               if (resource.label != resource.source.connectionName)
                 resource.source.connectionName,
-              if (item.version.key == preferred) '上次选择',
+              if (isPreferred(resource, item.version)) '上次选择',
               if (!enabled)
                 '来源不可用'
               else if (hasBoth &&

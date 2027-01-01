@@ -17,6 +17,7 @@ void main() {
     await _showLibrary(tester, onRefresh: () => refreshes++);
     for (final keyword in [' ORIGINAL-1 ', '别名-1']) {
       await tester.enterText(find.byType(TextField).first, keyword);
+      await tester.pump(const Duration(milliseconds: 280));
       await tester.pumpAndSettle();
       expect(find.text('动画作品'), findsOneWidget);
       expect(find.text('真人剧作品'), findsNothing);

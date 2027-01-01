@@ -2,6 +2,7 @@ import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_catalog_cache.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client_capabilities.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_episode_section.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_matcher.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_metadata_merge_policy.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
@@ -147,7 +148,25 @@ class TmdbScrapeEngine {
         ? await _loadEpisodeGroups(client as ITmdbEpisodeGroupCapabilities,
             metadata, locale, batchGeneration)
         : metadata.episodeGroups;
-    return metadata.copyWith(seasons: seasons, episodeGroups: groups);
+    final hydrated = metadata.copyWith(seasons: seasons, episodeGroups: groups);
+    // 只有季度编排能解释文件标注的虚拟季，平台排序不能掩盖标准季度加载失败。
+    if (groups.isEmpty || !seasons.any((season) => season.needsRetry)) {
+      return hydrated;
+    }
+    final grouped = {
+      for (final section in TmdbEpisodeSection.verified(hydrated))
+        if (section.group.type == 6)
+          if (section.seasonHint case final int hint) hint,
+    };
+    return hydrated.copyWith(seasons: [
+      for (final season in seasons)
+        if (!season.needsRetry ||
+            season.id != 0 ||
+            season.episodeCount != 0 ||
+            season.episodes.isNotEmpty ||
+            !grouped.contains(season.seasonNumber))
+          season,
+    ]);
   }
 
   Future<TmdbSeasonMetadata> _loadSeason(

@@ -4,6 +4,7 @@ import 'package:kanyingyin/modules/local/local_episode_info.dart';
 import 'package:kanyingyin/modules/local/local_file_item.dart';
 import 'package:kanyingyin/modules/local/media_location.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_episode_section.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_episode_title_resolver.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 import 'package:path/path.dart' as p;
@@ -259,9 +260,23 @@ class LocalMediaIndexItem {
   bool get hasCurrentDerivedMetadata =>
       derivedMetadataVersion >= currentDerivedMetadataVersion;
 
+  TmdbEpisodeSection? get episodeSection {
+    final metadata = tmdb;
+    if (episodeMatchPending ||
+        metadata == null ||
+        effectiveTmdbIdentity != 'tv:${metadata.id}') {
+      return null;
+    }
+    return TmdbEpisodeSection.displayFor(metadata, seasonNumber, episodeNumber);
+  }
+
+  int? get displaySeasonNumber => episodeSection?.seasonHint ?? seasonNumber;
+  int? get displayEpisodeNumber =>
+      episodeSection?.byEpisode[episodeNumber]?.ordinal ?? episodeNumber;
+
   String get displayTitle {
     if (episodeMatchPending) return name;
-    final info = episodeInfo;
+    final info = displayEpisodeInfo;
     final originalTitle = info?.displayTitle ?? name;
     final episodeName = tmdbEpisodeName;
     if (episodeName == null || episodeName.trim().isEmpty) {
@@ -269,8 +284,8 @@ class LocalMediaIndexItem {
     }
     return const TmdbEpisodeTitleResolver().resolve(
       seriesTitle: tmdb?.title,
-      seasonNumber: seasonNumber,
-      episodeNumber: episodeNumber,
+      seasonNumber: displaySeasonNumber,
+      episodeNumber: displayEpisodeNumber,
       episodeName: episodeName,
       originalFileName: originalTitle,
     );
@@ -278,7 +293,7 @@ class LocalMediaIndexItem {
 
   String get episodeDisplayTitle {
     if (episodeMatchPending) return name;
-    final info = episodeInfo;
+    final info = displayEpisodeInfo;
     final title = tmdbEpisodeName?.trim();
     if (info == null || title == null || title.isEmpty) {
       return info?.displayTitle ?? name;
@@ -290,8 +305,8 @@ class LocalMediaIndexItem {
     if (episodeMatchPending) return p.basenameWithoutExtension(name);
     return const TmdbEpisodeTitleResolver().resolve(
       seriesTitle: sourceTitle,
-      seasonNumber: seasonNumber,
-      episodeNumber: episodeNumber,
+      seasonNumber: displaySeasonNumber,
+      episodeNumber: displayEpisodeNumber,
       episodeName: tmdbEpisodeName ?? episodeTitle,
       originalFileName: p.basenameWithoutExtension(name),
     );
@@ -320,6 +335,20 @@ class LocalMediaIndexItem {
 
   bool get hasTmdbEpisodeTitle => tmdbEpisodeName != null;
 
+  bool get hasManualTmdbEdits =>
+      manualOverride ||
+      tmdbMatchOrigin == TmdbMatchOrigin.manual ||
+      titleLocked ||
+      posterLocked ||
+      overviewLocked;
+
+  /// 旧索引的匹配状态、身份和资料可能不齐全，任一存在都应保留原结果。
+  bool get canAutoScrapeTmdb =>
+      tmdb == null &&
+      effectiveTmdbIdentity == null &&
+      scrapeStatus != TmdbScrapeStatus.matched &&
+      !hasManualTmdbEdits;
+
   bool get needsTmdbEpisodeHydration {
     final metadata = tmdb;
     if (metadata == null || metadata.mediaType != TmdbMediaType.tv) {
@@ -344,13 +373,17 @@ class LocalMediaIndexItem {
     return normalizedSeries;
   }
 
-  LocalEpisodeInfo? get episodeInfo {
-    final episode = episodeNumber;
-    if (episode == null && seasonNumber != 0) return null;
+  LocalEpisodeInfo? get episodeInfo => _episodeInfo(seasonNumber, episodeNumber);
+
+  LocalEpisodeInfo? get displayEpisodeInfo =>
+      _episodeInfo(displaySeasonNumber, displayEpisodeNumber);
+
+  LocalEpisodeInfo? _episodeInfo(int? season, int? episode) {
+    if (episode == null && season != 0) return null;
     if (episode != null && episode <= 0) return null;
     return LocalEpisodeInfo(
       seriesName: seriesName,
-      seasonNumber: seasonNumber,
+      seasonNumber: season,
       episodeNumber: episode,
       episodeTitle: episodeTitle,
       releaseGroup: releaseGroup,
@@ -390,7 +423,7 @@ class LocalMediaIndexItem {
           : Duration(milliseconds: durationMillis!),
       videoWidth: videoWidth,
       videoHeight: videoHeight,
-      episodeInfo: episodeInfo,
+      episodeInfo: displayEpisodeInfo,
       releaseGroup: releaseGroup,
       resolution: resolution,
       source: source,

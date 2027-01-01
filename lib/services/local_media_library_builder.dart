@@ -93,9 +93,9 @@ class LocalMediaLibraryBuilder {
     LocalMediaIndexItem a,
     LocalMediaIndexItem b,
   ) {
-    final season = (a.seasonNumber ?? 0).compareTo(b.seasonNumber ?? 0);
+    final season = (a.displaySeasonNumber ?? 0).compareTo(b.displaySeasonNumber ?? 0);
     if (season != 0) return season;
-    final episode = (a.episodeNumber ?? 0).compareTo(b.episodeNumber ?? 0);
+    final episode = (a.displayEpisodeNumber ?? 0).compareTo(b.displayEpisodeNumber ?? 0);
     if (episode != 0) return episode;
     return a.name.toLowerCase().compareTo(b.name.toLowerCase());
   }

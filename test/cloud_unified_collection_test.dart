@@ -24,6 +24,7 @@ import 'package:kanyingyin/repositories/cloud_source_repository.dart';
 import 'package:kanyingyin/repositories/cloud_work_tmdb_repository.dart';
 import 'package:kanyingyin/services/cloud/cloud_credential_store.dart';
 import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
+import 'package:kanyingyin/services/cloud/cloud_media_indexer.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_tree_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_video_info.dart';
@@ -269,6 +270,174 @@ class _Library {
 }
 
 void main() {
+  const sheetKey = ValueKey('cloud-resource-episode-sheet');
+  Finder sheetTiles() => find.descendant(
+      of: find.byKey(sheetKey), matching: find.byType(ListTile));
+
+  testWidgets('Windows 启动恢复各盘完整索引，不逐盘重扫，手动刷新仍能发现新片', (tester) async {
+    final lib = _Library();
+    await lib.prepare();
+    final indexer = CloudMediaIndexer(repository: lib.index);
+    await indexer.scan(source: _a, client: lib.a);
+    await indexer.scan(source: _b, client: lib.b);
+    lib.b.extra = 1;
+    await lib.show(tester);
+    expect([lib.a.reads, lib.b.reads], [1, 1]);
+    expect(lib.controller.ownerForSource('a')!.entries, hasLength(1));
+    final peer = lib.controller.ownerForSource('b')!;
+    expect(peer.entries, hasLength(1));
+    await peer.refresh();
+    await tester.pumpAndSettle();
+    expect([lib.a.reads, lib.b.reads], [1, 2]);
+    expect(peer.entries, hasLength(2));
+  });
+
+  testWidgets('Windows 启动只扫描配置变动的盘，已完整扫描的空目录继续使用缓存', (tester) async {
+    final lib = _Library();
+    await lib.prepare();
+    await lib.index.replaceSource(
+        'a', const [], const {}, const {'/电影': []}, const ['/电影']);
+    await CloudMediaIndexer(repository: lib.index).scan(source: _b, client: lib.b);
+    lib.b.root = '/新目录';
+    await lib.sources.save(_b.copyWith(rootPaths: [lib.b.root]));
+    await lib.show(tester);
+    expect([lib.a.reads, lib.b.reads], [0, 2]);
+    expect(lib.controller.ownerForSource('a')!.entries, isEmpty);
+    expect(lib.controller.ownerForSource('b')!.entries.single.remotePath,
+        startsWith('/新目录/'));
+  });
+
+  testWidgets('Windows 启动发现子目录尚未建立索引时仍会扫描', (tester) async {
+    final lib = _Library();
+    await lib.prepare();
+    const child = CloudFileEntry(
+        id: 'child',
+        remotePath: '/电影/未完成',
+        name: '未完成',
+        size: 0,
+        modifiedAt: null,
+        isDirectory: true);
+    await lib.index.replaceSource('a', const [], const {}, const {
+      '/电影': [child]
+    }, const ['/电影']);
+    await lib.show(tester);
+    expect([lib.a.reads, lib.b.reads], [1, 1]);
+    expect(lib.controller.ownerForSource('a')!.entries, hasLength(1));
+  });
+
+  testWidgets('单盘多版本直接选集，读取所选版本并记住共享补集的播放列表', (tester) async {
+    final lib = _Library(
+        first: '云海.S01E01.1080p.mkv', second: '云海.S02E01.mkv');
+    lib.a.additionalEpisodes = ['云海.S01E01.2160p.mkv'];
+    await lib.prepare(match: true, series: true);
+    await lib.show(tester);
+    final card = find.byType(ImmersiveMediaCard).first;
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    expect(find.text('选择播放版本'), findsNothing);
+    expect(find.byKey(sheetKey), findsOneWidget);
+    final high = find.widgetWithText(ChoiceChip, '版本 2 · 云海 · 2160P');
+    expect(high, findsOneWidget);
+    await tester.tap(high);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('读取媒体信息'));
+    await tester.pumpAndSettle();
+    expect(lib.probe.targets.single.remotePath, contains('2160p'));
+    expect(sheetTiles(), findsNWidgets(2));
+    expect(find.textContaining('共享自版本 1'), findsOneWidget);
+    await tester.ensureVisible(sheetTiles().last);
+    await tester.tap(sheetTiles().last);
+    await tester.pumpAndSettle();
+    expect(lib.plays.single.selectedStableId, contains('a:episode-2:'));
+    expect(lib.plays.single.targets.map((e) => e.remoteId),
+        ['云海.S01E01.2160p.mkv', 'episode-2']);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await lib.show(tester);
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(high).selected, isTrue);
+    await tester.tap(find.text('记住此版本'));
+    await tester.pumpAndSettle();
+    await tester.tap(sheetTiles().first);
+    await tester.pumpAndSettle();
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(high).selected, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('跨盘多版本只选一次，切换来源和记忆均按所选季度版本播放', (tester) async {
+    final lib = _Library(
+        first: '云海.S01E01.1080p.mkv', second: '云海.S01E01.1080p.mkv');
+    lib.b.additionalEpisodes = ['云海.S01E01.2160p.mkv'];
+    await lib.prepare(match: true, series: true);
+    await lib.show(tester);
+    await tester.tap(find.byType(ImmersiveMediaCard));
+    await tester.pumpAndSettle();
+    final high = find.text('版本 2 · 云海 · 2160P');
+    expect(high, findsOneWidget);
+    await tester.ensureVisible(high);
+    await tester.tap(high);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认播放'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(sheetKey), findsOneWidget);
+    expect(find.descendant(of: find.byKey(sheetKey),
+        matching: find.byType(ChoiceChip)), findsNothing);
+    expect(sheetTiles(), findsNWidgets(2));
+    expect(find.textContaining('家庭账号 · 版本 2'), findsOneWidget);
+    await tester.tap(find.text('更换来源或版本'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择播放版本'), findsOneWidget);
+    expect(find.textContaining('家庭账号 · 上次选择'), findsOneWidget);
+    expect(lib.plays, isEmpty);
+    await tester.tap(find.text('确认播放'));
+    await tester.pumpAndSettle();
+    await tester.tap(sheetTiles().first);
+    await tester.pumpAndSettle();
+    expect(lib.plays.single.targets.map((e) => e.sourceId), everyElement('b'));
+    expect(lib.plays.single.targets.map((e) => e.remoteId),
+        ['云海.S01E01.2160p.mkv', 'episode-2']);
+    expect(lib.plays.single.selectedStableId, contains('2160p'));
+    await tester.tap(find.byType(ImmersiveMediaCard));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('夸克 · 主账号'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认播放'));
+    await tester.pumpAndSettle();
+    await tester.tap(sheetTiles().first);
+    await tester.pumpAndSettle();
+    expect(lib.plays.last.targets.map((e) => e.sourceId), everyElement('a'));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('选集时所选版本被移除，切换来源只会列出刷新后的候选', (tester) async {
+    final lib = _Library(
+        first: '云海.S01E01.1080p.mkv', second: '云海.S01E01.1080p.mkv');
+    lib.b.additionalEpisodes = ['云海.S01E01.2160p.mkv'];
+    await lib.prepare(match: true, series: true);
+    await lib.show(tester);
+    await tester.tap(find.byType(ImmersiveMediaCard));
+    await tester.pumpAndSettle();
+    final high = find.text('版本 2 · 云海 · 2160P');
+    await tester.ensureVisible(high);
+    await tester.tap(high);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认播放'));
+    await tester.pumpAndSettle();
+    lib.b.additionalEpisodes = [];
+    await lib.controller.ownerForSource('b')!.refresh();
+    await tester.pumpAndSettle();
+    expect(find.text('所选版本已变更，请重新选择'), findsOneWidget);
+    expect(sheetTiles(), findsNothing);
+    await tester.tap(find.text('更换来源或版本'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择播放版本'), findsOneWidget);
+    expect(high, findsNothing);
+    expect(lib.plays, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('跨盘合集按季选来源，筛选和关闭合并均不重扫', (tester) async {
     final lib = _Library(first: '云海.S03E01.mkv', second: '云海.S04E01.mkv');
     await lib.prepare(match: true, series: true);
@@ -710,6 +879,7 @@ void main() {
         hasLength(2));
     await tester.enterText(
         find.byKey(const ValueKey('cloud-resource-search')), '云海');
+    await tester.pump(const Duration(milliseconds: 280));
     await tester.pumpAndSettle();
     for (final label in ['115', '夸克']) {
       await tester.tap(find.byKey(ValueKey('cloud-quick-$label')));
@@ -749,6 +919,118 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ImmersiveMediaCard), findsNWidgets(2));
     expect(tester.takeException(), isNull);
+  });
+
+  const refreshMain = ValueKey('cloud-refresh-main');
+  const refreshMenu = ValueKey('cloud-refresh-menu');
+
+  for (final label in ['夸克', '115']) {
+    testWidgets('Windows 筛选 $label 后只刷新该盘，显示新增数量并保留筛选', (tester) async {
+      final lib = _Library();
+      await lib.prepare();
+      await lib.show(tester);
+      final filter = find.byKey(ValueKey('cloud-quick-$label'));
+      await tester.tap(filter);
+      await tester.pumpAndSettle();
+      lib.a.extra = lib.b.extra = 1;
+      await tester.tap(find.byKey(refreshMain));
+      await tester.pumpAndSettle();
+      expect([lib.a.reads, lib.b.reads], label == '夸克' ? [2, 1] : [1, 2]);
+      expect(find.textContaining('新增 1'), findsWidgets);
+      expect(tester.widget<ChoiceChip>(filter).selected, isTrue);
+      expect(find.byType(ImmersiveMediaCard), findsNWidgets(2));
+    });
+  }
+
+  testWidgets('Windows 窄屏刷新菜单可跨筛选选盘或刷新全部，保留原筛选', (tester) async {
+    final lib = _Library();
+    await lib.prepare();
+    await lib.show(tester);
+    tester.view.physicalSize = const Size(320, 800);
+    await tester.pumpAndSettle();
+    final filter = find.byKey(const ValueKey('cloud-quick-夸克'));
+    await tester.tap(filter);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(refreshMenu));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cloud-refresh-source-disabled')),
+        findsNothing);
+    await tester.tap(find.byKey(const ValueKey('cloud-refresh-source-b')));
+    await tester.pumpAndSettle();
+    expect([lib.a.reads, lib.b.reads], [1, 2]);
+    expect(tester.widget<ChoiceChip>(filter).selected, isTrue);
+    await tester.tap(find.byKey(refreshMenu));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('cloud-refresh-all')));
+    await tester.pumpAndSettle();
+    expect([lib.a.reads, lib.b.reads], [2, 3]);
+    expect(tester.widget<ChoiceChip>(filter).selected, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 筛出两个 115 账号时先选盘，限定连接后直接刷新该账号', (tester) async {
+    final lib = _Library();
+    await lib.prepare();
+    for (final source in [_a, _b]) {
+      await lib.sources.save(CloudSource(
+          id: source.id,
+          type: CloudSourceType.openList,
+          name: source.name,
+          baseUrl: source == _a
+              ? 'https://mount.example.org'
+              : 'http://localhost:5244',
+          rootPaths: source.rootPaths,
+          openList115Roots: source.rootPaths));
+    }
+    await lib.show(tester);
+    await tester.tap(find.byKey(const ValueKey('cloud-quick-115')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(refreshMain));
+    await tester.pumpAndSettle();
+    expect(find.text('选择要刷新的网盘'), findsOneWidget);
+    expect([lib.a.reads, lib.b.reads], [1, 1]);
+    await tester.tap(find.textContaining('家庭账号'));
+    await tester.pumpAndSettle();
+    expect([lib.a.reads, lib.b.reads], [1, 2]);
+    await tester.tap(find.byKey(const ValueKey('cloud-connection-filter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('服务器 OpenList').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(refreshMain));
+    await tester.pumpAndSettle();
+    expect(find.text('选择要刷新的网盘'), findsNothing);
+    expect([lib.a.reads, lib.b.reads], [2, 2]);
+  });
+
+  testWidgets('Windows 单盘忙碌时重复点击不改刷其他盘，停止后保留原索引', (tester) async {
+    final lib = _Library();
+    await lib.prepare();
+    await lib.show(tester);
+    final peer = lib.controller.ownerForSource('b')!;
+    await tester.tap(find.byKey(const ValueKey('cloud-quick-115')));
+    await tester.pumpAndSettle();
+    lib.b.extra = 1;
+    lib.b.delay = Completer<void>();
+    await tester.tap(find.byKey(refreshMain));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(peer.scanning, isTrue);
+    await tester.tapAt(tester.getCenter(find.byKey(refreshMain)));
+    await tester.pump();
+    expect([lib.a.reads, lib.b.reads], [1, 2]);
+    await tester.tap(find.descendant(
+        of: find.byKey(const ValueKey('cloud-activity-b')),
+        matching: find.text('停止')));
+    await tester.pump();
+    expect(peer.stopping, isTrue);
+    lib.b.delay!.complete();
+    await tester.pumpAndSettle();
+    expect(peer.scanning, isFalse);
+    expect([lib.a.reads, lib.b.reads], [1, 2]);
+    expect(peer.entries.single.name, _movie);
+    expect((await lib.index.snapshot('b')).items.single.remotePath,
+        '/电影/$_movie');
   });
 
   testWidgets('滚动位置随网盘筛选恢复，排序和刷新指定网盘互相独立', (tester) async {

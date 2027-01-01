@@ -73,6 +73,7 @@ class LibraryMediaGridViewData {
     this.currentPath = '',
     this.isLoading = false,
     this.scanStopped = false,
+    this.hasUnscannedDirectories = false,
     this.errorMessage,
     this.hasSearchFilter = false,
     this.recognitionDescription = '视频大小限制可在识别设置中调整',
@@ -84,6 +85,7 @@ class LibraryMediaGridViewData {
   final String currentPath;
   final bool isLoading;
   final bool scanStopped;
+  final bool hasUnscannedDirectories;
   final String? errorMessage;
   final bool hasSearchFilter;
   final String recognitionDescription;
@@ -262,7 +264,28 @@ class LibraryMediaGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final content = _buildContent(context);
-    if (data.errorMessage == null || data.items.isEmpty) return content;
+    if (data.items.isEmpty) return content;
+    if (data.errorMessage == null) {
+      if (!data.hasUnscannedDirectories || data.isLoading || data.scanStopped) {
+        return content;
+      }
+      return Column(children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(children: [
+            Expanded(
+              child: Text('子文件夹仅显示已缓存的视频',
+                  style: Theme.of(context).textTheme.bodySmall),
+            ),
+            TextButton(
+              onPressed: onRetry == null ? null : () async => await onRetry!(),
+              child: const Text('扫描子文件夹'),
+            ),
+          ]),
+        ),
+        Expanded(child: content),
+      ]);
+    }
     return Column(
       children: [
         MaterialBanner(
@@ -339,6 +362,18 @@ class LibraryMediaGrid extends StatelessWidget {
           action: onPickDirectory == null
               ? null
               : () async => await onPickDirectory!(),
+        );
+      }
+      if (data.hasUnscannedDirectories) {
+        return EmptyState(
+          icon: Icons.folder_open,
+          title: '子文件夹尚未扫描',
+          description: data.filteredBySizeCount > 0
+              ? '当前目录有 ${data.filteredBySizeCount} 个视频未达到大小要求。可继续扫描子文件夹。'
+              : '当前目录没有可显示的视频，可继续扫描子文件夹。',
+          actionLabel: '扫描子文件夹',
+          actionIcon: Icons.manage_search,
+          action: onRetry == null ? null : () async => await onRetry!(),
         );
       }
       return EmptyState(

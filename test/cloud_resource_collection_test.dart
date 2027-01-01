@@ -1003,6 +1003,73 @@ void main() {
     );
   });
 
+  test('同剧同季的旧目录只能补充身份一致的季图和集名', () {
+    final first = _workIdentity(workId: 'current');
+    final other = _workIdentity(workId: 'old');
+    CloudResourceMediaGroup group(int seasonId, int episodeId) {
+      final works = [first, other];
+      return CloudResourceCollectionGrouper().group(
+        query: '',
+        works: works,
+        items: [
+          for (final work in works)
+            CloudMediaIndexItem(
+              sourceId: work.sourceId,
+              remoteId: work.root.id,
+              remotePath: '${work.root.remotePath}/01.mkv',
+              name: '01.mkv',
+              workKey: work.workKey,
+              size: 200,
+              modifiedAt: null,
+              seriesName: work.displayTitle,
+              seasonNumber: 1,
+              episodeNumber: 1,
+              mediaType: CloudMediaType.episode,
+            ),
+        ],
+        recordsByWorkKey: {
+          for (final work in works)
+            work.workKey: CloudWorkTmdbRecord.matched(
+              sourceId: work.sourceId,
+              workKey: work.workKey,
+              workRootId: work.root.id,
+              workRootPath: work.root.remotePath,
+              remoteName: work.remoteName,
+              checkedAt: DateTime.utc(2026),
+              metadata: _workMetadata.copyWith(seasons: [
+                TmdbSeasonMetadata(
+                  id: work == first ? 10 : seasonId,
+                  seasonNumber: 1,
+                  name: '第 1 季',
+                  episodeCount: 1,
+                  posterUrl: work == first ? null : '/other.jpg',
+                  posterCachePath: work == first ? null : 'other.jpg',
+                  episodes: [
+                    TmdbEpisodeMetadata(
+                      id: work == first ? 100 : episodeId,
+                      episodeNumber: 1,
+                      name: work == first ? '' : '另一目录的集名',
+                    ),
+                  ],
+                ),
+              ]),
+            ),
+        },
+      ).groups.single;
+    }
+
+    final differentSeason = group(11, 100).seasonMetadata!;
+    expect(differentSeason.posterUrl, isNull);
+    expect(differentSeason.posterCachePath, isNull);
+    expect(differentSeason.episodes.single.name, isEmpty);
+    final differentEpisode = group(10, 101).seasonMetadata!;
+    expect(differentEpisode.posterUrl, '/other.jpg');
+    expect(differentEpisode.episodes.single.name, isEmpty);
+    final same = group(10, 100).seasonMetadata!;
+    expect(same.posterCachePath, 'other.jpg');
+    expect(same.episodes.single.name, '另一目录的集名');
+  });
+
   test('同剧只有一个季度匹配时其他季不继承作品身份和季度海报', () {
     final seasonTwo = _workIdentity(
       seasonNumbers: const <int>[2],

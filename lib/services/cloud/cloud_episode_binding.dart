@@ -1,6 +1,7 @@
 import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_tree.dart';
 import 'package:kanyingyin/modules/cloud/cloud_work_tmdb_record.dart';
+import 'package:kanyingyin/modules/local/tmdb_image_metadata.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/services/cloud/cloud_series_identity_resolver.dart';
@@ -8,6 +9,8 @@ import 'package:kanyingyin/services/tmdb/tmdb_episode_matcher.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_episode_title_resolver.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 import 'package:path/path.dart' as p;
+
+typedef CloudImageEdit = ({TmdbImageKind kind, int? seasonNumber});
 
 final class CloudEpisodeCatalogConflict extends StateError {
   CloudEpisodeCatalogConflict() : super('目录中的正片集数超过候选作品的总集数，请核对 TMDB 作品');
@@ -237,21 +240,54 @@ abstract final class CloudEpisodeBinding {
     String? posterCachePath, {
     bool useWorkTitle = false,
     bool preserveExisting = false,
+    CloudImageEdit? imageEdit,
   }) {
     final result = items.toList(growable: false);
     final positions = <int>[];
     final eligible = <CloudMediaIndexItem>[];
     for (var index = 0; index < items.length; index++) {
       final item = items[index];
+      if (imageEdit != null) {
+        // 剧照只保存在季集资料中，季度海报不可改动其他季的图片。
+        final changePoster = imageEdit.kind == TmdbImageKind.poster;
+        if (!sameWork(item, metadata) ||
+            imageEdit.kind == TmdbImageKind.still ||
+            (changePoster && imageEdit.seasonNumber != null &&
+                imageEdit.seasonNumber != item.seasonNumber)) {
+          continue;
+        }
+        final poster = changePoster
+            ? posterFor(metadata, item.seasonNumber, posterCachePath)
+            : (url: item.tmdbPosterUrl, cachePath: item.posterCachePath);
+        result[index] = item.replaceTmdb(
+          tmdbId: metadata.id,
+          tmdbTitle: item.tmdbTitle,
+          tmdbOriginalTitle: item.tmdbOriginalTitle,
+          tmdbOverview: item.tmdbOverview,
+          tmdbRating: item.tmdbRating,
+          tmdbPosterUrl: poster.url,
+          tmdbBackdropUrl: changePoster
+              ? item.tmdbBackdropUrl
+              : metadata.imageOverride.backdrop ?? metadata.backdropUrl,
+          posterCachePath: poster.cachePath,
+        );
+        continue;
+      }
+      if (preserveExisting && item.hasSavedMatch) {
+        // 旧集仍可作为相邻新集的编号依据，不参与本次写回。
+        if (sameWork(item, metadata)) {
+          positions.add(index);
+          eligible.add(item);
+        }
+        continue;
+      }
       if ((item.manualEpisodeOverride && metadata.mediaType == TmdbMediaType.movie) ||
           (preserveExisting || item.manualEpisodeOverride) &&
               item.tmdbId != null &&
               !sameWork(item, metadata)) {
         continue;
       }
-      final base = useWorkTitle &&
-              !item.manualEpisodeOverride &&
-              !(preserveExisting && item.tmdbId != null)
+      final base = useWorkTitle && !item.manualEpisodeOverride
           ? item.withEffectiveWorkTitle(metadata.title)
           : item;
       positions.add(index);
@@ -267,17 +303,17 @@ abstract final class CloudEpisodeBinding {
       final index = positions[i];
       final original = items[index];
       if (decisions[original.remotePath]?.catalogConflict == true) continue;
-      final item =
-          preserveExisting && original.tmdbId != null ? eligible[i] : mapped[i];
-      result[index] = withMetadata(item, metadata, posterCachePath);
+      if (preserveExisting && original.hasSavedMatch) continue;
+      result[index] = withMetadata(mapped[i], metadata, posterCachePath);
     }
     return result;
   }
 
   static List<CloudMediaIndexItem> syncWorks(
     List<CloudMediaIndexItem> items,
-    Map<String, CloudWorkTmdbRecord> records,
-  ) {
+    Map<String, CloudWorkTmdbRecord> records, {
+    CloudImageEdit? imageEdit,
+  }) {
     final batches = <String, List<CloudMediaIndexItem>>{};
     for (final item in items) {
       final record = records[item.workKey];
@@ -295,7 +331,7 @@ abstract final class CloudEpisodeBinding {
     for (final batch in batches.entries) {
       final record = records[batch.key]!;
       final mapped = sync(batch.value, record.metadata!, record.posterCachePath,
-          useWorkTitle: true, preserveExisting: true);
+          useWorkTitle: true, preserveExisting: true, imageEdit: imageEdit);
       for (final item in mapped) {
         byPath[(item.sourceId, item.remoteId, item.remotePath)] = item;
       }

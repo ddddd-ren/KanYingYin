@@ -314,6 +314,7 @@ void main() {
         find.widgetWithText(TextField, '搜索当前目录'),
         '关键字',
       );
+      await tester.pump(const Duration(milliseconds: 280));
       await tester.enterText(
         find.byKey(const ValueKey('library-path-address')),
         r'D:\',
@@ -409,6 +410,7 @@ void main() {
         find.widgetWithText(TextField, '搜索当前目录'),
         '关键字',
       );
+      await tester.pump(const Duration(milliseconds: 280));
       await tester.enterText(
         find.byKey(const ValueKey('library-path-address')),
         r'D:\',

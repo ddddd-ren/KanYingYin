@@ -44,7 +44,7 @@ void main() {
         ),
       ));
       await tester.enterText(find.byType(TextField), '原始片名');
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 280));
       expect(keyword, '原始片名');
       final editable = tester
           .state<EditableTextState>(find.byType(EditableText))

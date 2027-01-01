@@ -281,7 +281,7 @@ void main() {
     expect(record.tmdbRuleVersion, currentTmdbRuleVersion);
   });
 
-  test('自动迁移匹配到不同 TMDB 条目时保留旧记录并标记冲突', () async {
+  test('自动匹配跳过旧记录，不请求 TMDB 或改为冲突状态', () async {
     final client = _FakeTmdbClient(
       searches: <TmdbMediaType, List<TmdbMetadata>>{
         TmdbMediaType.movie: <TmdbMetadata>[_candidate(TmdbMediaType.movie)],
@@ -317,7 +317,9 @@ void main() {
     final stored = await harness.repository.get(target.stableKey);
 
     expect(outcome.selected, isNull);
-    expect(stored?.status, CloudResourceTmdbStatus.conflict);
+    expect(outcome.skipped, isTrue);
+    expect(client.queries, isEmpty);
+    expect(stored?.status, CloudResourceTmdbStatus.matched);
     expect(stored?.tmdbId, 7);
     expect(stored?.title, '旧手动结果');
   });

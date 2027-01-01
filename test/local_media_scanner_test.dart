@@ -49,6 +49,35 @@ void main() {
     expect(responded, isTrue);
   });
 
+  test('大目录先显示首个视频，后续分批交付新增条目且不遗漏或重复', () async {
+    final batches = <LocalDirectoryScanProgress>[];
+    final scanner = LocalMediaScanner(
+        entryProviders: [_CachedDirectoryProvider(() {})],
+        minRecognizedVideoSizeBytes: 0);
+    final result = await scanner.scanLocation(
+      MediaLocation.document(
+          uri: 'content://test/root', treeUri: 'content://test/root'),
+      sortMode: LocalSortMode.name,
+      ascending: true,
+      onProgress: batches.add,
+    );
+
+    expect(batches.first.videoCount, 1);
+    expect(batches.first.processedEntries, 1);
+    expect(batches.length, greaterThan(2));
+    final published = <MediaLocation>{};
+    for (final batch in batches) {
+      expect(batch.newItems.length, lessThanOrEqualTo(32));
+      for (final video in batch.newItems) {
+        expect(published.add(video.location), isTrue);
+      }
+      expect(batch.videoCount, published.length);
+    }
+    expect(batches.last.processedEntries, 128);
+    expect(published, hasLength(128));
+    expect(published, result.items.map((item) => item.location).toSet());
+  });
+
   test('批量扫描收到取消信号后停止处理，不交付残缺的成功结果', () async {
     var cancelled = false;
     final provider = _CachedDirectoryProvider(() => cancelled = true);

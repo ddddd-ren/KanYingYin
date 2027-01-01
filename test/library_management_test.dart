@@ -182,6 +182,36 @@ void main() {
     expect(index.optionsFor(borrowed).map((v) => v.series), isNot(contains(first)));
   });
 
+  test('本地目录版本逐份核对身份和真实重复集号，待确认或独立补集不冒充新版本', () {
+    final base = work(local: true).episodes.single.localItem!;
+    MediaLibraryEpisode file(String folder, int number,
+        {bool pending = false, bool unmatched = false}) {
+      final item = base.copyWith(
+        path: 'D:/test/$folder/$number.mkv',
+        parentPath: 'D:/test/$folder',
+        episodeNumber: number,
+        episodeMatchPending: pending,
+        clearTmdb: unmatched,
+      );
+      return MediaLibraryEpisode.local(
+          stableId: item.id, name: item.name, localItem: item);
+    }
+
+    final first = file('A', 1);
+    final other = file('B', 1);
+    final verified = work(local: true, episodes: [first, other]);
+    expect(LibraryVersionIndex.versionsOf(verified), hasLength(2));
+    for (final episodes in [
+      [first, file('B', 1, pending: true)],
+      [first, file('B', 1, unmatched: true)],
+      [first, file('B', 2)],
+      [first, other, file('补集', 2)],
+    ]) {
+      final series = work(local: true, episodes: episodes);
+      expect(LibraryVersionIndex.versionsOf(series).single.episodes, episodes);
+    }
+  });
+
   test('同集不同版本不会误报重复，共享补集不冒充当前版本的文件', () {
     final a = episode(1);
     final b = episode(1, id: 'b');

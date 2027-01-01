@@ -1141,6 +1141,49 @@ void main() {
       fixture.controller.dispose();
     });
 
+    for (final useWorks in [true, false]) {
+      test('混合挂载只为本次刷新的网盘安排自动刮削，作品级=$useWorks', () async {
+        const source = CloudSource(
+          id: 'mixed',
+          type: CloudSourceType.openList,
+          name: '家庭媒体库',
+          baseUrl: 'https://drive.example.com',
+          rootPaths: ['/电影', '/其他'],
+          openList115Roots: ['/电影'],
+        );
+        CloudFileEntry video(String path) => CloudFileEntry(
+              id: path,
+              remotePath: path,
+              name: path.split('/').last,
+              size: 2048,
+              modifiedAt: null,
+              isDirectory: false,
+            );
+        final client = _FakeCloudClient(entriesById: {
+          '/电影': [video('/电影/春天.mkv')],
+          '/其他': [video('/其他/夏天.mkv')],
+        });
+        final works = useWorks ? _RecordingWorkTmdbCoordinator() : null;
+        final files = _RecordingTmdbCoordinator();
+        final fixture = await _Fixture.create(
+          sources: [source],
+          clients: {source.id: client},
+          workTmdbCoordinator: works,
+          tmdbCoordinator: files,
+        );
+        final controller = fixture.controller;
+        addTearDown(controller.dispose);
+        await fixture.load();
+        client.entriesById['/电影']!.add(video('/电影/秋天.mkv'));
+        await controller.refreshWithResult(provider: '115');
+        expect(controller.entries, hasLength(3));
+        final paths = works != null
+            ? works.lastTree!.works.map((work) => work.root.remotePath)
+            : files.contexts.last.entries.map((entry) => entry.remotePath);
+        expect(paths, unorderedEquals(['/电影/春天.mkv', '/电影/秋天.mkv']));
+      });
+    }
+
     test('关闭自动扫描时先显示快照且手动刷新仍扫描', () async {
       const source = CloudSource(
         id: 'quark-snapshot',
@@ -1187,6 +1230,79 @@ void main() {
       await fixture.controller.refresh();
       expect(classificationChanges, 1);
       fixture.controller.dispose();
+    });
+
+    group('手动刷新结果', () {
+      const source = CloudSource(
+        id: 'manual-refresh',
+        type: CloudSourceType.openList,
+        name: '测试网盘',
+        baseUrl: 'https://drive.example.invalid',
+        rootPaths: ['/影视'],
+      );
+      late _Fixture fixture;
+      late CloudResourcesController controller;
+      late _FailingCloudMediaIndexStorage storage;
+
+      setUp(() async {
+        storage = _FailingCloudMediaIndexStorage();
+        fixture = await _Fixture.create(
+          sources: const [source],
+          clients: {source.id: _FakeCloudClient()},
+          indexStorage: storage,
+        );
+        controller = fixture.controller;
+        addTearDown(controller.dispose);
+        await fixture.load();
+        expect(controller.lastScanResult?.scanned, 1);
+      });
+
+      test('只返回本轮变更，重复点击不会加入已有扫描或重启扫描', () async {
+        final client = _DelayedCloudClient();
+        fixture.clients[source.id] = client;
+        final active = controller.refreshWithResult();
+        final duplicate = controller.refreshWithResult();
+        client.complete(const [
+          CloudFileEntry(
+            id: 'new-video',
+            remotePath: '/影视/新电影.mkv',
+            name: '新电影.mkv',
+            size: 1024,
+            modifiedAt: null,
+            isDirectory: false,
+          ),
+        ]);
+
+        final result = await active;
+        expect(result?.changes.single.kind, CloudMediaIndexChangeKind.added);
+        expect(await duplicate, isNull);
+        expect(client.listed, hasLength(1));
+        expect((await controller.refreshWithResult())?.changes, isEmpty);
+      });
+
+      test('索引读取异常时保留错误提示，不返回上次成功结果', () async {
+        storage.failReads = true;
+        expect(await controller.refreshWithResult(), isNull);
+        expect(controller.errorMessage, '网盘媒体扫描失败，已保留上次索引');
+      });
+
+      test('取消后不返回上次成功结果', () async {
+        final active = controller.refreshWithResult();
+        controller.stopScan();
+        expect(await active, isNull);
+        expect(controller.scanning, isFalse);
+      });
+
+      test('扫描收尾时切换来源不会返回旧来源结果', () async {
+        final client = _DelayedCloseCloudClient();
+        fixture.clients[source.id] = client;
+        final active = controller.refreshWithResult();
+        await client.closing.future;
+        await controller.selectSource(null);
+        client.release.complete();
+        expect(await active, isNull);
+        expect(controller.selectedSource, isNull);
+      });
     });
 
     test('多根目录全部递归扫描且不显示虚拟根页', () async {
@@ -1879,6 +1995,74 @@ void main() {
       expect(progress.last.totalTargets, 4);
       expect(client.closeCount, 2);
       fixture.controller.dispose();
+    });
+
+    test('自动整理在套用规则前跳过冲突、人工标题及含已匹配文件的目录', () async {
+      const source = CloudSource(
+        id: 'source-a',
+        type: CloudSourceType.quark,
+        name: '网盘',
+        baseUrl: 'https://pan.quark.cn',
+        rootPaths: ['/影视'],
+        rootRefs: [CloudRemoteRef(id: 'root', path: '/影视')],
+      );
+      CloudFileEntry file(String id, String path, {bool directory = false}) =>
+          CloudFileEntry(
+            id: id,
+            remotePath: path,
+            name: path.split('/').last,
+            size: 1000,
+            modifiedAt: null,
+            isDirectory: directory,
+          );
+      final coordinator = _RuleApplyingAutoOrganizeTmdbCoordinator();
+      final named = CloudResourceTmdbRecord.unchecked(
+        sourceId: source.id,
+        remoteId: 'named',
+        remotePath: '/影视/人工.mkv',
+        displayName: '旧名.mkv',
+        resourceKind: CloudResourceKind.standaloneVideo,
+        checkedAt: _matchedAt,
+        customTitle: '手动命名',
+      );
+      final conflict = CloudResourceTmdbRecord.matched(
+        sourceId: source.id,
+        remoteId: 'conflict',
+        remotePath: '/影视/冲突.mkv',
+        displayName: '冲突.mkv',
+        resourceKind: CloudResourceKind.standaloneVideo,
+        metadata: _autoCandidate,
+        checkedAt: _matchedAt,
+      ).asConflict(_matchedAt);
+      coordinator.protectedRecords.addAll([named, conflict]);
+      const episode = '/影视/系列/S01E01.mkv';
+      final fixture = await _Fixture.create(
+        sources: [source],
+        clients: {
+          source.id: _FakeCloudClient(entriesById: {
+            'root': [
+              file('named', '/影视/人工.mkv'),
+              file('conflict', '/影视/冲突.mkv'),
+              file('folder', '/影视/系列', directory: true),
+              file('inherited', '/影视/新剧.S01E01.mkv'),
+            ],
+            'folder': [file('episode', episode)],
+          }),
+        },
+        indexedItems: [
+          _scopedCloudEpisode(source.id, 'episode', episode, '系列')
+              .copyWith(tmdbId: 100),
+        ],
+        tmdbCoordinator: coordinator,
+      );
+      addTearDown(fixture.controller.dispose);
+      await fixture.load();
+      final summary = await fixture.controller.autoOrganizeSelectedSource();
+      expect(summary.skipped, 3);
+      expect(summary.matched, 1);
+      expect(summary.failed, 0);
+      expect(coordinator.appliedRuleIds, ['inherited']);
+      expect(coordinator.scrapedIds, isEmpty);
     });
 
     test('自动批量整理优先应用系列规则且命中项不再请求 TMDB', () async {
@@ -2760,6 +2944,7 @@ class _RecordingWorkTmdbCoordinator extends CloudWorkTmdbCoordinator {
 
   final Map<String, CloudWorkTmdbRecord> testRecords =
       <String, CloudWorkTmdbRecord>{};
+  CloudMediaTree? lastTree;
   int _testRecordsRevision = 0;
 
   @override
@@ -2770,6 +2955,7 @@ class _RecordingWorkTmdbCoordinator extends CloudWorkTmdbCoordinator {
 
   @override
   Future<void> loadAndSchedule(CloudMediaTree tree) async {
+    lastTree = tree;
     for (final work in tree.works) {
       testRecords.putIfAbsent(
         work.workKey,
@@ -2938,6 +3124,11 @@ class _RuleApplyingAutoOrganizeTmdbCoordinator
     extends _AutoOrganizeTmdbCoordinator {
   final List<String> appliedRuleIds = <String>[];
   final List<String> scrapedIds = <String>[];
+  final protectedRecords = <CloudResourceTmdbRecord>[];
+
+  @override
+  Future<List<CloudResourceTmdbRecord>> storedForSource(String sourceId) async =>
+      protectedRecords;
 
   @override
   Future<CloudSeriesRuleApplication?> applySeriesRule(
@@ -3038,6 +3229,17 @@ class _DelayedCloudClient extends _FakeCloudClient {
   Future<List<CloudFileEntry>> listDirectory(CloudRemoteRef directory) {
     listed.add(directory);
     return _completer.future;
+  }
+}
+
+class _DelayedCloseCloudClient extends _FakeCloudClient {
+  final closing = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> close() {
+    closing.complete();
+    return release.future;
   }
 }
 

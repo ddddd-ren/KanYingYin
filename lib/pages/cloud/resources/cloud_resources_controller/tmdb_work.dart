@@ -195,7 +195,16 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
     final selectedKeys = files.files.map((file) => file.workKey).toSet();
     final otherFiles = _indexedItems.values.where(
         (file) => selectedKeys.contains(file.workKey) && !files.contains(file));
-    if (rootConflict ||
+    // 同一标准季可能覆盖多个展示季，当前季度只能按实际文件范围提交。
+    final pendingSection =
+        wholeWork ? null : group.pendingSectionFor(candidate.metadata);
+    if (pendingSection != null) {
+      return bindSelectedFiles(
+          CloudWorkSelection(files.files, pendingSection: pendingSection),
+          candidate.metadata,
+          options: options);
+    }
+    if (rootConflict || (!wholeWork && group.episodeSection != null) ||
         (!wholeWork &&
             !group.usesAbsoluteNumbers &&
             ((group.workRecord?.metadata == null && otherFiles.isNotEmpty) ||
@@ -327,15 +336,42 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
   @override
   void _scheduleTmdb(
     CloudSource source,
-    List<CloudFileEntry> loadedEntries,
-  ) {
+    List<CloudFileEntry> loadedEntries, {
+    String? provider,
+  }) {
     final workCoordinator = _workTmdbCoordinator;
-    final tree = _mediaTree;
     final coordinator = _tmdbCoordinator;
+    if (coordinator == null && workCoordinator == null) return;
+    var tree = _mediaTree;
+    var indexed = _indexedItems;
+    if (provider != null) {
+      final included = source.providerPathMatcher(provider);
+      loadedEntries = loadedEntries
+          .where((entry) => included(entry.remotePath))
+          .toList(growable: false);
+      indexed = {
+        for (final entry in _indexedItems.entries)
+          if (included(entry.value.remotePath)) entry.key: entry.value,
+      };
+      if (tree != null && workCoordinator != null) {
+        // 跨挂载的作品留给整盘刷新，避免一次局部刷新改动另一盘的季集资料。
+        bool inScope(CloudWorkIdentity work) =>
+            included(work.root.remotePath) &&
+            work.standaloneVideos.every((video) => included(video.remotePath)) &&
+            work.seasons.every((season) => season.episodes
+                .every((episode) => included(episode.entry.remotePath)));
+        tree = CloudMediaTree(
+          sourceId: source.id,
+          works: tree.works.where(inScope).toList(growable: false),
+          ignored: const [],
+          conflicts: const [],
+        );
+      }
+    }
     if (workCoordinator != null && tree != null) {
       if (coordinator != null) {
         final keys = {
-          for (final entry in _indexedItems.entries)
+          for (final entry in indexed.entries)
             if (entry.value.workKey?.isNotEmpty != true) entry.key,
         };
         final loose = loadedEntries
@@ -346,7 +382,7 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
                 )))
             .toList(growable: false);
         final restore = loose.isEmpty
-            ? coordinator.restoreFiles(_indexedItems.keys.toSet())
+            ? coordinator.restoreFiles(indexed.keys.toSet())
             : coordinator.loadAndSchedule(CloudResourceDirectoryContext(
                 source: source,
                 directory:
@@ -354,7 +390,7 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
                 entries: loose,
                 isConfiguredRoot: true,
                 indexedItemsByKey: {
-                  for (final key in keys) key: _indexedItems[key]!
+                  for (final key in keys) key: indexed[key]!
                 },
               ));
         unawaited(restore.catchError((Object error) {
@@ -377,7 +413,7 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
               entries: List<CloudFileEntry>.unmodifiable(loadedEntries),
               isConfiguredRoot: true,
               indexedItemsByKey:
-                  Map<String, CloudMediaIndexItem>.unmodifiable(_indexedItems),
+                  Map<String, CloudMediaIndexItem>.unmodifiable(indexed),
             ),
           )
           .catchError((_) {}),

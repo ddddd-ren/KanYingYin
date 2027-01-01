@@ -9,6 +9,7 @@ import 'package:kanyingyin/services/local_media_library_builder.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_grouping_metadata.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/services/cloud/cloud_work_grouping_policy.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_episode_section.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_episode_title_resolver.dart';
 import 'package:path/path.dart' as p;
 
@@ -36,6 +37,7 @@ class MediaLibraryEpisode {
     this.modifiedAt,
     this.seasonNumber,
     this.episodeNumber,
+    this.episodeSection,
     this.playbackVersionKey,
     this.sharedFromVersionLabel,
     this.subtitleRemotePaths = const <String>[],
@@ -62,6 +64,7 @@ class MediaLibraryEpisode {
       modifiedAt: localItem.modified,
       seasonNumber: localItem.seasonNumber,
       episodeNumber: localItem.episodeNumber,
+      episodeSection: localItem.episodeSection,
       releaseTags: MediaReleaseTags(
         resolution: localItem.resolution,
         source: localItem.source,
@@ -90,6 +93,7 @@ class MediaLibraryEpisode {
     DateTime? modifiedAt,
     int? seasonNumber,
     int? episodeNumber,
+    TmdbEpisodeSection? episodeSection,
     String? playbackVersionKey,
     String? sharedFromVersionLabel,
     List<String> subtitleRemotePaths = const <String>[],
@@ -122,6 +126,7 @@ class MediaLibraryEpisode {
       modifiedAt: modifiedAt,
       seasonNumber: seasonNumber,
       episodeNumber: episodeNumber,
+      episodeSection: episodeSection,
       playbackVersionKey: playbackVersionKey,
       sharedFromVersionLabel: sharedFromVersionLabel,
       subtitleRemotePaths: subtitleRemotePaths,
@@ -150,6 +155,10 @@ class MediaLibraryEpisode {
   final DateTime? modifiedAt;
   final int? seasonNumber;
   final int? episodeNumber;
+  final TmdbEpisodeSection? episodeSection;
+  int? get displaySeasonNumber => episodeSection?.seasonHint ?? seasonNumber;
+  int? get displayEpisodeNumber =>
+      episodeSection?.byEpisode[episodeNumber]?.ordinal ?? episodeNumber;
   final String? playbackVersionKey;
   final String? sharedFromVersionLabel;
   final List<String> subtitleRemotePaths;
@@ -314,10 +323,11 @@ class CloudMediaLibraryAggregator {
                       ? item.name
                       : _episodeDisplayName(
                           item.name,
-                          metadata ?? item.tmdb,
+                          item.tmdb ?? metadata,
                           item.seasonNumber,
                           item.episodeNumber,
                           seriesTitle: local.title,
+                          section: item.episodeSection,
                         ),
                   localItem: item,
                   isAvailable:
@@ -331,16 +341,27 @@ class CloudMediaLibraryAggregator {
         .where((item) => sources[item.sourceId]?.enabled == true)
         .toList(growable: false);
     final groups = <String, List<CloudMediaIndexItem>>{};
+    final sections = Map<CloudMediaIndexItem, TmdbEpisodeSection>.identity();
     for (final item in availableCloudItems) {
+      final record = _recordForItem(item, workRecordsByKey);
+      final section = !item.episodeMatchPending &&
+              item.mediaType != CloudMediaType.movie &&
+              record?.status == CloudWorkTmdbStatus.matched
+          ? TmdbEpisodeSection.displayFor(
+              record?.metadata, item.seasonNumber, item.episodeNumber)
+          : null;
+      if (section != null) sections[item] = section;
       groups
           .putIfAbsent(
-            _cloudGroupKey(item, workRecordsByKey),
+            _cloudGroupKey(item, record, section),
             () => [],
           )
           .add(item);
     }
     for (final entry in groups.entries) {
-      final items = entry.value..sort(_compareCloudEpisodes);
+      final items = entry.value;
+      final section = sections[items.first];
+      items.sort((a, b) => _compareCloudEpisodes(a, b, section));
       final source = sources[items.first.sourceId];
       final indexedMetadata = _metadataItem(items);
       final workRecord = _workRecord(items, workRecordsByKey);
@@ -356,7 +377,7 @@ class CloudMediaLibraryAggregator {
               : items.first.seriesName.trim());
       final effectiveTitle =
           workRecord?.effectiveTitle(recognizedTitle) ?? recognizedTitle;
-      final title = _cloudGroupTitle(items.first, effectiveTitle);
+      final title = _cloudGroupTitle(items.first, effectiveTitle, section);
       final posterOverride =
           workMetadata?.imageOverride.posterForSeason(seasonNumber);
       final posterUrl = posterOverride ??
@@ -406,6 +427,7 @@ class CloudMediaLibraryAggregator {
                     item,
                     workMetadata,
                     effectiveTitle: effectiveTitle,
+                    section: section,
                   ),
                   sourceId: item.sourceId,
                   sourceName: source?.name ?? item.sourceId,
@@ -425,6 +447,7 @@ class CloudMediaLibraryAggregator {
                   modifiedAt: item.modifiedAt,
                   seasonNumber: CloudMediaGroupingMetadata.seasonNumber(item),
                   episodeNumber: item.episodeNumber,
+                  episodeSection: section,
                   subtitleRemotePaths: item.subtitlePaths,
                   subtitleRemoteRefs: item.subtitleRefs,
                 ))
@@ -476,17 +499,18 @@ class CloudMediaLibraryAggregator {
 
   String _cloudGroupKey(
     CloudMediaIndexItem item,
-    Map<String, CloudWorkTmdbRecord> records,
+    CloudWorkTmdbRecord? record,
+    TmdbEpisodeSection? section,
   ) {
     final workKey = item.workKey?.trim() ?? '';
-    final record = _recordForItem(item, records);
     final groupKey = _workGroupingPolicy.matchedGroupKey(item.sourceId, record) ??
         (item.tmdbId != null
             ? '${item.sourceId}|tmdb|${item.mediaType == CloudMediaType.movie ? 'movie' : 'tv'}|${item.tmdbId}'
             : workKey.isNotEmpty
                 ? '${item.sourceId}|work|$workKey'
                 : '${item.sourceId}|series|${p.posix.dirname(item.remotePath)}|${item.seriesName.trim().toLowerCase()}');
-    return '$groupKey|${_groupVariant(item)}';
+    final suffix = section == null ? '' : '|section:${section.displayKey}';
+    return '$groupKey|${_groupVariant(item)}$suffix';
   }
 
   static CloudWorkTmdbRecord? _recordForItem(
@@ -495,6 +519,7 @@ class CloudMediaLibraryAggregator {
   ) {
     final record = records[item.workKey];
     if (record == null || record.sourceId != item.sourceId ||
+        record.workKey != item.workKey ||
         (item.tmdbId != null && record.metadata?.id != item.tmdbId)) {
       return null;
     }
@@ -540,14 +565,15 @@ class CloudMediaLibraryAggregator {
     return null;
   }
 
-  static String _cloudGroupTitle(CloudMediaIndexItem item, String? tmdbTitle) {
+  static String _cloudGroupTitle(CloudMediaIndexItem item, String? tmdbTitle,
+      TmdbEpisodeSection? section) {
     final scrapedName = tmdbTitle?.trim() ?? '';
     final name = scrapedName.isNotEmpty
         ? scrapedName
         : item.seriesName.trim().isEmpty
             ? item.name
             : item.seriesName.trim();
-    final season = CloudMediaGroupingMetadata.seasonNumber(item);
+    final season = section?.seasonHint ?? CloudMediaGroupingMetadata.seasonNumber(item);
     if (season == 0) return '$name 特别篇';
     if (season != null && season > 0) {
       return '$name S${season.toString().padLeft(2, '0')}';
@@ -559,6 +585,7 @@ class CloudMediaLibraryAggregator {
     CloudMediaIndexItem item,
     TmdbMetadata? workMetadata, {
     required String effectiveTitle,
+    required TmdbEpisodeSection? section,
   }) {
     if (item.episodeMatchPending ||
         (item.manualEpisodeOverride && item.episodeNumber == null) ||
@@ -583,17 +610,18 @@ class CloudMediaLibraryAggregator {
       item.seasonNumber,
       item.episodeNumber,
       seriesTitle: effectiveTitle,
+      section: section,
     );
   }
 
   static String _episodeDisplayName(String originalName, TmdbMetadata? metadata,
       int? seasonNumber, int? episodeNumber,
-      {String? seriesTitle}) {
+      {String? seriesTitle, TmdbEpisodeSection? section}) {
     final episodeName = _episodeName(metadata, seasonNumber, episodeNumber);
     return const TmdbEpisodeTitleResolver().resolveWithExtension(
       seriesTitle: seriesTitle ?? metadata?.title,
-      seasonNumber: seasonNumber,
-      episodeNumber: episodeNumber,
+      seasonNumber: section?.seasonHint ?? seasonNumber,
+      episodeNumber: section?.byEpisode[episodeNumber]?.ordinal ?? episodeNumber,
       episodeName: episodeName,
       originalFileName: originalName,
     );
@@ -629,8 +657,10 @@ class CloudMediaLibraryAggregator {
   }
 
   static int _compareCloudEpisodes(
-      CloudMediaIndexItem a, CloudMediaIndexItem b) {
-    final episode = (a.episodeNumber ?? 0).compareTo(b.episodeNumber ?? 0);
+      CloudMediaIndexItem a, CloudMediaIndexItem b, TmdbEpisodeSection? section) {
+    int ordinal(CloudMediaIndexItem item) =>
+        section?.byEpisode[item.episodeNumber]?.ordinal ?? item.episodeNumber ?? 0;
+    final episode = ordinal(a).compareTo(ordinal(b));
     return episode != 0 ? episode : a.name.compareTo(b.name);
   }
 }

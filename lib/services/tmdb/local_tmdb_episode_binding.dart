@@ -89,12 +89,7 @@ class LocalTmdbEpisodeBinding {
       if (!item.location.isFile ||
           item.episodeNumber != null ||
           (item.seasonNumber ?? 0) != 0 ||
-          item.effectiveTmdbIdentity != null ||
-          item.manualOverride ||
-          item.titleLocked ||
-          item.posterLocked ||
-          item.overviewLocked ||
-          item.tmdbMatchOrigin == TmdbMatchOrigin.manual) {
+          !item.canAutoScrapeTmdb) {
         continue;
       }
       final root = (
@@ -163,7 +158,9 @@ class LocalTmdbEpisodeBinding {
     final groups = Map<TmdbMetadata, List<LocalMediaIndexItem>>.identity();
     for (final item in items) {
       final metadata = available[item.id];
-      if (metadata != null) (groups[metadata] ??= []).add(item);
+      if (metadata != null && item.canAutoScrapeTmdb) {
+        (groups[metadata] ??= []).add(item);
+      }
     }
     final result = <String, LocalMediaIndexItem>{};
     for (final group in groups.entries) {
@@ -247,14 +244,7 @@ class LocalTmdbEpisodeBinding {
         if (results[id] case final value?) id: value,
     };
     for (final item in candidates) {
-      if (item.manualOverride ||
-          item.titleLocked ||
-          item.posterLocked ||
-          item.overviewLocked ||
-          item.tmdbMatchOrigin == TmdbMatchOrigin.manual ||
-          item.tmdb != null && !item.episodeMatchPending) {
-        continue;
-      }
+      if (!item.canAutoScrapeTmdb) continue;
       final updated = results[item.id];
       if (updated == null) continue;
       if (!anchorSeasons.contains(updated.seasonNumber)) continue;

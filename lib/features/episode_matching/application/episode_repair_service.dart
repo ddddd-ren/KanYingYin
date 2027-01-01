@@ -209,7 +209,11 @@ final class EpisodeRepairService {
             !item.tmdb!.imageOverride.isEmpty) {
           return item;
         }
-        return item.copyWith(clearTmdb: true, clearTmdbIdentity: true);
+        return item.copyWith(
+          clearTmdb: true,
+          clearTmdbIdentity: true,
+          scrapeStatus: TmdbScrapeStatus.none,
+        );
       }),
     );
     final neighbors = <(String, String, String), Map<String, TmdbMetadata>>{};

@@ -32,7 +32,7 @@ class CloudVersionInfo {
   String get sampleLabel {
     final measured = sample;
     if (measured == null) return '';
-    final number = measured.$1.episodeNumber;
+    final number = measured.$1.displayEpisodeNumber;
     final info = measured.$2;
     return [
       if (number != null)

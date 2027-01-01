@@ -35,6 +35,28 @@ class CloudWallResource {
   String get description => source.badgeDescription(label);
   late final MediaLibrarySeries? series = owner.visibleSeriesForGroup(group);
   late final List<LibraryVersion> versions = _versions();
+
+  // 分集卡使用临时展示键。保存偏好时还原到同一季度的版本，补集也按所选版本记忆。
+  String preferenceKey(LibraryVersion version) {
+    final parent = seasonResource;
+    if (parent == null) return version.key;
+    final episode = version.episodes.firstOrNull;
+    if (episode == null) return version.key;
+    final matching = parent.versions.where((candidate) =>
+        candidate.episodes.any((file) =>
+            file.playbackVersionKey == episode.playbackVersionKey &&
+            file.remoteId == episode.remoteId &&
+            file.remotePath == episode.remotePath));
+    return matching.singleOrNull?.key ?? version.key;
+  }
+
+  LibraryVersion? versionForPlaybackKey(String? key) => key == null
+      ? null
+      : versions
+          .where((version) =>
+              version.episodes.firstOrNull?.playbackVersionKey == key)
+          .singleOrNull;
+
   List<LibraryVersion> _versions() {
     final item = series;
     if (item == null) return const [];
@@ -191,10 +213,19 @@ class CloudWallResource {
     }
     final numbers = item.episodes.map((e) => e.episodeNumber).toSet();
     if (numbers.any((n) => n == null || n <= 0)) return null;
+    final section = group.episodeSection;
+    if (section != null) {
+      if (section.seasonNumber != season ||
+          numbers.any((n) => !section.byEpisode.containsKey(n))) {
+        return null;
+      }
+      identity = '$identity:order:${section.group.id}';
+    }
     final ordered = numbers.whereType<int>().toList()..sort();
+    final scope = section == null ? '' : ':section:${section.displayKey}';
     return (
       identity: identity,
-      versionKey: '$identity:season:$season:episodes:${ordered.join(',')}',
+      versionKey: '$identity:season:$season$scope:episodes:${ordered.join(',')}',
     );
   }
 }
@@ -208,7 +239,7 @@ class CloudWallCard {
   Iterable<CloudWallResource> get resources =>
       isCollection ? parts.expand((part) => part.members) : members;
   late final int seasonCount =
-      parts.map((part) => part.first.group.seasonNumber).toSet().length;
+      parts.map((part) => part.first.group.displaySeasonNumber).toSet().length;
   late final int episodeCount = _countEpisodes();
 
   int _countEpisodes() {
@@ -219,8 +250,8 @@ class CloudWallCard {
     for (final part in parts) {
       final group = part.first.group;
       final episodes =
-          group.videos.map((v) => v.episodeNumber).nonNulls.toSet();
-      numbers.addAll(episodes.map((number) => (group.seasonNumber, number)));
+          group.videos.map(group.displayEpisodeNumber).nonNulls.toSet();
+      numbers.addAll(episodes.map((number) => (group.displaySeasonNumber, number)));
       if (group.uniqueEpisodeCount > episodes.length) {
         unnumbered += group.uniqueEpisodeCount - episodes.length;
       }
@@ -240,6 +271,12 @@ class CloudWallCard {
   final List<CloudWallResource> members;
   CloudWallResource get first => members.first;
   bool get merged => members.length > 1;
+  String get preferenceScope {
+    final resource = first.seasonResource ?? first;
+    return merged
+        ? 'cloud:${resource.mergeKey!.split(':episodes:').first}'
+        : 'cloud:source:${resource.source.id}:${resource.group.stableKey}';
+  }
   late final List<String> labels =
       resources.map((m) => m.label).toSet().toList();
   String tooltipFor(String label) => resources
@@ -275,37 +312,34 @@ class CloudUnifiedCollection {
     this.merge = true,
     this.sort = CloudWallSort.title,
     this.display = CloudWallDisplay.season,
+    CloudUnifiedCollection? previous,
   }) {
-    final items = <CloudWallResource>[];
+    final matches = <CloudResourcesController, Set<CloudResourceMediaGroup>>{};
     for (final owner in owners) {
       if (owner.selectedSource == null) continue;
       final collection = owner.collection;
       _collections[owner] = collection;
-      for (final group in collection.groups) {
-        if (group.videos.isEmpty) continue;
-        final resource = CloudWallResource(owner, group);
-        if ((provider == null || provider == resource.label) &&
-            resource.matchesCategory(category)) {
-          items.add(resource);
-        }
+      if (!identical(collection.base, collection)) {
+        matches[owner] = collection.groups.toSet();
       }
     }
-    items.sort((a, b) {
-      final order = switch (sort) {
-        CloudWallSort.recent => b.updated.compareTo(a.updated),
-        CloudWallSort.size => b.size.compareTo(a.size),
-        CloudWallSort.title => 0,
-      };
-      if (order != 0) return order;
-      final title = a.title.compareTo(b.title);
-      if (title != 0) return title;
-      final source = a.source.id.compareTo(b.source.id);
-      return source != 0
-          ? source
-          : a.group.stableKey.compareTo(b.group.stableKey);
-    });
+    // 仅关键词发生变化时，复用全部来源的排序和已核验的作品身份。
+    // 仍然先筛选后合并，避免把另一网盘里未命中的版本带入结果。
+    if (previous != null &&
+        previous.provider == provider &&
+        previous.category == category &&
+        previous.sort == sort &&
+        previous._collections.length == _collections.length &&
+        _collections.entries.every((entry) => identical(
+            previous._collections[entry.key]?.base, entry.value.base))) {
+      _sortedResources = previous._sortedResources;
+      _subtitleKeys = previous._subtitleKeys;
+    } else {
+      _sortedResources = _sortResources();
+    }
     final merged = <String, CloudWallCard>{};
-    for (final resource in items) {
+    for (final resource in _sortedResources) {
+      if (matches[resource.owner]?.contains(resource.group) == false) continue;
       final identity = merge ? resource.mergeKey : null;
       final existing = merged[identity];
       if (existing != null &&
@@ -333,6 +367,37 @@ class CloudUnifiedCollection {
   final CloudWallSort sort;
   final CloudWallDisplay display;
   final _collections = <CloudResourcesController, CloudResourceCollection>{};
+  late final List<CloudWallResource> _sortedResources;
+
+  List<CloudWallResource> _sortResources() {
+    final items = <CloudWallResource>[];
+    for (final entry in _collections.entries) {
+      for (final group in entry.value.base.groups) {
+        if (group.videos.isEmpty) continue;
+        final resource = CloudWallResource(entry.key, group);
+        if ((provider == null || provider == resource.label) &&
+            resource.matchesCategory(category)) {
+          items.add(resource);
+        }
+      }
+    }
+    items.sort((a, b) {
+      final order = switch (sort) {
+        CloudWallSort.recent => b.updated.compareTo(a.updated),
+        CloudWallSort.size => b.size.compareTo(a.size),
+        CloudWallSort.title => 0,
+      };
+      if (order != 0) return order;
+      final title = a.title.compareTo(b.title);
+      if (title != 0) return title;
+      final source = a.source.id.compareTo(b.source.id);
+      return source != 0
+          ? source
+          : a.group.stableKey.compareTo(b.group.stableKey);
+    });
+    return items;
+  }
+
   // 扫描只更新进度时复用排序、版本和字幕信息，数据变化后按来源集合引用失效。
   bool reusable(List<CloudResourcesController> owners, String? provider,
           String? category, bool merge, CloudWallSort sort,
@@ -345,7 +410,8 @@ class CloudUnifiedCollection {
       owners.length == _collections.length &&
       owners.every((owner) => identical(_collections[owner], owner.collection));
 
-  late final Set<String> subtitleKeys = {
+  Set<String>? _subtitleKeys;
+  Set<String> get subtitleKeys => _subtitleKeys ??= {
     for (final owner in _collections.keys)
       for (final entry in owner.entries)
         if (owner.hasSubtitle(entry))

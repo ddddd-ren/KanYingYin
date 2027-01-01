@@ -1406,6 +1406,40 @@ void main() {
     );
   });
 
+  testWidgets('网盘刷新不覆盖未提交的拼音和短英文，回车可立即查', (tester) async {
+    final controller = _HideVideoPageController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: CloudResourcesPage(controller: controller)),
+    );
+    await tester.pumpAndSettle();
+    final field = find.byKey(const ValueKey('cloud-resource-search'));
+    await tester.showKeyboard(field);
+    const draft = TextEditingValue(
+      text: 'zhong',
+      selection: TextSelection.collapsed(offset: 5),
+      composing: TextRange(start: 0, end: 5),
+    );
+    tester.testTextInput.updateEditingValue(draft);
+    controller.emitProgress();
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.widget<TextField>(field).controller!.value, draft);
+    expect(controller.query, isEmpty);
+    await tester.enterText(field, 'zh');
+    controller.emitProgress();
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.widget<TextField>(field).controller!.text, 'zh');
+    expect(controller.query, isEmpty);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    expect(controller.query, 'zh');
+    expect(find.text('没有找到匹配的视频'), findsOneWidget);
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pump();
+    expect(controller.query, isEmpty);
+    expect(find.text('没有找到匹配的视频'), findsNothing);
+  });
+
   testWidgets('搜索无匹配结果时不误报视频已隐藏', (tester) async {
     final controller = _HideVideoPageController(
       hasHistoricalHiddenVideo: true,
@@ -1419,7 +1453,7 @@ void main() {
       find.widgetWithText(TextField, '搜索全部网盘资源'),
       'zho',
     );
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 280));
 
     expect(find.text('没有找到匹配的视频'), findsOneWidget);
     expect(find.text('视频已隐藏，可从更多网盘操作中恢复'), findsNothing);
@@ -2980,6 +3014,30 @@ void main() {
     fixture.controller.dispose();
   });
 
+  testWidgets('来源批量刮削只请求新文件，单独保留已有索引资料', (tester) async {
+    final old = _pageVideo('old', '/影视/已匹配.mkv', '已匹配.mkv');
+    final added = _pageVideo('added', '/影视/新增.mkv', '新增.mkv');
+    final coordinator = _ManualTmdbCoordinator();
+    final fixture = await _PageFixture.create(
+      source: _quarkSource,
+      entries: [added, old],
+      indexedItems: [
+        _pageIndexedVideo(old, []).copyWith(tmdbId: 42, tmdbTitle: '保留原名'),
+      ],
+      tmdbCoordinator: coordinator,
+    );
+    await tester.pumpWidget(
+      MaterialApp(home: CloudResourcesPage(controller: fixture.controller)),
+    );
+    await tester.pumpAndSettle();
+    await _openCloudMoreActions(tester);
+    await tester.tap(find.text('刮削当前来源'));
+    await tester.pumpAndSettle();
+    expect(coordinator.scrapedTarget?.remote.id, 'added');
+    expect(find.textContaining('无结果 1 项，失败 0 项，已保留 1 项已有资料'), findsOneWidget);
+    fixture.controller.dispose();
+  });
+
   testWidgets('批量刮削不中断并汇总成功待确认无结果和失败', (tester) async {
     final coordinator = _BatchTmdbCoordinator();
     final fixture = await _PageFixture.create(
@@ -3298,6 +3356,8 @@ class _HideVideoPageController extends CloudResourcesController {
 
   final Set<String> hiddenIds = <String>{};
   final bool hasHistoricalHiddenVideo;
+
+  void emitProgress() => notifyListeners();
 
   @override
   List<CloudHiddenVideo> get hiddenVideos => hasHistoricalHiddenVideo

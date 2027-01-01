@@ -3,11 +3,62 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/modules/local/local_media_index_item.dart';
+import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/repositories/local_media_index_repository.dart';
 import 'package:kanyingyin/services/local_media_index_metadata_refresher.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  test('文件名与旧刮削资料冲突时，后台刷新保留作品和季集映射', () async {
+    final dir = await Directory.systemTemp.createTemp('metadata_matched_');
+    addTearDown(() => dir.delete(recursive: true));
+    final file =
+        await File(p.join(dir.path, '原文件 S01E01.mkv')).writeAsString('video');
+    final metadata = TmdbMetadata(
+      id: 25,
+      title: '已确认剧名',
+      mediaType: TmdbMediaType.tv,
+      language: 'zh-CN',
+      matchedAt: DateTime(2026),
+      matchConfidence: 1,
+    );
+    final original = LocalMediaIndexItem.fromFile(
+      file: file,
+      stat: await file.stat(),
+      sourcePath: dir.path,
+    ).copyWith(
+      seriesName: '已确认剧名',
+      seasonNumber: 2,
+      episodeNumber: 5,
+      episodeTitle: '已确认集名',
+      tmdb: metadata,
+      tmdbIdentity: 'tv:25',
+      scrapeStatus: TmdbScrapeStatus.matched,
+      posterLocked: true,
+      derivedMetadataVersion: 0,
+    );
+    final repository = _MemoryMediaIndexRepository();
+    await repository.saveForSource(dir.path, [original]);
+    final progress = <(int, int, String)>[];
+    final result = await LocalMediaIndexMetadataRefresher().refreshRepository(
+      repository,
+      onProgress: (current, total, name) =>
+          progress.add((current, total, name)),
+    );
+    final updated = repository.getAll().single;
+    expect(result.refreshedCount, 1);
+    expect(progress, [(1, 1, original.name)]);
+    expect(updated.seriesName, original.seriesName);
+    expect(updated.seasonNumber, original.seasonNumber);
+    expect(updated.episodeNumber, original.episodeNumber);
+    expect(updated.episodeTitle, original.episodeTitle);
+    expect(updated.tmdb, same(metadata));
+    expect(updated.tmdbIdentity, original.tmdbIdentity);
+    expect(updated.posterLocked, isTrue);
+    expect(updated.scrapeStatus, TmdbScrapeStatus.matched);
+    expect(updated.hasCurrentDerivedMetadata, isTrue);
+  });
+
   test('当前索引只读一次，同一来源的旧条目共用一次快照', () async {
     final directory = await Directory.systemTemp.createTemp('metadata_reads_');
     addTearDown(() => directory.delete(recursive: true));

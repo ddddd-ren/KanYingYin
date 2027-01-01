@@ -18,11 +18,37 @@ abstract class ILocalMediaScanner {
   });
 }
 
+class LocalDirectoryScanProgress {
+  const LocalDirectoryScanProgress({
+    required this.processedEntries,
+    required this.videoCount,
+    required this.newItems,
+  });
+
+  final int processedEntries;
+  final int videoCount;
+  final List<LocalFileItem> newItems;
+}
+
+abstract interface class IProgressiveLocalMediaScanner
+    implements ILocalMediaScanner {
+  @override
+  Future<LocalScanResult> scan(
+    String path, {
+    required LocalSortMode sortMode,
+    required bool ascending,
+    bool Function()? isCancelled,
+    bool recursive = true,
+    Map<MediaLocation, LocalFileItem> cachedItems = const {},
+    void Function(LocalDirectoryScanProgress)? onProgress,
+  });
+}
+
 class LocalDirectoryScanCancelled implements Exception {
   const LocalDirectoryScanCancelled();
 }
 
-class LocalMediaScanner implements ILocalMediaScanner {
+class LocalMediaScanner implements IProgressiveLocalMediaScanner {
   LocalMediaScanner({
     LocalEpisodeParser? episodeParser,
     LocalSubtitleMatcher? subtitleMatcher,
@@ -54,12 +80,18 @@ class LocalMediaScanner implements ILocalMediaScanner {
     required LocalSortMode sortMode,
     required bool ascending,
     bool Function()? isCancelled,
+    bool recursive = true,
+    Map<MediaLocation, LocalFileItem> cachedItems = const {},
+    void Function(LocalDirectoryScanProgress)? onProgress,
   }) async {
     return scanLocation(
       MediaLocation.file(path),
       sortMode: sortMode,
       ascending: ascending,
       isCancelled: isCancelled,
+      recursive: recursive,
+      cachedItems: cachedItems,
+      onProgress: onProgress,
     );
   }
 
@@ -68,6 +100,9 @@ class LocalMediaScanner implements ILocalMediaScanner {
     required LocalSortMode sortMode,
     required bool ascending,
     bool Function()? isCancelled,
+    bool recursive = true,
+    Map<MediaLocation, LocalFileItem> cachedItems = const {},
+    void Function(LocalDirectoryScanProgress)? onProgress,
   }) async {
     bool cancelled() => isCancelled?.call() ?? false;
     if (cancelled()) throw const LocalDirectoryScanCancelled();
@@ -77,93 +112,155 @@ class LocalMediaScanner implements ILocalMediaScanner {
     var skippedCount = 0;
     var filteredBySizeCount = 0;
     var sourceAccessible = true;
+    var hasUnscannedDirectories = false;
     final failedPaths = <String>[];
     var processedEntries = 0;
     final provider = _providerFor(location);
+    var published = 0;
+    var reportedEntries = 0;
+    final elapsed = Stopwatch()..start();
+
+    void publish({bool flush = false}) {
+      if (onProgress == null || cancelled()) return;
+      if (reportedEntries == processedEntries && published == items.length) {
+        return;
+      }
+      // 首个视频立即展示。后续只传新增条目，避免反复复制整个目录。
+      if (!flush &&
+          !(published == 0 && items.isNotEmpty) &&
+          items.length - published < 32 &&
+          processedEntries - reportedEntries < 128 &&
+          elapsed.elapsedMilliseconds < 150) {
+        return;
+      }
+      onProgress(LocalDirectoryScanProgress(
+        processedEntries: processedEntries,
+        videoCount: items.length,
+        newItems: items.sublist(published),
+      ));
+      published = items.length;
+      reportedEntries = processedEntries;
+      elapsed.reset();
+    }
+
+    Stream<LocalMediaEntry> entriesFor(MediaLocation directory) async* {
+      if (provider is FileSystemMediaEntryProvider) {
+        yield* provider.streamChildren(directory, isCancelled: isCancelled);
+      } else {
+        for (final entry in await provider.listChildren(directory)) {
+          if (cancelled()) return;
+          yield entry;
+        }
+      }
+    }
 
     Future<void> collectDirectory(
       MediaLocation directory,
       String logicalDirectory,
     ) async {
       if (cancelled()) return;
-      final List<LocalMediaEntry> entries;
+      final children = <LocalMediaEntry>[];
+      final pendingDetails = <int>[];
       try {
-        entries = provider is FileSystemMediaEntryProvider
-            ? await provider.listChildren(directory, isCancelled: isCancelled)
-            : await provider.listChildren(directory);
-      } on Object {
-        failedPaths.add(directory.value);
-        skippedCount++;
-        if (directory == location) sourceAccessible = false;
-        return;
-      }
-      for (final entry in entries) {
-        // 缓存命中时也定期让出事件循环，避免连续微任务阻塞界面。
-        if (++processedEntries % 64 == 0) {
-          await Future<void>.delayed(Duration.zero);
-        }
-        if (cancelled()) return;
-        try {
-          final name = entry.name;
-          if (name.startsWith('.')) {
-            skippedCount++;
-            continue;
+        await for (final entry in entriesFor(directory)) {
+          if (++processedEntries % 64 == 0) {
+            await Future<void>.delayed(Duration.zero);
           }
-
-          if (entry.isDirectory) {
-            if (LocalVideoFileTypes.isWindowsSystemDirectory(name)) {
+          if (cancelled()) return;
+          try {
+            final name = entry.name;
+            if (name.startsWith('.') ||
+                (entry.isDirectory &&
+                    LocalVideoFileTypes.isWindowsSystemDirectory(name))) {
               skippedCount++;
               continue;
             }
-            await collectDirectory(
-              entry.location,
-              p.join(logicalDirectory, name),
+            if (entry.isDirectory) {
+              if (recursive) {
+                children.add(entry);
+              } else {
+                hasUnscannedDirectories = true;
+              }
+              continue;
+            }
+            if (!LocalVideoFileTypes.isVideoPath(name)) {
+              skippedCount++;
+              continue;
+            }
+            if (!LocalVideoFileTypes.isRecognizedVideoSize(
+              entry.size,
+              minSizeBytes: minSizeBytes,
+            )) {
+              filteredBySizeCount++;
+              skippedCount++;
+              continue;
+            }
+            final cached = cachedItems[entry.location];
+            if (cached != null &&
+                cached.size == entry.size &&
+                cached.modified.millisecondsSinceEpoch ==
+                    entry.modified.millisecondsSinceEpoch) {
+              items.add(cached);
+              continue;
+            }
+            final displayPath = entry.location.isFile
+                ? entry.location.value
+                : p.join(logicalDirectory, name);
+            final item = LocalFileItem(
+              location: entry.location,
+              name: name,
+              size: entry.size,
+              modified: entry.modified,
+              isDirectory: false,
+              isVideo: true,
+              episodeInfo: _episodeParser.parse(displayPath),
             );
-            continue;
-          }
-
-          if (!LocalVideoFileTypes.isVideoPath(name)) {
+            if (entry.location.isFile) pendingDetails.add(items.length);
+            items.add(item);
+          } catch (e) {
+            failedPaths.add(entry.location.value);
             skippedCount++;
-            continue;
+            AppLogger().w(
+              'LocalMediaScanner: skip entry ${entry.location.value}: $e',
+            );
+          } finally {
+            publish();
           }
-          if (!LocalVideoFileTypes.isRecognizedVideoSize(
-            entry.size,
-            minSizeBytes: minSizeBytes,
-          )) {
-            filteredBySizeCount++;
-            skippedCount++;
-            continue;
-          }
-          final displayPath = entry.location.isFile
-              ? entry.location.value
-              : p.join(logicalDirectory, name);
-          final cover = entry.location.isFile
-              ? await _coverFinder.findVideoCover(entry.location.value)
-              : null;
           if (cancelled()) return;
-          items.add(LocalFileItem(
-            location: entry.location,
-            name: name,
-            size: entry.size,
-            modified: entry.modified,
-            isDirectory: false,
-            isVideo: true,
-            cover: cover,
-            subtitlePath: entry.location.isFile
-                ? await _subtitleMatcher.findForVideo(
-                    entry.location.value,
-                    scanSession: subtitleSession,
-                  )
-                : null,
-            episodeInfo: _episodeParser.parse(displayPath),
-          ));
-        } catch (e) {
-          failedPaths.add(entry.location.value);
-          skippedCount++;
-          AppLogger().w(
-            'LocalMediaScanner: skip entry ${entry.location.value}: $e',
-          );
         }
+      } on Object catch (error) {
+        failedPaths.add(directory.value);
+        skippedCount++;
+        if (directory == location) sourceAccessible = false;
+        AppLogger().w('LocalMediaScanner: 读取目录失败 $directory: $error');
+      }
+
+      // 先交付可播放的视频，再查封面和字幕。递归前先关闭本层目录流。
+      publish(flush: directory == location);
+      for (final index in pendingDetails) {
+        if (cancelled()) return;
+        final item = items[index];
+        try {
+          final cover = await _coverFinder.findVideoCover(item.path);
+          if (cancelled()) return;
+          items[index] = item.copyWith(
+            cover: cover,
+            subtitlePath: await _subtitleMatcher.findForVideo(
+              item.path,
+              scanSession: subtitleSession,
+            ),
+          );
+        } catch (e) {
+          failedPaths.add(item.path);
+          AppLogger().w('LocalMediaScanner: 读取封面或字幕失败 ${item.path}: $e');
+        }
+      }
+      for (final child in children) {
+        if (cancelled()) return;
+        await collectDirectory(
+          child.location,
+          p.join(logicalDirectory, child.name),
+        );
       }
     }
 
@@ -182,8 +279,9 @@ class LocalMediaScanner implements ILocalMediaScanner {
     }
 
     // 已经取消的目录不能把不完整的结果当成一次成功扫描。
+    publish(flush: true);
     if (cancelled()) throw const LocalDirectoryScanCancelled();
-    items.sort((a, b) => _compareItems(a, b, sortMode, ascending));
+    sortItems(items, sortMode, ascending);
     return LocalScanResult(
       currentPath: location.value,
       items: items,
@@ -191,6 +289,7 @@ class LocalMediaScanner implements ILocalMediaScanner {
       filteredBySizeCount: filteredBySizeCount,
       failedPaths: List.unmodifiable(failedPaths),
       sourceAccessible: sourceAccessible,
+      hasUnscannedDirectories: hasUnscannedDirectories,
       minSizeBytes: minSizeBytes,
     );
   }
@@ -202,26 +301,28 @@ class LocalMediaScanner implements ILocalMediaScanner {
     throw UnsupportedError('没有可用于该媒体位置的扫描器: ${location.kind.name}');
   }
 
-  int _compareItems(
-    LocalFileItem a,
-    LocalFileItem b,
+  static void sortItems(
+    List<LocalFileItem> items,
     LocalSortMode sortMode,
     bool ascending,
   ) {
-    if (a.isDirectory && !b.isDirectory) return -1;
-    if (!a.isDirectory && b.isDirectory) return 1;
-
-    final cmp = switch (sortMode) {
-      LocalSortMode.size => a.size.compareTo(b.size),
-      LocalSortMode.modified => a.modified.compareTo(b.modified),
-      LocalSortMode.name => _compareNaturalName(a.name, b.name),
-    };
-    return ascending ? cmp : -cmp;
+    final names = <String, List<_NaturalNamePart>>{};
+    List<_NaturalNamePart> parts(String name) =>
+        names.putIfAbsent(name, () => _splitNaturalParts(name));
+    items.sort((a, b) {
+      if (a.isDirectory && !b.isDirectory) return -1;
+      if (!a.isDirectory && b.isDirectory) return 1;
+      final cmp = switch (sortMode) {
+        LocalSortMode.size => a.size.compareTo(b.size),
+        LocalSortMode.modified => a.modified.compareTo(b.modified),
+        LocalSortMode.name => _compareNaturalName(parts(a.name), parts(b.name)),
+      };
+      return ascending ? cmp : -cmp;
+    });
   }
 
-  int _compareNaturalName(String left, String right) {
-    final leftParts = _splitNaturalParts(left);
-    final rightParts = _splitNaturalParts(right);
+  static int _compareNaturalName(
+      List<_NaturalNamePart> leftParts, List<_NaturalNamePart> rightParts) {
     final length = leftParts.length < rightParts.length
         ? leftParts.length
         : rightParts.length;
@@ -235,7 +336,7 @@ class LocalMediaScanner implements ILocalMediaScanner {
     return leftParts.length.compareTo(rightParts.length);
   }
 
-  List<_NaturalNamePart> _splitNaturalParts(String value) {
+  static List<_NaturalNamePart> _splitNaturalParts(String value) {
     final matches = RegExp(r'\d+|\D+').allMatches(value);
     return [
       for (final match in matches) _NaturalNamePart.from(match.group(0) ?? ''),

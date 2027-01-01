@@ -6,11 +6,14 @@ import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/local/tmdb_image_metadata.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_episode_section.dart';
 import 'package:kanyingyin/widgets/tmdb_image_picker_dialog.dart';
 
 Future<void> showCloudMediaDetailsDialog({
   required BuildContext context,
   required CloudMediaIndexItem item,
+  TmdbEpisodeSection? episodeSection,
+  String? displayName,
   AppPlatformCapabilities? capabilities,
   FutureOr<void> Function()? onPlay,
   Future<TmdbImageSet> Function(TmdbImageKind kind)? onLoadImages,
@@ -26,6 +29,8 @@ Future<void> showCloudMediaDetailsDialog({
       showDragHandle: true,
       builder: (_) => CloudMediaDetailsDialog(
         item: item,
+        episodeSection: episodeSection,
+        displayName: displayName,
         asSheet: true,
         onPlay: onPlay,
         onLoadImages: onLoadImages,
@@ -38,6 +43,8 @@ Future<void> showCloudMediaDetailsDialog({
     context: context,
     builder: (context) => CloudMediaDetailsDialog(
       item: item,
+      episodeSection: episodeSection,
+      displayName: displayName,
       onPlay: onPlay,
       onLoadImages: onLoadImages,
       onSaveImage: onSaveImage,
@@ -50,6 +57,8 @@ class CloudMediaDetailsDialog extends StatefulWidget {
   const CloudMediaDetailsDialog({
     super.key,
     required this.item,
+    this.episodeSection,
+    this.displayName,
     this.asSheet = false,
     this.onPlay,
     this.onLoadImages,
@@ -58,6 +67,8 @@ class CloudMediaDetailsDialog extends StatefulWidget {
   });
 
   final CloudMediaIndexItem item;
+  final TmdbEpisodeSection? episodeSection;
+  final String? displayName;
   final bool asSheet;
   final FutureOr<void> Function()? onPlay;
   final Future<TmdbImageSet> Function(TmdbImageKind kind)? onLoadImages;
@@ -105,7 +116,7 @@ class _CloudMediaDetailsDialogState extends State<CloudMediaDetailsDialog> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    _detail(context, '虚拟名称', item.displayName),
+                    _detail(context, '虚拟名称', widget.displayName ?? item.displayName),
                     _detail(context, '作品标题', item.seriesName),
                     _detail(context, '网盘原名', item.remoteName),
                     _detail(context, '网盘路径', item.remotePath),
@@ -269,8 +280,15 @@ class _CloudMediaDetailsDialogState extends State<CloudMediaDetailsDialog> {
     final season = item.seasonNumber;
     final episode = item.episodeNumber;
     if (season != null && episode != null) {
-      return 'S${season.toString().padLeft(2, '0')}'
+      final standard = 'S${season.toString().padLeft(2, '0')}'
           'E${episode.toString().padLeft(2, '0')}';
+      final section = widget.episodeSection;
+      final ordinal = section?.byEpisode[episode]?.ordinal;
+      if (section?.seasonNumber != season || ordinal == null ||
+          (section?.seasonHint == season && ordinal == episode)) {
+        return standard;
+      }
+      return '第 ${section!.seasonHint} 季第 $ordinal 集（TMDB $standard）';
     }
     if (season != null) return '第 $season 季';
     return '第 $episode 集';

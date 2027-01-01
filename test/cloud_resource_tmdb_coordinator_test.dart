@@ -131,7 +131,7 @@ void main() {
     expect(fixture.client.queries, isNot(contains('Recent')));
   });
 
-  test('资源只调度旧自动匹配并跳过当前版本和手动结果', () async {
+  test('升级或显示名变化也保留已有的自动和手动匹配', () async {
     final fixture = _Fixture(apiKey: 'key');
     final entries = <CloudFileEntry>[
       _directory('old', '/影视/Old', 'Old'),
@@ -148,9 +148,13 @@ void main() {
       _matchedResource(entries[2], TmdbMatchOrigin.manual, 0),
     ]);
 
-    await fixture.coordinator.loadAndSchedule(_context(entries));
+    await fixture.coordinator.loadAndSchedule(_context([
+      _directory('old', '/影视/Old', '新显示名'),
+      ...entries.skip(1),
+    ]));
 
-    expect(fixture.client.queries, <String>['Old', 'Old']);
+    expect(fixture.client.queries, isEmpty);
+    expect(fixture.coordinator.totalCount, 0);
   });
 
   test('自动请求并发不超过二且媒体根目录包含独立视频', () async {
@@ -304,7 +308,7 @@ void main() {
     expect(season.imageOverride.seasonPosters[1], '/season-new.jpg');
   });
 
-  test('失败状态更新不丢失自定义剧名', () async {
+  test('人工保存的剧名跳过后台调度并维持原状态', () async {
     final fixture = _Fixture(
       apiKey: 'key',
       client: _FakeTmdbClient(throwOnSearch: true),
@@ -319,7 +323,8 @@ void main() {
     );
 
     final stored = await fixture.repository.get(target.stableKey);
-    expect(stored?.status, CloudResourceTmdbStatus.failed);
+    expect(fixture.client.searchCalls, 0);
+    expect(stored?.status, CloudResourceTmdbStatus.unchecked);
     expect(stored?.customTitle, '新剧名');
   });
 

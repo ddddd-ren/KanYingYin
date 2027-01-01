@@ -63,8 +63,8 @@ class LibraryEpisodeAudit {
     var specialCount = 0;
     var invalidCount = 0;
     for (final episode in series.episodes) {
-      final season = episode.seasonNumber;
-      final number = episode.episodeNumber;
+      final season = episode.displaySeasonNumber;
+      final number = episode.displayEpisodeNumber;
       if (season == null || number == null || number <= 0 || season < 0) {
         if (season == 0 || number == 0) {
           specialCount++;
@@ -90,38 +90,41 @@ class LibraryEpisodeAudit {
       final numbers = <int>{};
       final duplicates = <int>{};
       for (final episode in episodes) {
-        final current = episode.episodeNumber;
+        final current = episode.displayEpisodeNumber;
         if (current != null) numbers.add(current);
       }
       final versionGroups = series.versions;
       if (versionGroups.isEmpty) {
         final seen = <int>{};
         for (final episode in episodes) {
-          final current = episode.episodeNumber;
+          final current = episode.displayEpisodeNumber;
           if (current != null && !seen.add(current)) duplicates.add(current);
         }
       } else {
         for (final version in versionGroups) {
           final seen = <int>{};
           for (final episode in version.episodes.where(
-            (item) => item.seasonNumber == number && item.episodeNumber != null,
+            (item) => item.displaySeasonNumber == number && item.displayEpisodeNumber != null,
           )) {
-            final current = episode.episodeNumber!;
+            final current = episode.displayEpisodeNumber!;
             if (!seen.add(current)) duplicates.add(current);
           }
         }
       }
+      // 缺集只检查当前展示组，播出日期仍从对应的标准单集读取。
+      final section = episodes.first.episodeSection;
       final expectedMetadata = expectedSeasons[number];
-      final int? expected = expectedMetadata?.episodeCount;
+      final int? expected = section?.items.length ?? expectedMetadata?.episodeCount;
       final missing = <int>[];
       final unaired = <int>[];
       final uncertain = <int>[];
-      if (expectedMetadata != null && expected != null && expected > 0) {
+      if (expected != null && expected > 0) {
         for (var index = 1; index <= expected; index++) {
           if (numbers.contains(index)) continue;
-          final matching = expectedMetadata.episodes
-              .where((episode) => episode.episodeNumber == index);
-          final info = matching.isEmpty ? null : matching.first;
+          final info = section?.byOrdinal[index]?.episode ??
+              expectedMetadata?.episodes
+                  .where((episode) => episode.episodeNumber == index)
+                  .firstOrNull;
           final airDate = info?.airDate;
           final parsedDate =
               airDate == null ? null : DateTime.tryParse(airDate);
@@ -144,7 +147,7 @@ class LibraryEpisodeAudit {
       final shared = episodes
           .where((episode) =>
               episode.sharedFromVersionLabel?.trim().isNotEmpty == true)
-          .map((episode) => episode.episodeNumber!)
+          .map((episode) => episode.displayEpisodeNumber!)
           .toSet()
           .toList()
         ..sort();

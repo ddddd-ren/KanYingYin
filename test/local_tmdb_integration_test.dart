@@ -284,7 +284,7 @@ void main() {
     );
   });
 
-  test('已匹配但缺少集名时补抓实际季度详情', () async {
+  test('自动批量和单集刮削均不补抓缺失集名，主动重新刮削仍可补齐', () async {
     final index = _MemoryIndexRepository([
       _item(
         'Season 1/S01E01.mkv',
@@ -313,10 +313,14 @@ void main() {
       ),
     ]);
     final client = _EpisodeCapableClient();
+    var clientCreations = 0;
     final service = LocalTmdbScrapeService(
       indexRepository: index,
       metadataRepository: _MemoryMetadataRepository(),
-      clientFactory: (_) => client,
+      clientFactory: (_) {
+        clientCreations++;
+        return client;
+      },
       posterDownloader: _successfulDownload,
     );
 
@@ -328,8 +332,24 @@ void main() {
       ),
     );
 
-    final saved = index.getAll().single;
     expect(result.status, TmdbScrapeStatus.matched);
+    final previous = index.getAll().single;
+    final skipped = await service.scrapeItem(
+      apiKey: 'configured-key',
+      itemId: previous.id,
+    );
+    expect(skipped.status, TmdbScrapeStatus.matched);
+    expect(index.getAll().single, same(previous));
+    expect(clientCreations, 0);
+    expect(client.seasonCalls, 0);
+    final refreshed = await service.scrapeSeries(
+      apiKey: 'configured-key',
+      seriesName: '异世界悠闲农家',
+      mediaType: TmdbMediaType.tv,
+      force: true,
+    );
+    final saved = index.getAll().single;
+    expect(refreshed.status, TmdbScrapeStatus.matched);
     expect(client.seasonCalls, 1);
     expect(saved.tmdb?.seasons.single.episodes.single.name, '万能农具');
     expect(saved.displayTitle, '异世界悠闲农家 S01E01 万能农具');
@@ -575,7 +595,7 @@ void main() {
     expect(client.searches, 0);
   });
 
-  test('单季请求失败仍显示已核实集名，下次按原身份仅补抓失败季度', () async {
+  test('单季请求失败仍显示已核实集名，自动流程保留结果，手选后再补失败季度', () async {
     final client = _CatalogClient()..failSecondSeason = true;
     final candidate = await client.details(196285, TmdbMediaType.tv);
     final index = _MemoryIndexRepository([
@@ -598,9 +618,17 @@ void main() {
     expect(index.getAll().last.needsTmdbEpisodeHydration, isTrue);
 
     client.failSecondSeason = false;
-    final retried = await service.scrapeSeries(
+    final skipped = await service.scrapeSeries(
       apiKey: 'key',
       seriesName: '流浪地球',
+    );
+    expect(skipped.status, TmdbScrapeStatus.matched);
+    expect(client.requested, unorderedEquals([0, 1, 2]));
+    expect(index.getAll().last.needsTmdbEpisodeHydration, isTrue);
+    final retried = await service.selectCandidate(
+      apiKey: 'key',
+      seriesName: '流浪地球',
+      candidate: candidate,
     );
     expect(retried.status, TmdbScrapeStatus.matched);
     expect(client.requested, unorderedEquals([0, 1, 2, 2]));
@@ -673,7 +701,7 @@ void main() {
     );
   });
 
-  test('旧匹配同一TMDB条目时按统一规则刷新并记录版本', () async {
+  test('旧规则已有自动匹配不重写简介、来源或规则版本', () async {
     final index = _MemoryIndexRepository([
       _item('a.mkv').copyWith(
         tmdb: TmdbMetadata(
@@ -703,12 +731,12 @@ void main() {
 
     final item = index.getAll().single;
     expect(item.tmdb?.id, 1);
-    expect(item.tmdb?.overview, '简介');
-    expect(item.tmdbMatchOrigin, TmdbMatchOrigin.automatic);
-    expect(item.tmdbRuleVersion, currentTmdbRuleVersion);
+    expect(item.tmdb?.overview, '旧简介');
+    expect(item.tmdbMatchOrigin, TmdbMatchOrigin.legacyUnknown);
+    expect(item.tmdbRuleVersion, 0);
   });
 
-  test('旧匹配与统一规则结果冲突时保留旧数据并等待确认', () async {
+  test('旧匹配与当前规则结果不同也不能自动降级为待确认', () async {
     final index = _MemoryIndexRepository([
       _item('a.mkv').copyWith(
         tmdb: TmdbMetadata(
@@ -736,11 +764,113 @@ void main() {
     );
 
     final item = index.getAll().single;
-    expect(result.status, TmdbScrapeStatus.pending);
+    expect(result.status, TmdbScrapeStatus.matched);
     expect(item.tmdb?.id, 9);
     expect(item.tmdb?.title, '用户曾确认的旧结果');
-    expect(item.scrapeStatus, TmdbScrapeStatus.pending);
-    expect(item.tmdbRuleVersion, currentTmdbRuleVersion);
+    expect(item.scrapeStatus, TmdbScrapeStatus.matched);
+    expect(item.tmdbRuleVersion, 0);
+  });
+
+  test('自动混合批次只处理空白文件，原剧名缓存、共享海报和待补结果保持原样', () async {
+    final oldMetadata = (await _FakeClient().details(9, TmdbMediaType.movie))
+        .copyWith(title: '原作品');
+    final existing = _item('a.mkv').copyWith(
+      tmdb: oldMetadata,
+      scrapeStatus: TmdbScrapeStatus.pending,
+      episodeMatchPending: true,
+      tmdbMatchOrigin: TmdbMatchOrigin.automatic,
+      cover: 'D:/Video/tmdb-poster.jpg',
+    );
+    final manual = _item('b.mkv').copyWith(manualOverride: true);
+    final locked = _item('c.mkv').copyWith(overviewLocked: true);
+    final added = _item('d.mkv');
+    final index = _MemoryIndexRepository([existing, manual, locked, added]);
+    final cache = _MemoryMetadataRepository();
+    await cache.save('流浪地球', oldMetadata);
+    final classified = <String>[];
+    var downloads = 0;
+    final service = LocalTmdbScrapeService(
+      indexRepository: index,
+      metadataRepository: cache,
+      clientFactory: (_) => _FakeClient(),
+      visionClassificationApply: (_, items, metadata) async {
+        classified.addAll(items.map((item) => item.id));
+      },
+      posterDownloader: (url, path) async {
+        downloads++;
+        return path;
+      },
+    );
+
+    final result = await service.scrapeSeries(
+      apiKey: 'key',
+      seriesName: '流浪地球',
+      mediaType: TmdbMediaType.movie,
+    );
+
+    expect(result.status, TmdbScrapeStatus.matched);
+    for (final item in [existing, manual, locked]) {
+      expect(index.getByPath(item.path), same(item));
+    }
+    expect(index.getByPath(added.path)!.effectiveTmdbIdentity, 'movie:1');
+    expect(cache.get('流浪地球'), same(oldMetadata));
+    expect(classified, [added.id]);
+    expect(downloads, 0);
+  });
+
+  test('同作单集继承只补未匹配文件，已匹配且集号待确认的文件保持原样', () async {
+    final client = _FakeClient();
+    final oldMetadata =
+        (await client.details(1, TmdbMediaType.tv)).copyWith(title: '旧标题');
+    final target = _item('Show S01E01.mkv', seasonNumber: 1);
+    final existing = _item('Show S01E02.mkv', seasonNumber: 1).copyWith(
+      episodeNumber: 2,
+      tmdb: oldMetadata,
+      scrapeStatus: TmdbScrapeStatus.matched,
+      episodeMatchPending: true,
+    );
+    final added = _item('Show S01E03.mkv', seasonNumber: 1);
+    final index = _MemoryIndexRepository([target, existing, added]);
+    final service = LocalTmdbScrapeService(
+      indexRepository: index,
+      metadataRepository: _MemoryMetadataRepository(),
+      clientFactory: (_) => client,
+      posterDownloader: _successfulDownload,
+    );
+
+    await service.selectItemCandidate(
+      apiKey: 'key',
+      itemId: target.id,
+      candidate: await client.details(1, TmdbMediaType.tv),
+    );
+
+    expect(index.getByPath(existing.path), same(existing));
+    expect(index.getByPath(added.path)!.effectiveTmdbIdentity, 'tv:1');
+    expect(index.getByPath(target.path)!.effectiveTmdbIdentity, 'tv:1');
+  });
+
+  test('强制重新刮削可以纠正未锁定的旧自动身份', () async {
+    final old = _item('a.mkv').copyWith(
+      tmdb: await _FakeClient().details(9, TmdbMediaType.movie),
+      tmdbMatchOrigin: TmdbMatchOrigin.automatic,
+      scrapeStatus: TmdbScrapeStatus.matched,
+    );
+    final index = _MemoryIndexRepository([old]);
+    final service = LocalTmdbScrapeService(
+      indexRepository: index,
+      metadataRepository: _MemoryMetadataRepository(),
+      clientFactory: (_) => _FakeClient(),
+      posterDownloader: _successfulDownload,
+    );
+    final result = await service.scrapeSeries(
+      apiKey: 'key',
+      seriesName: '流浪地球',
+      mediaType: TmdbMediaType.movie,
+      force: true,
+    );
+    expect(result.status, TmdbScrapeStatus.matched);
+    expect(index.getAll().single.effectiveTmdbIdentity, 'movie:1');
+    expect(index.getAll().single.tmdbRuleVersion, currentTmdbRuleVersion);
   });
 
   test('批量刮削隔离人工匹配项并继续更新未确认剧集', () async {

@@ -147,8 +147,7 @@ class CloudSeriesMatchService {
       final item = indexedByKey[target.stableKey];
       if (identity?.stableKey != anchorIdentity.stableKey ||
           !rule.accepts(target.remote.path) ||
-          item?.manualEpisodeOverride == true ||
-          item?.tmdbId != null ||
+          item?.hasSavedMatch == true ||
           item?.workKey != anchorItem?.workKey ||
           _mustPreserve(originals[target.stableKey], target) ||
           _mustPreserve(existingRecords[target.stableKey], target)) {
@@ -184,8 +183,7 @@ class CloudSeriesMatchService {
           (item) => item.workKey == anchorItem?.workKey &&
               ((_key(item) == anchor.stableKey &&
                   (item.tmdbId == null || item.tmdbId == metadata.id)) ||
-                  (keys.contains(_key(item)) && item.tmdbId == null &&
-                      !item.manualEpisodeOverride)),
+                  (keys.contains(_key(item)) && !item.hasSavedMatch)),
           (items) => CloudEpisodeBinding.sync(items, metadata, anchorRecord.posterCachePath,
               preserveExisting: true),
         );
@@ -223,7 +221,7 @@ class CloudSeriesMatchService {
       return null;
     }
     if (indexed.any((item) => _key(item) == target.stableKey &&
-        (item.tmdbId != null || item.manualEpisodeOverride))) {
+        item.hasSavedMatch)) {
       return null;
     }
     final record = _matchedRecord(
@@ -274,11 +272,8 @@ class CloudSeriesMatchService {
     CloudResourceTmdbRecord? existing,
     CloudResourceTmdbTarget target,
   ) {
-    final existingCustom = existing?.customTitle?.trim();
     final targetCustom = target.customTitle?.trim();
-    return existing?.status == CloudResourceTmdbStatus.matched ||
-        existing?.status == CloudResourceTmdbStatus.conflict ||
-        (existingCustom != null && existingCustom.isNotEmpty) ||
+    return existing?.protectedFromAutoMatch == true ||
         (targetCustom != null && targetCustom.isNotEmpty);
   }
 

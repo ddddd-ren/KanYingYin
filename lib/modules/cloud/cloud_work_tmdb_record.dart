@@ -190,6 +190,14 @@ class CloudWorkTmdbRecord {
   final TmdbMatchOrigin tmdbMatchOrigin;
   final int tmdbRuleVersion;
 
+  /// 规则升级和批量整理只处理尚未确认的作品。
+  bool get protectedFromAutoMatch =>
+      status == CloudWorkTmdbStatus.matched ||
+      status == CloudWorkTmdbStatus.conflict ||
+      metadata != null ||
+      tmdbMatchOrigin == TmdbMatchOrigin.manual ||
+      scrapeTitleOverride?.trim().isNotEmpty == true;
+
   List<TmdbSeasonMetadata> get seasons =>
       metadata?.seasons ?? const <TmdbSeasonMetadata>[];
 

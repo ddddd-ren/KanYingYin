@@ -9,6 +9,7 @@ import 'package:kanyingyin/features/library/application/media_library_classifica
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state_repository.dart';
 import 'package:kanyingyin/features/library/presentation/media_classification_dialog.dart';
+import 'package:kanyingyin/features/library/presentation/library_search_field.dart';
 import 'package:kanyingyin/features/settings/application/typed_settings.dart';
 import 'package:kanyingyin/features/library/presentation/immersive_media_card.dart';
 import 'package:kanyingyin/modules/local/local_media_index_item.dart';
@@ -314,19 +315,15 @@ class _LibrarySheetContentState extends State<LibrarySheetContent> {
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
         child: SizedBox(
           height: 36,
-          child: TextField(
+          child: LibrarySearchField(
             controller: _searchCtrl,
+            onClear: () {
+              _searchCtrl.clear();
+              setState(() => _query = '');
+            },
             decoration: InputDecoration(
               hintText: '搜索系列名称',
               prefixIcon: const Icon(Icons.search, size: 18),
-              suffixIcon: _query.isEmpty
-                  ? null
-                  : IconButton(
-                      icon: const Icon(Icons.close, size: 16),
-                      onPressed: () {
-                        _searchCtrl.clear();
-                        setState(() => _query = '');
-                      }),
               filled: true,
               fillColor: cs.surfaceContainerHighest.withValues(alpha: 0.45),
               border: OutlineInputBorder(

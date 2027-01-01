@@ -226,8 +226,7 @@ class CloudMediaIndexRepository {
   }) =>
       _lock.synchronized(() async {
         final data = await _storage.read();
-        // 扫描可持续数分钟。提交时只合并扫描开始后发生的匹配操作，
-        // 仍以本次扫描的文件身份、大小和字幕为准。
+        // 扫描可能持续数分钟。提交时重新核对完整匹配资料，包含单独换图或更名。
         final concurrent = <(String, String), CloudMediaIndexItem>{};
         if (scanBaseline != null) {
           final before = {
@@ -237,14 +236,9 @@ class CloudMediaIndexRepository {
           for (final item in _sourceItems(sourceId, data)) {
             final key = (item.remoteId, item.remotePath);
             final old = before[key];
-            if (old == null) continue;
-            if (old.workKey != item.workKey ||
-                old.manualEpisodeOverride != item.manualEpisodeOverride ||
-                old.tmdbId != item.tmdbId ||
-                old.seasonNumber != item.seasonNumber ||
-                old.episodeNumber != item.episodeNumber ||
-                old.tmdbPosterUrl != item.tmdbPosterUrl ||
-                old.posterCachePath != item.posterCachePath) {
+            if (old == null ||
+                item.hasSavedMatch ||
+                !_sameIndexValue(_itemToJson(old), _itemToJson(item))) {
               concurrent[key] = item;
             }
           }
@@ -258,14 +252,7 @@ class CloudMediaIndexRepository {
         }
         for (final file in items) {
           final newer = concurrent[(file.remoteId, file.remotePath)];
-          retainedItems.add(_itemToJson(newer == null
-              ? file
-              : newer.copyWith(
-                  size: file.size,
-                  modifiedAt: file.modifiedAt,
-                  subtitleRefs: file.subtitleRefs,
-                  releaseTags: file.releaseTags,
-                )));
+          retainedItems.add(_itemToJson(newer?.withScannedFile(file) ?? file));
         }
         final retainedFingerprints = <String, Object?>{};
         final rawFingerprints = data['fingerprints'];

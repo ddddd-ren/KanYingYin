@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:kanyingyin/features/episode_matching/application/manual_episode_match_controller.dart';
 import 'package:kanyingyin/features/episode_matching/domain/manual_episode_match.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_episode_section.dart';
 
 typedef ManualEpisodeSaveCallback = Future<void> Function(
   TmdbMetadata metadata,
@@ -49,10 +50,12 @@ final class _ManualEpisodeMatchDialogState<TResult>
     super.dispose();
   }
 
-  Future<void> _loadCatalog([int? season]) async {
+  Future<void> _loadCatalog([int? season, TmdbEpisodeSection? section]) async {
     try {
       _saveError = null;
-      if (season == null) {
+      if (section != null) {
+        await widget.controller.selectSection(section);
+      } else if (season == null) {
         await widget.controller.initialize();
       } else {
         await widget.controller.selectSeason(season);
@@ -214,63 +217,105 @@ final class _ManualEpisodeMatchDialogState<TResult>
 
   Widget _seasonSelector(BuildContext context) {
     final controller = widget.controller;
+    final seasons = controller.availableSeasons;
+    final sections = controller.availableSections;
+    final current = controller.selectedSection;
+    // 下拉值只在当前菜单中定位，提交时始终使用对应的标准季号和集号。
+    final selected = current == null
+        ? seasons.indexWhere(
+            (s) => s.seasonNumber == controller.selectedSeasonNumber)
+        : seasons.length + sections.indexWhere((s) => s.key == current.key);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-      child: Row(
-        children: <Widget>[
-          const Text('季度'),
-          const SizedBox(width: 12),
-          Flexible(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 220),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            const Text('季度'),
+            const SizedBox(width: 12),
+            Flexible(
               child: DropdownButtonFormField<int>(
                 key: ValueKey((
-                  controller.selectedSeasonNumber,
+                  selected,
                   controller.operationError
                 )),
-                initialValue: controller.selectedSeasonNumber,
+                initialValue: selected < 0 ? null : selected,
                 isExpanded: true,
                 decoration: const InputDecoration(
                   isDense: true,
                   border: OutlineInputBorder(),
                 ),
                 hint: const Text('选择季度'),
-                items: controller.availableSeasons
-                    .map(
-                      (season) => DropdownMenuItem<int>(
-                        value: season.seasonNumber,
-                        child: Text(
-                          season.seasonNumber == 0
-                              ? '特别篇（第 0 季）'
-                              : season.name.trim().isEmpty
-                                  ? '第 ${season.seasonNumber} 季'
-                                  : season.name,
-                        ),
+                items: [
+                  for (final (index, season) in seasons.indexed)
+                    DropdownMenuItem<int>(
+                      value: index,
+                      child: Text(
+                        _seasonLabel(season),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                    )
-                    .toList(growable: false),
+                    ),
+                  for (final (index, section) in sections.indexed)
+                    DropdownMenuItem<int>(
+                      value: seasons.length + index,
+                      child: Text(
+                        _sectionLabel(section),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
                 onChanged: controller.loadingDetails ||
                         controller.loadingSeason ||
                         _saving
                     ? null
                     : (value) {
-                        if (value != null) {
-                          unawaited(_loadCatalog(value));
+                        if (value == null) return;
+                        if (value < seasons.length) {
+                          unawaited(_loadCatalog(seasons[value].seasonNumber));
+                        } else {
+                          unawaited(_loadCatalog(
+                              null, sections[value - seasons.length]));
                         }
                       },
               ),
             ),
-          ),
-          if (controller.loadingDetails || controller.loadingSeason) ...[
-            const SizedBox(width: 12),
-            const SizedBox.square(
-              dimension: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
+            if (controller.loadingDetails || controller.loadingSeason) ...[
+              const SizedBox(width: 12),
+              const SizedBox.square(
+                dimension: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ],
+          ]),
+          if (current != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              '按分组顺序显示，保存为 TMDB 标准第 ${current.seasonNumber} 季的集号。',
+              style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
         ],
       ),
     );
+  }
+
+  String _seasonLabel(TmdbSeasonMetadata season) {
+    if (season.seasonNumber == 0) return '特别篇（第 0 季）';
+    final label = '第 ${season.seasonNumber} 季';
+    final name = season.name.trim();
+    return name.isEmpty || name == label ? label : '$label · $name';
+  }
+
+  String _sectionLabel(TmdbEpisodeSection section) {
+    final name = section.name.trim().isEmpty
+        ? '分组 ${section.groupOrder}'
+        : section.name;
+    final group = section.group.name.trim();
+    return '分组 · $name（${section.items.length} 集）'
+        ' · 标准第 ${section.seasonNumber} 季'
+        '${group.isEmpty ? '' : ' · $group'}';
   }
 
   Widget _body(BuildContext context) {
@@ -314,8 +359,17 @@ final class _ManualEpisodeMatchDialogState<TResult>
     ManualEpisodeMatchItem item,
   ) {
     final controller = widget.controller;
-    final title =
-        Text(item.originalName, maxLines: 2, overflow: TextOverflow.ellipsis);
+    final title = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(item.originalName, maxLines: 2, overflow: TextOverflow.ellipsis),
+        if (item.parentName case final directory? when directory.isNotEmpty)
+          Text(directory,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall),
+      ],
+    );
     final dropdown = _episodeDropdown(controller, item);
     return LayoutBuilder(builder: (context, constraints) {
       if (constraints.maxWidth < 500) {
@@ -344,7 +398,8 @@ final class _ManualEpisodeMatchDialogState<TResult>
     };
     return DropdownButtonFormField<String>(
       key: ValueKey<String>(
-        '${item.resourceId}:${controller.selectedSeasonNumber}:$selected',
+        '${item.resourceId}:${controller.selectedSeasonNumber}:'
+        '${controller.selectedSection?.key}:$selected',
       ),
       initialValue: selected,
       isExpanded: true,
@@ -360,7 +415,7 @@ final class _ManualEpisodeMatchDialogState<TResult>
           DropdownMenuItem<String>(
             value: 'episode:${episode.episodeNumber}',
             child: Text(
-              '第 ${episode.episodeNumber} 集 ${episode.name}',
+              _episodeLabel(controller.selectedSection, episode),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -396,6 +451,14 @@ final class _ManualEpisodeMatchDialogState<TResult>
               }
             },
     );
+  }
+
+  String _episodeLabel(TmdbEpisodeSection? section, TmdbEpisodeMetadata episode) {
+    if (section == null) return '第 ${episode.episodeNumber} 集 ${episode.name}';
+    final ordinal = section.byEpisode[episode.episodeNumber]!.ordinal;
+    final s = section.seasonNumber.toString().padLeft(2, '0');
+    final e = episode.episodeNumber.toString().padLeft(2, '0');
+    return '第 $ordinal 集 · S${s}E$e ${episode.name}';
   }
 
   Widget _message(String message) => Center(child: Text(message));

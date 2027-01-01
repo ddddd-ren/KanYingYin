@@ -69,7 +69,8 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
       items: snapshot.items,
       loadDetails: (id, mediaType, language) async {
         final details = await engine.details(id, mediaType, language: language);
-        final seasonNumber = group.seasonNumber;
+        final seasonNumber =
+            group.pendingSectionFor(details)?.seasonNumber ?? group.seasonNumber;
         return engine.hydrateSeasons(
           details,
           seasonNumbers:

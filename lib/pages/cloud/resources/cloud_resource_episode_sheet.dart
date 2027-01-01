@@ -10,6 +10,7 @@ import 'package:kanyingyin/modules/cloud/cloud_resource_tmdb_record.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_card_view_data.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_resource_collection.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_group_poster.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_version_info.dart';
 import 'package:kanyingyin/pages/local/tmdb_match_sheet.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
@@ -17,11 +18,37 @@ import 'package:kanyingyin/services/local_episode_parser.dart';
 import 'package:kanyingyin/widgets/cloud_poster_image.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
 
+/// 单盘在选集时选版本，跨盘仅显示之前选定的来源和版本。
+class CloudEpisodeVersionControls {
+  const CloudEpisodeVersionControls.single({
+    required this.onRememberChanged,
+    required this.infoFor,
+    this.onRead,
+  })  : selectionLabel = null,
+        onChangeSource = null;
+
+  const CloudEpisodeVersionControls.merged({
+    required String label,
+    required VoidCallback onChange,
+  })  : selectionLabel = label,
+        onChangeSource = onChange,
+        onRememberChanged = null,
+        infoFor = null,
+        onRead = null;
+
+  final String? selectionLabel;
+  final VoidCallback? onChangeSource;
+  final ValueChanged<bool>? onRememberChanged;
+  final CloudVersionInfo? Function(String)? infoFor;
+  final Future<String> Function(String)? onRead;
+}
+
 Future<CloudFileEntry?> showCloudResourceEpisodeSheet({
   required BuildContext context,
   required String sourceId,
   required CloudResourceMediaGroup group,
   String? initialVersionKey,
+  CloudEpisodeVersionControls? versionControls,
   CloudResourceMediaGroup Function()? groupProvider,
   Listenable? groupListenable,
   ValueChanged<CloudFileEntry>? onRematchVideo,
@@ -47,6 +74,7 @@ Future<CloudFileEntry?> showCloudResourceEpisodeSheet({
           sourceId: sourceId,
           group: currentGroup,
           initialVersionKey: initialVersionKey,
+          versionControls: versionControls,
           onRematchVideo: onRematchVideo,
           subtitleVideoKeys: subtitleVideoKeys,
           sourceName: sourceName,
@@ -75,6 +103,7 @@ class _CloudResourceEpisodeSheet extends StatefulWidget {
     required this.sourceId,
     required this.group,
     this.initialVersionKey,
+    this.versionControls,
     this.onRematchVideo,
     required this.subtitleVideoKeys,
     required this.sourceName,
@@ -87,6 +116,7 @@ class _CloudResourceEpisodeSheet extends StatefulWidget {
   final String sourceId;
   final CloudResourceMediaGroup group;
   final String? initialVersionKey;
+  final CloudEpisodeVersionControls? versionControls;
   final ValueChanged<CloudFileEntry>? onRematchVideo;
   final Set<String> subtitleVideoKeys;
   final String sourceName;
@@ -103,6 +133,9 @@ class _CloudResourceEpisodeSheet extends StatefulWidget {
 class _CloudResourceEpisodeSheetState
     extends State<_CloudResourceEpisodeSheet> {
   final Map<int?, String> _selectedVersionKeys = <int?, String>{};
+  bool _remember = true;
+  String? _reading;
+  final _readResults = <String, String>{};
   String get sourceId => widget.sourceId;
   CloudResourceMediaGroup get group => widget.group;
   ValueChanged<CloudFileEntry>? get onRematchVideo => widget.onRematchVideo;
@@ -240,7 +273,7 @@ class _CloudResourceEpisodeSheetState
     required bool autofocusFirstEpisode,
     required CloudResourceCardViewData cardData,
   }) {
-    final seasonNumber = season.seasonNumber;
+    final seasonNumber = group.episodeSection?.seasonHint ?? season.seasonNumber;
     final title = !group.isSeries
         ? '可选版本'
         : switch (seasonNumber) {
@@ -254,7 +287,9 @@ class _CloudResourceEpisodeSheetState
         group.seasons.length == 1 &&
         group.displayName == group.seriesName;
     final metadata = season.metadata;
-    final year = _year(metadata?.airDate);
+    final year = _year(group.episodeSection == null
+        ? metadata?.airDate
+        : group.episodeSection!.items.first.episode.airDate);
     final details = <String>[
       if (year != null) year,
       group.isSeries
@@ -351,20 +386,44 @@ class _CloudResourceEpisodeSheetState
     required bool isTv,
     required bool autofocusFirstEpisode,
   }) {
-    final versionIndex = season.versions.indexWhere(
-      (version) =>
-          version.key ==
-          (_selectedVersionKeys[season.seasonNumber] ??
-              widget.initialVersionKey),
-    );
+    final controls = widget.versionControls;
+    final requestedKey = _selectedVersionKeys[season.seasonNumber] ??
+        widget.initialVersionKey;
+    final versionIndex =
+        season.versions.indexWhere((version) => version.key == requestedKey);
     final selectedIndex = versionIndex < 0 ? 0 : versionIndex;
-    final videos = season.versions.isEmpty
-        ? season.videos
-        : season.versions[selectedIndex].videos;
+    final version =
+        season.versions.isEmpty ? null : season.versions[selectedIndex];
+    final videos = version?.videos ?? season.videos;
+    final locked = controls?.onChangeSource != null;
+    // 来源刷新时不能在已确认的版本消失后悄悄切换到第一份文件。
+    final missing = locked &&
+        (requestedKey == null ? version != null : versionIndex < 0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (season.versions.isNotEmpty)
+        if (locked)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+            child: Row(children: [
+              Expanded(
+                child: Text(
+                  missing ? '所选版本已变更，请重新选择' : controls!.selectionLabel!,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              TextButton.icon(
+                onPressed: () {
+                  controls!.onChangeSource!();
+                  Navigator.of(context).pop();
+                },
+                icon: const Icon(Icons.swap_horiz),
+                label: const Text('更换来源或版本'),
+              ),
+            ]),
+          )
+        else if (version != null)
           Padding(
             padding: const EdgeInsets.all(12),
             child: Wrap(spacing: 8, runSpacing: 8, children: [
@@ -378,12 +437,59 @@ class _CloudResourceEpisodeSheetState
                 ),
             ]),
           ),
-        for (var index = 0; index < videos.length; index++) ...[
-          _episodeTile(context, videos[index], index,
-              isTv: isTv, autofocus: autofocusFirstEpisode && index == 0),
-          if (index < videos.length - 1) const Divider(height: 1),
-        ],
+        if (!locked && version != null && controls != null)
+          _versionDetails(controls, version.key),
+        if (!missing)
+          for (var index = 0; index < videos.length; index++) ...[
+            _episodeTile(context, videos[index], index,
+                isTv: isTv, autofocus: autofocusFirstEpisode && index == 0),
+            if (index < videos.length - 1) const Divider(height: 1),
+          ],
       ],
+    );
+  }
+
+  Widget _versionDetails(CloudEpisodeVersionControls controls, String key) {
+    final info = controls.infoFor?.call(key);
+    final onRead = controls.onRead;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (info != null) ...[
+          Text([info.summary, if (info.sample != null) info.sampleLabel]
+              .join(' · ')),
+          MediaTechnicalBadgeRow(badges: info.badges),
+        ],
+        Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
+          TextButton.icon(
+            icon: Icon(_remember
+                ? Icons.check_box_outlined
+                : Icons.check_box_outline_blank),
+            label: const Text('记住此版本'),
+            onPressed: () {
+              setState(() => _remember = !_remember);
+              controls.onRememberChanged?.call(_remember);
+            },
+          ),
+          if (onRead != null && info?.representative != null)
+            TextButton.icon(
+              icon: const Icon(Icons.info_outline),
+              label: Text(_reading == key ? '正在读取…' : '读取媒体信息'),
+              onPressed: _reading != null
+                  ? null
+                  : () async {
+                      setState(() => _reading = key);
+                      final message = await onRead(key);
+                      if (!mounted) return;
+                      setState(() {
+                        _reading = null;
+                        _readResults[key] = message;
+                      });
+                    },
+            ),
+        ]),
+        if (_readResults[key]?.isNotEmpty == true) Text(_readResults[key]!),
+      ]),
     );
   }
 
@@ -434,9 +540,9 @@ class _CloudResourceEpisodeSheetState
     final episodeLabel = _episodeLabel(
       isSeries: group.isSeries,
       seasonNumber: hasIndexedEpisode
-          ? video.seasonNumber
+          ? group.episodeSection?.seasonHint ?? video.seasonNumber
           : video.seasonNumber ?? parsed?.seasonNumber,
-      episodeNumber: video.episodeNumber ?? parsed?.episodeNumber,
+      episodeNumber: group.displayEpisodeNumber(video) ?? parsed?.episodeNumber,
       index: index,
     );
     final variant = video.variantLabel ?? _variantLabel(video.name);

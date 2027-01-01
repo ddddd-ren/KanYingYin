@@ -87,12 +87,18 @@ mixin _CloudTmdbEntryMixin on _CloudResourcesControllerBase {
   }) async {
     final coordinator = _tmdbCoordinator;
     if (coordinator == null) throw StateError('TMDB 刮削服务不可用');
-    return coordinator.selectPrepared(
-      tmdbTargetFor(entry),
+    final generation = _generation;
+    final target = tmdbTargetFor(entry);
+    final outcome = await coordinator.selectPrepared(
+      target,
       candidate,
       options: options,
       propagationCandidates: _tmdbPropagationCandidates(),
     );
+    if (outcome.indexSynced) {
+      await _reloadAfterTmdbEdit(target.sourceId, generation);
+    }
+    return outcome;
   }
 
   Future<CloudResourceTmdbOutcome> scrapeTmdb(
@@ -101,6 +107,10 @@ mixin _CloudTmdbEntryMixin on _CloudResourcesControllerBase {
   }) {
     final coordinator = _tmdbCoordinator;
     if (coordinator == null) throw StateError('TMDB 刮削服务不可用');
+    if (_indexedItemFor(entry)?.hasSavedMatch == true) {
+      return Future.value(
+          const CloudResourceTmdbOutcome(candidates: [], skipped: true));
+    }
     return coordinator.scrapeWithPropagation(
       tmdbTargetFor(entry),
       options: options,
@@ -121,15 +131,19 @@ mixin _CloudTmdbEntryMixin on _CloudResourcesControllerBase {
     CloudFileEntry entry,
     TmdbMetadata candidate, {
     TmdbScrapeOptions? options,
-  }) {
+  }) async {
     final coordinator = _tmdbCoordinator;
     if (coordinator == null) throw StateError('TMDB 刮削服务不可用');
-    return coordinator.select(
-      tmdbTargetFor(entry),
+    final generation = _generation;
+    final target = tmdbTargetFor(entry);
+    final record = await coordinator.select(
+      target,
       candidate,
       options: options,
       propagationCandidates: _tmdbPropagationCandidates(),
     );
+    await _reloadAfterTmdbEdit(target.sourceId, generation);
+    return record;
   }
 
   Future<CloudResourceTmdbRecord> saveCustomTitle(

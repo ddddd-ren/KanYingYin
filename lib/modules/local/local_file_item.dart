@@ -25,6 +25,7 @@ class LocalScanResult {
   final int filteredBySizeCount;
   final List<String> failedPaths;
   final bool sourceAccessible;
+  final bool hasUnscannedDirectories;
   final int minSizeBytes;
 
   const LocalScanResult({
@@ -34,6 +35,7 @@ class LocalScanResult {
     this.filteredBySizeCount = 0,
     this.failedPaths = const [],
     this.sourceAccessible = true,
+    this.hasUnscannedDirectories = false,
     this.minSizeBytes = 800 * 1024 * 1024,
   });
 }

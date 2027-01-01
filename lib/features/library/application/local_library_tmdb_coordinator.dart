@@ -1,5 +1,4 @@
 import 'package:kanyingyin/modules/local/local_media_index_item.dart';
-import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 
 /// 集中处理本地媒体库的 TMDB 设置和自动刮削决策。
@@ -24,10 +23,7 @@ class LocalLibraryTmdbCoordinator {
     }
   }
 
-  bool needsScrape(LocalMediaIndexItem item) =>
-      item.tmdb == null ||
-      item.scrapeStatus != TmdbScrapeStatus.matched ||
-      item.needsTmdbEpisodeHydration;
+  bool needsScrape(LocalMediaIndexItem item) => item.canAutoScrapeTmdb;
 
   Set<String> unmatchedSeriesNames(Iterable<LocalMediaIndexItem> items) => items
       .where(needsScrape)

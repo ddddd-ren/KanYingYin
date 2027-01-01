@@ -89,11 +89,57 @@ class CloudMediaIndexItem {
   bool get hasIndependentBinding =>
       workKey?.startsWith('$sourceId|work|bound-') == true;
 
+  bool get hasSavedMatch =>
+      tmdbId != null || manualEpisodeOverride || hasIndependentBinding;
+
+  /// 同一个远端文件重新扫描时，只有文件属性、字幕和规格来自本轮扫描。
+  CloudMediaIndexItem withScannedFile(CloudMediaIndexItem file) {
+    if (sourceId != file.sourceId ||
+        remoteId != file.remoteId ||
+        remotePath != file.remotePath) {
+      throw ArgumentError('不能跨文件沿用网盘匹配资料');
+    }
+    return CloudMediaIndexItem(
+      sourceId: sourceId,
+      remoteId: remoteId,
+      remotePath: remotePath,
+      name: file.name,
+      remoteName: file.remoteName,
+      size: file.size,
+      modifiedAt: file.modifiedAt,
+      subtitlePaths: file.subtitlePaths,
+      subtitleRefs: file.subtitleRefs,
+      recognitionVersion: file.recognitionVersion,
+      releaseTags: file.releaseTags,
+      displayName: displayName,
+      workKey: workKey,
+      workRootId: workRootId,
+      workRootPath: workRootPath,
+      seriesName: seriesName,
+      seasonNumber: seasonNumber,
+      episodeNumber: episodeNumber,
+      absoluteEpisodeNumber: absoluteEpisodeNumber,
+      manualEpisodeOverride: manualEpisodeOverride,
+      episodeMatchPending: episodeMatchPending,
+      mediaType: mediaType,
+      tmdbId: tmdbId,
+      tmdbTitle: tmdbTitle,
+      tmdbOriginalTitle: tmdbOriginalTitle,
+      tmdbOverview: tmdbOverview,
+      tmdbRating: tmdbRating,
+      tmdbPosterUrl: tmdbPosterUrl,
+      tmdbBackdropUrl: tmdbBackdropUrl,
+      posterCachePath: posterCachePath,
+      tmdbGenres: tmdbGenres,
+    );
+  }
+
   bool get needsRecognitionRefresh =>
       recognitionVersion < currentRecognitionVersion ||
       remoteName.isEmpty ||
       displayName.isEmpty ||
-      (mediaType == CloudMediaType.episode &&
+      (!hasSavedMatch &&
+          mediaType == CloudMediaType.episode &&
           (workKey == null || workKey!.trim().isEmpty));
 
   CloudMediaIndexItem copyWith({
@@ -260,7 +306,7 @@ class CloudMediaIndexItem {
 
   CloudMediaIndexItem replaceTmdb({
     required int tmdbId,
-    required String tmdbTitle,
+    required String? tmdbTitle,
     String? tmdbOriginalTitle,
     String? tmdbOverview,
     double? tmdbRating,

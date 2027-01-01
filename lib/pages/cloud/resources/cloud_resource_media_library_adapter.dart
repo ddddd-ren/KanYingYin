@@ -8,6 +8,7 @@ import 'package:kanyingyin/pages/cloud/resources/cloud_resource_collection.dart'
 import 'package:kanyingyin/pages/cloud/resources/cloud_group_poster.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_episode_section.dart';
 
 class CloudResourceMediaLibraryAdapter {
   const CloudResourceMediaLibraryAdapter();
@@ -97,6 +98,7 @@ class CloudResourceMediaLibraryAdapter {
         video,
         item,
         metadata: metadata,
+        episodeSection: group.episodeSection,
         legacy: legacy,
         useIndexedMetadata: useIndexedMetadata,
         posterUrl: selected.url,
@@ -173,6 +175,7 @@ class CloudResourceMediaLibraryAdapter {
     CloudFileEntry video,
     CloudMediaIndexItem? item, {
     required TmdbMetadata? metadata,
+    required TmdbEpisodeSection? episodeSection,
     required CloudResourceTmdbRecord? legacy,
     required bool useIndexedMetadata,
     required String? posterUrl,
@@ -206,6 +209,7 @@ class CloudResourceMediaLibraryAdapter {
       size: video.size,
       modifiedAt: video.modifiedAt,
       seasonNumber: video.seasonNumber ?? item?.seasonNumber,
+      episodeSection: episodeSection,
       episodeNumber: item?.episodeMatchPending == true
           ? null
           : video.episodeNumber ?? item?.episodeNumber,

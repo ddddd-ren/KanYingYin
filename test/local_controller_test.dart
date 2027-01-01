@@ -1458,7 +1458,7 @@ void main() {
     expect(draft.episodeNumber, 3);
   });
 
-  test('LocalController 启动时补抓旧索引缺失的 TMDB 集名', () async {
+  test('LocalController 启动时保留旧索引缺少集名的匹配，混合批次只发出未匹配文件', () async {
     final repository = _MemoryMediaIndexRepository();
     final item = LocalMediaIndexItem(
       path: r'D:\Video\Show.S01E01.mkv',
@@ -1503,9 +1503,25 @@ void main() {
     );
 
     await controller.init();
-    await scrapeService.started.future;
+    await Future<void>.delayed(Duration.zero);
 
+    expect(controller.localLibraryItems.single, same(item));
+    expect(scrapeService.seriesNames, isEmpty);
+    expect(scrapeService.classified, isEmpty);
+    final added = item.copyWith(
+      path: r'D:\Video\Show.S01E02.mkv',
+      name: 'Show.S01E02.mkv',
+      episodeNumber: 2,
+      clearTmdb: true,
+      scrapeStatus: TmdbScrapeStatus.none,
+    );
+    await repository.saveForSource(item.sourcePath, [item, added]);
+    await controller.init();
+    await scrapeService.started.future.timeout(const Duration(seconds: 2));
+    await Future<void>.delayed(Duration.zero);
     expect(scrapeService.seriesNames, <String>['异世界悠闲农家']);
+    expect(scrapeService.requestedIds.single, {added.id});
+    expect(scrapeService.classified, isEmpty);
   });
 
   test('LocalController 为跨季媒体隐藏单一季度和集数提示', () async {
@@ -1784,8 +1800,18 @@ class _RecordingLocalTmdbScrapeService extends LocalTmdbScrapeService {
 
   final Completer<void> started = Completer<void>();
   final List<String> seriesNames = <String>[];
+  final List<Set<String>?> requestedIds = [];
+  final List<String> classified = [];
   final bool throwOnOfflineInheritance;
   int offlineInheritanceCalls = 0;
+
+  @override
+  Future<void> classifyExistingSeries({
+    required String seriesName,
+    Set<String>? itemIds,
+  }) async {
+    classified.add(seriesName);
+  }
 
   @override
   Future<int> inheritMatchedSeriesMetadata() async {
@@ -1806,6 +1832,7 @@ class _RecordingLocalTmdbScrapeService extends LocalTmdbScrapeService {
     TmdbScrapeOptions options = const TmdbScrapeOptions.defaults(),
   }) async {
     seriesNames.add(seriesName);
+    requestedIds.add(itemIds);
     if (!started.isCompleted) started.complete();
     return const TmdbScrapeResult(status: TmdbScrapeStatus.matched);
   }

@@ -122,22 +122,32 @@ class LibraryVersionIndex {
       return null;
     }
     for (final episode in series.episodes) {
-      final item = episode.localItem?.tmdb;
-      if (item != null &&
-          (item.id != metadata.id || item.mediaType != metadata.mediaType)) {
+      final local = episode.localItem;
+      if (local == null) continue;
+      final item = local.tmdb;
+      if (local.episodeMatchPending ||
+          local.effectiveTmdbIdentity != '${metadata.mediaType.name}:${metadata.id}' ||
+          (item != null &&
+              (item.id != metadata.id || item.mediaType != metadata.mediaType ||
+                  !item.matchConfidence.isFinite ||
+                  item.matchConfidence < .8 || item.matchConfidence > 1))) {
         return null;
       }
     }
     final identity = 'tmdb:${metadata.mediaType.name}:${metadata.id}';
     if (metadata.mediaType != TmdbMediaType.tv) return identity;
     final seasons = <int>{};
+    final arrangements = <String?>{};
     for (final episode in series.episodes) {
       final season = episode.seasonNumber;
       if (season == null || season < 0) return null;
       seasons.add(season);
+      arrangements.add(episode.episodeSection?.displayKey);
     }
-    if (seasons.isEmpty) return null;
-    return '$identity:seasons:${(seasons.toList()..sort()).join(',')}';
+    if (seasons.isEmpty || arrangements.length != 1) return null;
+    final section = arrangements.single;
+    final suffix = section == null ? '' : ':section:$section';
+    return '$identity:seasons:${(seasons.toList()..sort()).join(',')}$suffix';
   }
 
   List<LibraryVersion> optionsFor(MediaLibrarySeries original) {
@@ -193,10 +203,13 @@ class LibraryVersionIndex {
       ];
     }
     // 已确认同季同集有多个发行规格时才拆分，避免普通剧集因为单集画质变化被切开。
-    if (episodes.length > 1 && series.sourceKind == MediaSourceKind.local) {
+    if (episodes.length > 1 &&
+        series.sourceKind == MediaSourceKind.local &&
+        series.tmdbMetadata?.mediaType == TmdbMediaType.tv &&
+        trustedIdentity(series) != null) {
       final seen = <(int, int), String>{};
       final groups = <String, List<MediaLibraryEpisode>>{};
-      var hasVariants = false;
+      final proven = <String>{};
       final multipleSeasons = episodes.any(
         (episode) => episode.seasonNumber != episodes.first.seasonNumber,
       );
@@ -212,14 +225,17 @@ class LibraryVersionIndex {
         groups.putIfAbsent(profile, () => []).add(episode);
         final season = episode.seasonNumber;
         final number = episode.episodeNumber;
-        if (season == null || number == null || season < 0 || number <= 0) {
+        if (season == null || number == null || season < 0 || number <= 0 ||
+            episode.sharedFromVersionLabel != null) {
           continue;
         }
-        if (seen.putIfAbsent((season, number), () => profile) != profile) {
-          hasVariants = true;
+        final previous = seen.putIfAbsent((season, number), () => profile);
+        if (previous != profile) {
+          proven.addAll([previous, profile]);
         }
       }
-      if (hasVariants) {
+      // 不把独立存放的互补集或未知集单列为版本，也不猜测它们属于哪一套。
+      if (proven.length > 1 && proven.length == groups.length) {
         return [
           for (final group in groups.entries)
             LibraryVersion(

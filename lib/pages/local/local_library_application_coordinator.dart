@@ -5,16 +5,29 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
   int _addressProbeId = 0;
   final _directoryAction = AsyncAction('LocalController.openDirectory');
   final _directoryScanStopped = Observable(false);
+  final _directoryProgress = Observable<LocalDirectoryScanProgress?>(null);
+  final _derivedProgress = Observable<LocalLibraryBatchProgress?>(null);
+  int _derivedRequestId = 0;
 
   bool get directoryScanStopped => _directoryScanStopped.value;
+  LocalDirectoryScanProgress? get directoryScanProgress =>
+      _directoryProgress.value;
+  LocalLibraryBatchProgress? get derivedMetadataProgress =>
+      _derivedProgress.value;
 
   void cancelDirectoryScan() {
     if (!isLoading) return;
     ++_navigationRequestId;
     runInAction(() {
       isLoading = false;
+      _directoryProgress.value = null;
       _directoryScanStopped.value = true;
     });
+  }
+
+  void cancelDerivedMetadataRefresh() {
+    ++_derivedRequestId;
+    runInAction(() => _derivedProgress.value = null);
   }
 
   // 手输地址先验证，输错时保留正在浏览的目录和它的扫描。
@@ -53,55 +66,82 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
   Future<void> init() async {
     final requestId = ++_navigationRequestId;
     _directoryScanStopped.value = false;
-    await Future.wait([
-      _loadRecentDirectoriesSafe(),
-      _restoreStartDirectory(requestId),
-      Future<void>(_loadStartupLibrary),
-    ]);
+    _directoryProgress.value = null;
+    _derivedProgress.value = null;
+    _reloadMediaSourcesSafe();
+    _reloadLocalLibraryIndexSafe();
+    unawaited(_loadRecentDirectoriesSafe());
+    unawaited(_loadStartupLibrary(++_derivedRequestId));
+    await _restoreStartDirectory(requestId);
   }
 
-  Future<void> _loadStartupLibrary() async {
-    _reloadMediaSourcesSafe();
-    final sourceCheck = refreshSourceAvailability();
-    _reloadLocalLibraryIndexSafe();
-    final result = await _refreshLocalLibraryDerivedMetadataSafe();
-    if (result.refreshedCount > 0) _reloadLocalLibraryIndexSafe();
-    _autoScrapeTmdbAfterScan();
-    unawaited(_reloadCloudAndBackfillGenres());
-    await sourceCheck;
+  Future<void> _loadStartupLibrary(int requestId) async {
+    // 首屏先使用已有索引，慢盘探测、网盘快照和本地资料维护互不等待。
+    await Future<void>.delayed(Duration.zero);
+    if (requestId != _derivedRequestId) return;
+    unawaited(refreshSourceAvailability());
+    unawaited(reloadCloudLibraryIndex());
+    if (cachedLocalLibraryItems.any(
+        (item) => item.location.isFile && !item.hasCurrentDerivedMetadata)) {
+      await _refreshLocalLibraryDerivedMetadataSafe(requestId);
+    }
+    if (requestId == _derivedRequestId) _autoScrapeTmdbAfterScan();
   }
 
   Future<void> _restoreStartDirectory(int requestId) async {
     final lastDir = _preferences.lastLocalDirectory;
     final userDefaultPath = _preferences.defaultPath;
-
-    String? resolvedPath;
-    if (userDefaultPath.isNotEmpty &&
-        await _canOpenDirectory(userDefaultPath)) {
-      resolvedPath = userDefaultPath;
-    } else if (requestId == _navigationRequestId &&
-        lastDir.isNotEmpty &&
-        lastDir != userDefaultPath &&
-        await _canOpenDirectory(lastDir)) {
-      resolvedPath = lastDir;
-    }
-
-    if (requestId != _navigationRequestId) return;
-    if (resolvedPath == null) {
+    var path = userDefaultPath.isNotEmpty ? userDefaultPath : lastDir;
+    if (path.isEmpty) {
       isLoading = false;
       errorMessage = null;
       items.clear();
+      lastDirectoryScan = null;
       currentPath = '';
       _lastResolvedStartPath = '';
       return;
     }
 
-    if (currentPath.isEmpty || resolvedPath != _lastResolvedStartPath) {
-      _lastResolvedStartPath = resolvedPath;
-      await _navigateTo(resolvedPath, requestId, directoryVerified: true);
-    } else {
-      await refresh();
+    if (currentPath.isNotEmpty && path == _lastResolvedStartPath) {
+      path = currentPath;
     }
+    isLoading = true;
+    errorMessage = null;
+    _showCachedDirectory(path);
+    var accessible = await _canOpenDirectory(path);
+    if (requestId != _navigationRequestId) return;
+    if (!accessible && lastDir.isNotEmpty && lastDir != path) {
+      accessible = await _canOpenDirectory(lastDir);
+      if (requestId != _navigationRequestId) return;
+      if (accessible) {
+        path = lastDir;
+        _showCachedDirectory(path);
+      }
+    }
+    if (accessible) _lastResolvedStartPath = path;
+    await _navigateTo(path, requestId,
+        directoryVerified: accessible, recursive: false);
+  }
+
+  void _showCachedDirectory(String path) {
+    if (currentPath == path && items.isNotEmpty) return;
+    final disabled = {
+      for (final source in mediaSources)
+        if (!source.enabled) source.id,
+    };
+    final cached = _applySeriesTitleOverrides(
+      localLibraryItems
+          .where((item) =>
+              item.location.isFile &&
+              !disabled.contains(item.sourceLocation.stableId) &&
+              p.isWithin(path, item.path))
+          .map((item) => item.toFileItem()),
+    );
+    LocalMediaScanner.sortItems(
+        cached, LocalSortMode.fromValue(sortBy), sortAscending);
+    currentPath = path;
+    lastDirectoryScan = null;
+    items = ObservableList.of(cached);
   }
 
   @override
@@ -110,10 +150,11 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       _navigateTo(path, ++_navigationRequestId);
 
   Future<void> _navigateTo(String path, int requestId,
-      {bool directoryVerified = false}) async {
+      {bool? directoryVerified, bool recursive = true}) async {
     _directoryScanStopped.value = false;
+    _directoryProgress.value = null;
     isLoading = true;
-    final exists = directoryVerified || await _canOpenDirectory(path);
+    final exists = directoryVerified ?? await _canOpenDirectory(path);
     if (requestId != _navigationRequestId) return;
     if (!exists) {
       isLoading = false;
@@ -141,40 +182,68 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     if (requestId != _navigationRequestId) return;
 
     try {
-      final result = await _scanner.scan(
-        path,
-        sortMode: LocalSortMode.fromValue(sortBy),
-        ascending: sortAscending,
-        isCancelled: () => requestId != _navigationRequestId,
-      );
+      final previous = {for (final item in items) item.location: item};
+      final visible = previous.keys.toSet();
+      bool cancelled() => requestId != _navigationRequestId;
+      void publish(LocalDirectoryScanProgress progress) {
+        if (cancelled()) return;
+        runInAction(() {
+          _directoryProgress.value = progress;
+          final additions =
+              progress.newItems.where((item) => visible.add(item.location));
+          items.addAll(_applySeriesTitleOverrides(additions));
+        });
+      }
+
+      final scanner = _scanner;
+      final sortMode = LocalSortMode.fromValue(sortBy);
+      final ascending = sortAscending;
+      final result = scanner is IProgressiveLocalMediaScanner
+          ? await scanner.scan(
+              path,
+              sortMode: sortMode,
+              ascending: ascending,
+              isCancelled: cancelled,
+              recursive: recursive,
+              cachedItems: recursive ? const {} : previous,
+              onProgress: publish,
+            )
+          : await scanner.scan(
+              path,
+              sortMode: sortMode,
+              ascending: ascending,
+              isCancelled: cancelled,
+            );
       if (requestId != _navigationRequestId) {
         AppLogger().i('LocalController: ignored stale scan result from $path');
         return;
       }
-      final previousItems = lastDirectoryScan?.currentPath == path
-          ? items.toList()
-          : const <LocalFileItem>[];
       lastDirectoryScan = result;
-      final scannedPaths = result.items.map((item) => item.path).toSet();
-      final retained = previousItems.where(
+      final scanned = result.items.map((item) => item.location).toSet();
+      // 快速读取只核对当前层，子目录仍使用缓存，不能据此覆盖完整扫描统计。
+      final retained = previous.values.where(
         (item) =>
-            !scannedPaths.contains(item.path) &&
-            result.failedPaths.any(
-              (failed) =>
-                  p.equals(failed, item.path) || p.isWithin(failed, item.path),
-            ),
+            !scanned.contains(item.location) &&
+            ((!recursive && !p.equals(path, p.dirname(item.path))) ||
+                result.failedPaths.any((failed) =>
+                    p.equals(failed, item.path) ||
+                    p.isWithin(failed, item.path))),
       );
+      final combined = [...result.items, ...retained];
+      if (combined.length != result.items.length ||
+          sortMode.value != sortBy ||
+          ascending != sortAscending) {
+        LocalMediaScanner.sortItems(
+            combined, LocalSortMode.fromValue(sortBy), sortAscending);
+      }
       items = ObservableList.of(
-        _mergeIndexedMetadata(
-          _applySeriesTitleOverrides([...result.items, ...retained]),
-        ),
-      );
+          _mergeIndexedMetadata(_applySeriesTitleOverrides(combined)));
       if (result.failedPaths.isNotEmpty) {
         errorMessage = result.sourceAccessible
             ? '${result.failedPaths.length} 项读取失败，已保留可用内容；请检查目录权限后重试'
             : '目录暂不可用，已保留原有资料；请连接磁盘或重新选择目录';
       }
-      if (result.failedPaths.isEmpty) {
+      if (recursive && result.failedPaths.isEmpty) {
         await _tryUpdateMediaSourceScanSummary(path, result);
       }
       if (requestId != _navigationRequestId) return;
@@ -194,6 +263,7 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       AppLogger().e('LocalController: failed to read directory: $e');
     } finally {
       if (requestId == _navigationRequestId) {
+        _directoryProgress.value = null;
         isLoading = false;
       }
     }
@@ -505,6 +575,7 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
   Future<bool> _setRootDirectory(String path) async {
     final requestId = ++_navigationRequestId;
     _directoryScanStopped.value = false;
+    _directoryProgress.value = null;
     isLoading = true;
     final exists = await _canOpenDirectory(path);
     if (requestId != _navigationRequestId) return false;
@@ -710,9 +781,11 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
               modified: item.modified,
               isDirectory: false,
               isVideo: true,
-              episodeInfo: item.location.isFile
-                  ? parser.parse(item.path)
-                  : item.episodeInfo,
+              episodeInfo: item.episodeSection != null
+                  ? item.displayEpisodeInfo
+                  : item.location.isFile
+                      ? parser.parse(item.path)
+                      : item.episodeInfo,
               seriesTitleOverride: applyTitleOverrides
                   ? _seriesTitleOverrideRepository
                       .getForDirectory(item.parentPath)
@@ -803,11 +876,6 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       );
       if (throwOnFailure) rethrow;
     }
-  }
-
-  Future<void> _reloadCloudAndBackfillGenres() async {
-    await reloadCloudLibraryIndex();
-    await refreshLibraryGenres();
   }
 
   @override
@@ -981,13 +1049,8 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
   Future<void> reloadAvailableLocalLibraryIndex() =>
       ensureCategoryIndex(refresh: true);
 
-  Future<int> refreshLocalLibraryDerivedMetadata() async {
-    final result = await _refreshLocalLibraryDerivedMetadataSafe();
-    if (result.refreshedCount > 0) {
-      _reloadLocalLibraryIndexSafe();
-    }
-    return result.refreshedCount;
-  }
+  Future<int> refreshLocalLibraryDerivedMetadata() =>
+      _refreshLocalLibraryDerivedMetadataSafe(++_derivedRequestId);
 
   @override
   @action
@@ -1026,6 +1089,7 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       };
     }
 
+    cancelDerivedMetadataRefresh();
     isIndexingLibrary = true;
     cancelLibraryIndexRequested = false;
     libraryIndexFailures.clear();
@@ -1295,13 +1359,14 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
 
     final groups = <(String, String, String), List<LocalMediaIndexItem>>{};
     for (final item in items) {
-      if (item.seriesName.trim().isEmpty) continue;
+      if (item.seriesName.trim().isEmpty ||
+          !_tmdbCoordinator.needsScrape(item)) {
+        continue;
+      }
       (groups[LocalTmdbEpisodeBinding.scope(item)] ??= []).add(item);
     }
     // 先取得有编号正片的目录，再用已确认的剧集资料核对根目录中的无编号特别篇。
-    final unmatched = groups.values
-        .where((group) => group.any(_tmdbCoordinator.needsScrape))
-        .toList()
+    final unmatched = groups.values.toList()
       ..sort((a, b) {
         final left = a.any((item) => item.episodeNumber != null);
         final right = b.any((item) => item.episodeNumber != null);
@@ -1312,9 +1377,6 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
                 : 1;
       });
     if (unmatched.isEmpty) {
-      if (_tmdbApiKey.isNotEmpty) {
-        await _autoClassifyMatchedSeries();
-      }
       tmdbScrapeProgress = '所有系列已完成 TMDB 刮削';
       return 0;
     }
@@ -1344,7 +1406,6 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
         );
         if (result.status == TmdbScrapeStatus.matched) matched++;
       }
-      await _autoClassifyMatchedSeries();
       _reloadLocalLibraryIndexSafe();
       tmdbScrapeProgress =
           matched > 0 ? '已完成 $matched 个系列的 TMDB 刮削' : '没有可自动匹配的 TMDB 信息';
@@ -1356,17 +1417,6 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     }
 
     return matched;
-  }
-
-  Future<void> _autoClassifyMatchedSeries() async {
-    final names = localLibraryItems
-        .where((item) => item.tmdb != null)
-        .map((item) => item.seriesName.trim())
-        .where((name) => name.isNotEmpty)
-        .toSet();
-    for (final name in names) {
-      await _tmdbScrapeService.classifyExistingSeries(seriesName: name);
-    }
   }
 
   Future<TmdbScrapeResult> scrapeSeriesWithTmdb(
@@ -1383,8 +1433,6 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       options: options ?? tmdbScrapeOptions,
     );
     _reloadLocalLibraryIndexSafe();
-    await _tmdbScrapeService.classifyExistingSeries(
-        seriesName: seriesName, itemIds: itemIds);
     return result;
   }
 
@@ -1632,15 +1680,6 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       options: options ?? tmdbScrapeOptions,
     );
     _reloadLocalLibraryIndexSafe();
-    final item = _mediaIndexRepository
-        .getAll()
-        .where((value) => value.id == itemId)
-        .firstOrNull;
-    if (item != null) {
-      await _tmdbScrapeService.classifyExistingSeries(
-        seriesName: item.seriesName,
-      );
-    }
     return result;
   }
 
@@ -1922,7 +1961,14 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       sortBy = field;
       sortAscending = true;
     }
-    await refresh();
+    if (_scanner is IProgressiveLocalMediaScanner) {
+      final sorted = items.toList();
+      LocalMediaScanner.sortItems(
+          sorted, LocalSortMode.fromValue(sortBy), sortAscending);
+      items = ObservableList.of(sorted);
+    } else {
+      await refresh();
+    }
   }
 
   void _applyPosterProgress(PosterScrapeProgress progress) {
@@ -2279,10 +2325,13 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
   List<LocalFileItem> _applySeriesTitleOverrides(
     Iterable<LocalFileItem> scanItems,
   ) {
+    final titles = <String, String?>{};
     return scanItems.map((item) {
       if (!item.isVideo) return item;
-      final title = _seriesTitleOverrideRepository.getForDirectory(
-        p.dirname(item.path),
+      final directory = p.dirname(item.path);
+      final title = titles.putIfAbsent(
+        directory,
+        () => _seriesTitleOverrideRepository.getForDirectory(directory),
       );
       return title == null ? item : item.copyWith(seriesTitleOverride: title);
     }).toList(growable: false);
@@ -2291,15 +2340,30 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
   List<LocalFileItem> _mergeIndexedMetadata(
     Iterable<LocalFileItem> scanItems,
   ) {
-    final indexedByPath = <String, LocalMediaIndexItem>{
-      for (final indexed in localLibraryItems)
-        LocalMediaIndexItem.normalizePath(indexed.path): indexed,
+    final indexedByLocation = <MediaLocation, LocalMediaIndexItem>{
+      for (final indexed in localLibraryItems) indexed.location: indexed,
     };
     return scanItems.map((item) {
-      final indexed =
-          indexedByPath[LocalMediaIndexItem.normalizePath(item.path)];
-      if (indexed == null) return item;
-      return item.copyWith(
+      final indexed = indexedByLocation[item.location];
+      if (indexed == null ||
+          item.size != indexed.size ||
+          item.modified.millisecondsSinceEpoch !=
+              indexed.modified.millisecondsSinceEpoch) {
+        return item;
+      }
+      // 目录刷新会重新解析文件名，已核实的作品和季集仍以同一文件的索引为准。
+      final base = !indexed.canAutoScrapeTmdb || item.tmdbIdentity != null
+          ? indexed.toFileItem()
+          : item;
+      return base.copyWith(
+        seriesTitleOverride: item.seriesTitleOverride,
+        cover: indexed.posterLocked
+            ? indexed.cover ?? item.cover
+            : item.cover ?? indexed.cover,
+        subtitlePath: item.subtitlePath,
+        originalNames: item.originalNames.isEmpty
+            ? indexed.originalNames
+            : item.originalNames,
         duration: item.duration ??
             (indexed.durationMillis == null
                 ? null
@@ -2314,28 +2378,41 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     }).toList(growable: false);
   }
 
-  Future<LocalMediaIndexMetadataRefreshResult>
-      _refreshLocalLibraryDerivedMetadataSafe() async {
+  Future<int> _refreshLocalLibraryDerivedMetadataSafe(int requestId) async {
+    bool cancelled() => requestId != _derivedRequestId;
+    final elapsed = Stopwatch()..start();
     try {
-      final batchResult = await _metadataCoordinator.refreshDerivedMetadata();
+      final batchResult = await _metadataCoordinator.refreshDerivedMetadata(
+        isCancelled: cancelled,
+        onProgress: (progress) {
+          if (cancelled()) return;
+          if (progress.current > 1 &&
+              progress.current != progress.total &&
+              elapsed.elapsedMilliseconds < 100) {
+            return;
+          }
+          elapsed.reset();
+          runInAction(() => _derivedProgress.value = progress);
+        },
+      );
+      if (cancelled() || batchResult.cancelled) return 0;
       final result = batchResult.result;
       if (result.refreshedCount > 0) {
+        runInAction(_reloadLocalLibraryIndexSafe);
         AppLogger().i(
           'LocalController: refreshed ${result.refreshedCount} local media index metadata items',
         );
       }
-      return result;
+      return result.refreshedCount;
     } catch (e, stackTrace) {
       AppLogger().w(
         'LocalController: failed to refresh local media index metadata',
         error: e,
         stackTrace: stackTrace,
       );
-      return const LocalMediaIndexMetadataRefreshResult(
-        checkedCount: 0,
-        refreshedCount: 0,
-        skippedCount: 0,
-      );
+      return 0;
+    } finally {
+      if (!cancelled()) runInAction(() => _derivedProgress.value = null);
     }
   }
 }

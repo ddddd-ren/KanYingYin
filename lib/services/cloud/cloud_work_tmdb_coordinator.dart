@@ -119,16 +119,36 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
     _completedCount = 0;
     _totalCount = 0;
 
+    Future<void> saveMigrations(List<CloudWorkTmdbRecord> records) async {
+      if (records.isEmpty) return;
+      final conflicts = await _repository.patchRecords(
+        {for (final record in records) record.workKey: record},
+        originals: {
+          for (final record in records) record.workKey: _records[record.workKey],
+        },
+        skipConflicts: true,
+      );
+      if (generation != _generation) return;
+      if (conflicts.isNotEmpty) {
+        final current = await _repository.getBySource(tree.sourceId);
+        if (generation != _generation) return;
+        _records
+          ..clear()
+          ..addEntries(current.map((record) => MapEntry(record.workKey, record)));
+        return;
+      }
+      for (final record in records) {
+        _records[record.workKey] = record;
+      }
+    }
+
     final reclassifiedMigrations = _migrateReclassifiedWorkRecords(
       uniqueWorks.values,
       stored,
     );
     if (reclassifiedMigrations.isNotEmpty) {
-      await _repository.upsertAll(reclassifiedMigrations);
+      await saveMigrations(reclassifiedMigrations);
       if (generation != _generation) return;
-      for (final record in reclassifiedMigrations) {
-        _records[record.workKey] = record;
-      }
     }
     final migrations = await _migrateLegacyRecords(
       tree.sourceId,
@@ -136,11 +156,8 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
     );
     if (generation != _generation) return;
     if (migrations.isNotEmpty) {
-      await _repository.upsertAll(migrations);
+      await saveMigrations(migrations);
       if (generation != _generation) return;
-      for (final record in migrations) {
-        _records[record.workKey] = record;
-      }
     }
     _markRecordsChanged();
     _restoringCache = migrations.isEmpty && reclassifiedMigrations.isEmpty;
@@ -176,7 +193,7 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
     final apiKey = _apiKeyProvider().trim();
     if (apiKey.isEmpty) return;
     final now = _now();
-    final works = uniqueWorks.values
+    final candidates = uniqueWorks.values
         .where((work) {
           if (_manualScrapingKeys.any((key) =>
               key == work.workKey ||
@@ -184,23 +201,23 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
             return false;
           }
           final cached = _records[work.workKey];
-          if (cached == null ||
-              cached.status == CloudWorkTmdbStatus.unchecked) {
-            return true;
-          }
-          if (cached.status == CloudWorkTmdbStatus.conflict) {
-            return false;
-          }
-          if (cached.status == CloudWorkTmdbStatus.matched) {
-            return cached.tmdbRuleVersion < currentTmdbRuleVersion &&
-                cached.tmdbMatchOrigin != TmdbMatchOrigin.manual &&
-                cached.scrapeTitleOverride == null;
-          }
+          if (cached == null) return true;
+          if (cached.protectedFromAutoMatch) return false;
           return cached.status != CloudWorkTmdbStatus.unmatched ||
               cached.tmdbRuleVersion < currentTmdbRuleVersion ||
               !cached.checkedAt.add(unmatchedRetryInterval).isAfter(now);
         })
         .map((work) => (work, _records[work.workKey]))
+        .toList(growable: false);
+    // 旧版或导入的文件可能只有索引资料，不能因缺少独立作品记录就重新识别。
+    final protectedKeys = <String>{
+      if (candidates.isNotEmpty)
+        for (final item in await _indexRepository.getBySource(tree.sourceId))
+          if (item.hasSavedMatch && item.workKey != null) item.workKey!,
+    };
+    if (generation != _generation) return;
+    final works = candidates
+        .where((entry) => !protectedKeys.contains(entry.$1.workKey))
         .toList(growable: false);
     _totalCount = works.length;
     notifyListeners();
@@ -242,8 +259,7 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
     for (final work in works) {
       if (work.workKey.startsWith('${work.sourceId}|work|bound-')) continue;
       final existing = _records[work.workKey];
-      if (existing?.status == CloudWorkTmdbStatus.matched ||
-          existing?.status == CloudWorkTmdbStatus.conflict) {
+      if (existing?.protectedFromAutoMatch == true) {
         continue;
       }
       final workRoot = _normalizePath(work.root.remotePath);
@@ -484,6 +500,7 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
         indexRepository: _indexRepository,
         work: work,
         record: updated,
+        imageEdit: (kind: kind, seasonNumber: seasonNumber),
       );
       final readBack = await _repository.get(work.workKey);
       TmdbImageSelectionLogger.write(
@@ -582,6 +599,7 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
         indexRepository: _indexRepository,
         work: work,
         record: updated,
+        imageEdit: (kind: kind, seasonNumber: seasonNumber),
       );
       final readBack = await _repository.get(work.workKey);
       TmdbImageSelectionLogger.write(
@@ -685,6 +703,9 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
     CloudWorkIdentity work, {
     TmdbScrapeOptions? options,
   }) async {
+    if (_records[work.workKey]?.protectedFromAutoMatch == true) {
+      return const CloudWorkTmdbOutcome(candidates: [], skipped: true);
+    }
     final apiKey = _requiredApiKey();
     return _tracked(work, () async {
       final service = await _serviceFor(apiKey);
@@ -964,8 +985,7 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
       // 过期任务或人工修正已接管，不写失败记录。
     } on Object {
       if (generation != _generation) return;
-      if (previous?.status == CloudWorkTmdbStatus.matched ||
-          previous?.status == CloudWorkTmdbStatus.conflict) {
+      if (previous?.protectedFromAutoMatch == true) {
         await _refreshRecord(work.workKey);
         return;
       }

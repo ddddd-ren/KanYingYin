@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:kanyingyin/features/library/presentation/library_search_field.dart';
 import 'package:kanyingyin/features/library_tasks/library_tasks_page.dart';
 
 /// 媒体库页面共用的标题、搜索和操作排列。
@@ -94,22 +95,14 @@ class LibraryToolbar extends StatelessWidget {
             ? null
             : SizedBox(
                 height: 40,
-                child: TextField(
-                  key: searchKey,
-                  controller: searchController,
+                child: LibrarySearchField(
+                  fieldKey: searchKey,
+                  controller: searchController!,
                   onChanged: onSearchChanged,
-                  textInputAction: TextInputAction.search,
+                  onClear: onClearSearch,
                   decoration: InputDecoration(
                     hintText: searchHint,
                     prefixIcon: const Icon(Icons.search, size: 18),
-                    suffixIcon:
-                        searchController!.text.isEmpty || onClearSearch == null
-                            ? null
-                            : IconButton(
-                                tooltip: '清空搜索',
-                                icon: const Icon(Icons.close, size: 18),
-                                onPressed: onClearSearch,
-                              ),
                     isDense: true,
                     contentPadding: const EdgeInsets.symmetric(horizontal: 8),
                   ),

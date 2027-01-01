@@ -13,6 +13,7 @@ import 'package:kanyingyin/services/cloud/cloud_tmdb_subject_builder.dart';
 import 'package:kanyingyin/services/cloud/cloud_work_selection.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client_capabilities.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_episode_section.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_matcher.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_metadata_merge_policy.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_engine.dart';
@@ -22,10 +23,11 @@ import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_cache.dart';
 
 class CloudWorkTmdbOutcome {
-  const CloudWorkTmdbOutcome({required this.candidates, this.selected});
+  const CloudWorkTmdbOutcome({required this.candidates, this.selected, this.skipped = false});
 
   final List<TmdbMetadata> candidates;
   final CloudWorkTmdbRecord? selected;
+  final bool skipped;
 }
 
 class CloudWorkTmdbSelectionOutcome {
@@ -155,6 +157,9 @@ class CloudWorkTmdbService {
     TmdbScrapeOptions options = const TmdbScrapeOptions.defaults(),
   }) async {
     final existing = record ?? await _repository.get(work.workKey);
+    if (existing?.protectedFromAutoMatch == true) {
+      return const CloudWorkTmdbOutcome(candidates: [], skipped: true);
+    }
     void checkCurrent(CloudWorkTmdbRecord? current) {
       if (isCurrent?.call() == false ||
           jsonEncode(current?.toJson()) != jsonEncode(existing?.toJson())) {
@@ -170,10 +175,6 @@ class CloudWorkTmdbService {
     checkCurrent(await _repository.get(work.workKey));
     final ranked = search.ranked;
     if (ranked.candidates.isEmpty) {
-      if (existing?.status == CloudWorkTmdbStatus.matched ||
-          existing?.status == CloudWorkTmdbStatus.conflict) {
-        return const CloudWorkTmdbOutcome(candidates: <TmdbMetadata>[]);
-      }
       await _repository.update(work.workKey, (current) {
         checkCurrent(current);
         return CloudWorkTmdbRecord.unmatched(
@@ -198,15 +199,6 @@ class CloudWorkTmdbService {
     final best = ranked.best!;
     if (work.usesAbsoluteNumbers &&
         best.metadata.mediaType != TmdbMediaType.tv) {
-      return CloudWorkTmdbOutcome(candidates: candidates);
-    }
-    if (existing?.metadata != null &&
-        (existing!.metadata!.id != best.metadata.id ||
-            existing.metadata!.mediaType != best.metadata.mediaType)) {
-      await _repository.update(work.workKey, (current) {
-        checkCurrent(current);
-        return existing.asConflict(_now());
-      });
       return CloudWorkTmdbOutcome(candidates: candidates);
     }
     // 同名短剧可能得到很高的标题分。集数明确不足时保留候选，交给用户整剧确认。
@@ -439,12 +431,21 @@ class CloudWorkTmdbService {
         fetched.mediaType != candidate.mediaType) {
       throw StateError('TMDB 返回的剧目与当前选择不一致');
     }
+    final pendingSection = selection?.pendingSection;
     final hydrated = mappedDetails ??
         await _engine.hydrateSeasons(
           fetched,
-          subject: subject,
+          subject: pendingSection == null ? subject : null,
+          seasonNumbers: [if (pendingSection != null) pendingSection.seasonNumber],
           language: options.language,
         );
+    if (pendingSection != null) {
+      final current = TmdbEpisodeSection.virtualSeason(
+          hydrated, pendingSection.seasonHint);
+      if (current == null || !current.sameMappingAs(pendingSection)) {
+        throw StateError('TMDB 季度编排已变化或暂不可用，请刷新后再匹配');
+      }
+    }
     if (mappedDetails == null) {
       CloudEpisodeBinding.checkWorkCatalog(work, hydrated);
     }
@@ -678,11 +679,13 @@ class CloudWorkTmdbService {
     required CloudMediaIndexRepository indexRepository,
     required CloudWorkIdentity work,
     required CloudWorkTmdbRecord record,
+    CloudImageEdit? imageEdit,
   }) {
     return syncMatchedRecordsToIndex(
       indexRepository: indexRepository,
       sourceId: work.sourceId,
       records: {work.workKey: record},
+      imageEdit: imageEdit,
     );
   }
 
@@ -692,6 +695,7 @@ class CloudWorkTmdbService {
     required String sourceId,
     required Map<String, CloudWorkTmdbRecord> records,
     bool Function(CloudWorkTmdbRecord)? isCurrent,
+    CloudImageEdit? imageEdit,
   }) {
     final matched = <String, CloudWorkTmdbRecord>{
       for (final entry in records.entries)
@@ -710,7 +714,8 @@ class CloudWorkTmdbService {
             CloudEpisodeBinding.canInherit(item, record.metadata!) &&
             (isCurrent == null || isCurrent(record));
       },
-      (items) => CloudEpisodeBinding.syncWorks(items, matched),
+      (items) => CloudEpisodeBinding.syncWorks(items, matched,
+          imageEdit: imageEdit),
     );
   }
 

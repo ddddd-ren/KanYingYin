@@ -60,11 +60,13 @@ class CloudResourceTmdbOutcome {
     required this.candidates,
     this.selected,
     this.indexSynced,
+    this.skipped = false,
   });
 
   final List<TmdbMetadata> candidates;
   final CloudResourceTmdbRecord? selected;
   final bool? indexSynced;
+  final bool skipped;
 }
 
 class CloudResourceTmdbService {
@@ -114,6 +116,9 @@ class CloudResourceTmdbService {
     TmdbScrapeOptions options = const TmdbScrapeOptions.defaults(),
   }) async {
     final existing = await _repository.get(target.stableKey);
+    if (existing?.protectedFromAutoMatch == true) {
+      return const CloudResourceTmdbOutcome(candidates: [], skipped: true);
+    }
     void checkCurrent(CloudResourceTmdbRecord? current) {
       if (isCurrent?.call() == false ||
           jsonEncode(current?.toJson()) != jsonEncode(existing?.toJson())) {
@@ -128,10 +133,6 @@ class CloudResourceTmdbService {
     final search = await _engine.search(subject, options);
     checkCurrent(await _repository.get(target.stableKey));
     if (search.ranked.candidates.isEmpty) {
-      if (existing?.status == CloudResourceTmdbStatus.matched ||
-          existing?.status == CloudResourceTmdbStatus.conflict) {
-        return const CloudResourceTmdbOutcome(candidates: <TmdbMetadata>[]);
-      }
       final record = CloudResourceTmdbRecord.unmatched(
         sourceId: target.sourceId,
         remoteId: target.remote.id,
@@ -154,17 +155,6 @@ class CloudResourceTmdbService {
       );
     }
     final best = search.ranked.best!;
-    if (existing?.tmdbId != null &&
-        (existing!.tmdbId != best.metadata.id ||
-            existing.mediaType != best.metadata.mediaType)) {
-      await _repository.upsert(existing.asConflict(_now()),
-          checkCurrent: checkCurrent);
-      return CloudResourceTmdbOutcome(
-        candidates: search.ranked.candidates
-            .map((candidate) => candidate.metadata)
-            .toList(growable: false),
-      );
-    }
     final CloudResourceTmdbSelectionOutcome selected;
     try {
       selected = await _selectWithOutcome(
@@ -400,14 +390,26 @@ class CloudResourceTmdbService {
   Future<bool> syncRecordToIndex(
     CloudResourceTmdbTarget target,
     CloudResourceTmdbRecord record,
-  ) async {
+  ) => _syncRecord(target, record);
+
+  Future<bool> syncImageToIndex(
+    CloudResourceTmdbTarget target,
+    CloudResourceTmdbRecord record,
+    CloudImageEdit imageEdit,
+  ) => _syncRecord(target, record, imageEdit: imageEdit);
+
+  Future<bool> _syncRecord(
+    CloudResourceTmdbTarget target,
+    CloudResourceTmdbRecord record, {
+    CloudImageEdit? imageEdit,
+  }) async {
     final metadata = record.toMetadata(matchConfidence: 1);
     if (record.status != CloudResourceTmdbStatus.matched || metadata == null) {
       return false;
     }
     try {
       await _syncIndex(target, metadata, record.posterCachePath,
-          preserveExisting: true);
+          preserveExisting: true, imageEdit: imageEdit);
       return true;
     } on Object {
       return false;
@@ -433,6 +435,7 @@ class CloudResourceTmdbService {
     TmdbMetadata metadata,
     String? posterCachePath, {
     required bool preserveExisting,
+    CloudImageEdit? imageEdit,
   }) async {
     final targetPath = _normalizePath(target.remote.path);
     await _indexRepository.updateMatchingBatch(
@@ -445,7 +448,7 @@ class CloudResourceTmdbService {
             : itemPath == targetPath && item.remoteId == target.remote.id;
       },
       (items) => CloudEpisodeBinding.sync(items, metadata, posterCachePath,
-          preserveExisting: preserveExisting),
+          preserveExisting: preserveExisting, imageEdit: imageEdit),
     );
   }
 

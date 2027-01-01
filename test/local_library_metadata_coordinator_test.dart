@@ -325,7 +325,8 @@ class _Refresher extends LocalMediaIndexMetadataRefresher {
   @override
   Future<LocalMediaIndexMetadataRefreshResult> refreshRepository(
       ILocalMediaIndexRepository repository,
-      {LocalMediaIndexMetadataRefreshCancelChecker? isCancelled}) async {
+      {LocalMediaIndexMetadataRefreshCancelChecker? isCancelled,
+      LocalMediaIndexMetadataProgress? onProgress}) async {
     this.repository = repository;
     return const LocalMediaIndexMetadataRefreshResult(
       checkedCount: 4,
@@ -342,7 +343,8 @@ class _DelayedRefresher extends LocalMediaIndexMetadataRefresher {
   @override
   Future<LocalMediaIndexMetadataRefreshResult> refreshRepository(
       ILocalMediaIndexRepository repository,
-      {LocalMediaIndexMetadataRefreshCancelChecker? isCancelled}) {
+      {LocalMediaIndexMetadataRefreshCancelChecker? isCancelled,
+      LocalMediaIndexMetadataProgress? onProgress}) {
     started.complete();
     return _result.future;
   }

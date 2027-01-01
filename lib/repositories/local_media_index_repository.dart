@@ -121,11 +121,15 @@ extension LocalMediaIndexMutation on ILocalMediaIndexRepository {
     List<LocalMediaIndexItem> items, {
     Map<String, String>? fingerprints,
     Map<String, String> mediaIdAliases = const {},
+    bool Function()? isCancelled,
   }) async {
+    if (isCancelled?.call() == true) return false;
     final repository = this;
     if (repository is LocalMediaIndexRepository) {
       return repository._commitSource(snapshot, items,
-          fingerprints: fingerprints, mediaIdAliases: mediaIdAliases);
+          fingerprints: fingerprints,
+          mediaIdAliases: mediaIdAliases,
+          isCancelled: isCancelled);
     }
     await saveForSourceLocation(snapshot.location, items);
     if (fingerprints != null) {
@@ -150,11 +154,19 @@ extension LocalMediaIndexMutation on ILocalMediaIndexRepository {
 
   /// 预览确认后只能应用仍与预览一致的文件，避免把旧季号写进刚手动更正的记录。
   Future<int> patchUnchangedItems(Map<String, LocalMediaIndexItem> updates,
-      {required Map<String, LocalMediaIndexItem> originals}) async {
-    final repository = this;
-    if (updates.isEmpty) return 0;
+          {required Map<String, LocalMediaIndexItem> originals}) async =>
+      (await patchUnchangedItemIds(updates, originals: originals)).length;
 
-    Future<int> apply() async {
+  /// 返回写锁内实际接受的文件。单集匹配的目标失效时，关联剧集也不能继承。
+  Future<Set<String>> patchUnchangedItemIds(
+    Map<String, LocalMediaIndexItem> updates, {
+    required Map<String, LocalMediaIndexItem> originals,
+    String? requiredId,
+  }) async {
+    final repository = this;
+    if (updates.isEmpty) return const {};
+
+    Future<Set<String>> apply() async {
       final items = getAll().toList();
       final accepted = <String, LocalMediaIndexItem>{};
       for (var i = 0; i < items.length; i++) {
@@ -181,13 +193,16 @@ extension LocalMediaIndexMutation on ILocalMediaIndexRepository {
         items[i] = next;
         accepted[current.id] = next;
       }
-      if (accepted.isEmpty) return 0;
+      if (accepted.isEmpty ||
+          requiredId != null && !accepted.containsKey(requiredId)) {
+        return const {};
+      }
       if (repository is LocalMediaIndexRepository) {
         await repository._save(items);
       } else {
         await repository.updateItems(accepted);
       }
-      return accepted.length;
+      return accepted.keys.toSet();
     }
 
     return repository is LocalMediaIndexRepository
@@ -557,8 +572,11 @@ class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
   Future<bool> _commitSource(
           LocalMediaSourceSnapshot snapshot, List<LocalMediaIndexItem> items,
           {Map<String, String>? fingerprints,
+          bool Function()? isCancelled,
           required Map<String, String> mediaIdAliases}) =>
       _state.lock.synchronized(() async {
+        // 等待其他写入时可能已取消，这时不能再提交旧任务的结果。
+        if (isCancelled?.call() == true) return false;
         if (_generation(snapshot.location) != snapshot.generation) return false;
         final current = {
           for (final item in getBySourceLocation(snapshot.location))
@@ -576,7 +594,7 @@ class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
           final original = originals[oldId];
           final latest = current[oldId];
           return original != null && latest != null
-              ? _mergeChanges(original, item, latest)
+              ? _mergeChanges(original, item, latest, fromScan: true)
               : item;
         }).toList();
         // 另一轮扫描新增的条目不在本轮快照内，不应被整源替换删除。
@@ -594,16 +612,48 @@ class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
       });
 
   LocalMediaIndexItem _mergeChanges(LocalMediaIndexItem original,
-      LocalMediaIndexItem update, LocalMediaIndexItem current) {
+      LocalMediaIndexItem update, LocalMediaIndexItem current,
+      {bool fromScan = false}) {
     if (identical(original, current)) return update;
+    // 同一路径也可能已换成另一个文件，旧异步任务不得向新文件合并任何字段。
+    if (original.sourceLocation != current.sourceLocation ||
+        original.size != current.size ||
+        original.modified.millisecondsSinceEpoch !=
+            current.modified.millisecondsSinceEpoch ||
+        original.pathFingerprint != current.pathFingerprint) {
+      return current;
+    }
+    if (fromScan &&
+        original.id == update.id &&
+        (original.size != update.size ||
+            original.modified.millisecondsSinceEpoch !=
+                update.modified.millisecondsSinceEpoch)) {
+      return update;
+    }
     final compareTmdb = !identical(original.tmdb, current.tmdb);
     final before = original.toJson(includeTmdb: compareTmdb);
     final latest = current.toJson(includeTmdb: compareTmdb);
     if (jsonEncode(before) == jsonEncode(latest)) return update;
     final incoming = update.toJson(includeTmdb: compareTmdb);
+    final preserveMapping = fromScan && !current.canAutoScrapeTmdb;
     // 扫描或网络等待期间已发生的编辑优先，未修改字段保留任务的新结果。
-    for (final key in {...before.keys, ...latest.keys}) {
-      if (jsonEncode(before[key]) == jsonEncode(latest[key])) continue;
+    for (final key in {
+      ...before.keys,
+      ...latest.keys,
+      if (preserveMapping) ...incoming.keys,
+    }) {
+      final protected = preserveMapping &&
+          (const {
+                'seriesName',
+                'seasonNumber',
+                'episodeNumber',
+                'episodeTitle',
+                'episodeMatchPending',
+              }.contains(key) ||
+              key == 'cover' && current.posterLocked);
+      if (!protected && jsonEncode(before[key]) == jsonEncode(latest[key])) {
+        continue;
+      }
       if (key == 'tmdb' &&
           original.tmdb != null &&
           update.tmdb != null &&

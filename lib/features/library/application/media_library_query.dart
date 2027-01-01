@@ -4,8 +4,25 @@ import 'package:kanyingyin/features/library/application/media_library_classifica
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
 import 'package:kanyingyin/features/library/application/media_watch_state.dart';
 
+/// 随作品数据一起缓存，各字段独立匹配，避免把相邻标题拼成一个命中。
+class MediaSearchTitles {
+  MediaSearchTitles(Iterable<String?> titles)
+      : _titles = {
+          for (final title in titles)
+            if (title != null && title.isNotEmpty) title.toLowerCase(),
+        }.toList(growable: false);
+
+  final List<String> _titles;
+
+  bool matchesNormalized(String query) =>
+      query.isEmpty || _titles.any((title) => title.contains(query));
+}
+
 class MediaLibraryQuery {
   const MediaLibraryQuery();
+
+  // 作品快照更新时即使 key 相同也会换对象，旧对象释放后检索字段随之释放。
+  static final _seriesTitles = Expando<MediaSearchTitles>();
 
   bool matchesTitles(Iterable<String?> titles, String keyword) {
     final query = keyword.trim().toLowerCase();
@@ -16,43 +33,36 @@ class MediaLibraryQuery {
   bool matchesSeries(MediaLibrarySeries series, String keyword) =>
       _matchesNormalizedSeries(series, keyword.trim().toLowerCase());
 
-  bool _contains(String? title, String query) =>
-      title?.toLowerCase().contains(query) == true;
-
-  bool _matchesMetadata(TmdbMetadata? metadata, String query) =>
-      metadata != null &&
-      (_contains(metadata.title, query) ||
-          _contains(metadata.originalTitle, query) ||
-          metadata.aliases.any((title) => _contains(title, query)));
-
   bool _matchesNormalizedSeries(MediaLibrarySeries series, String query) {
-    if (query.isEmpty ||
-        _contains(series.title, query) ||
-        _contains(series.sourceName, query) ||
-        series.legacySeriesTitles.any((title) => _contains(title, query)) ||
-        _contains(series.tmdbTitle, query) ||
-        _matchesMetadata(series.tmdbMetadata, query)) {
-      return true;
-    }
+    if (query.isEmpty) return true;
+    final titles = _seriesTitles[series] ??= MediaSearchTitles(_titles(series));
+    return titles.matchesNormalized(query);
+  }
+
+  Iterable<String?> _titles(MediaLibrarySeries series) sync* {
+    yield series.title;
+    yield series.sourceName;
+    yield* series.legacySeriesTitles;
+    yield series.tmdbTitle;
+    if (series.tmdbMetadata case final metadata?) yield* _metadata(metadata);
     for (final episode in series.episodes) {
-      if (_contains(episode.name, query) ||
-          _contains(episode.tmdbTitle, query) ||
-          _contains(episode.tmdbOriginalTitle, query)) {
-        return true;
-      }
+      yield episode.name;
+      yield episode.tmdbTitle;
+      yield episode.tmdbOriginalTitle;
       final local = episode.localItem;
       if (local == null) continue;
-      if ((local.name != episode.name && _contains(local.name, query)) ||
-          (local.seriesName != series.title &&
-              _contains(local.seriesName, query)) ||
-          local.originalNames.any((title) => _contains(title, query)) ||
-          (!identical(local.tmdb, series.tmdbMetadata) &&
-              _matchesMetadata(local.tmdb, query))) {
-        return true;
+      yield local.name;
+      yield local.seriesName;
+      yield* local.originalNames;
+      if (local.tmdb case final metadata?
+          when !identical(metadata, series.tmdbMetadata)) {
+        yield* _metadata(metadata);
       }
     }
-    return false;
   }
+
+  Iterable<String?> _metadata(TmdbMetadata metadata) =>
+      [metadata.title, metadata.originalTitle, ...metadata.aliases];
 
   List<MediaLibrarySeries> apply({
     required Iterable<MediaLibrarySeries> series,

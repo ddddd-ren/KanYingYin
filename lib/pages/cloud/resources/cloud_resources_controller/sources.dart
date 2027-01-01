@@ -73,7 +73,7 @@ mixin _CloudSourcesMixin on _CloudResourcesControllerBase {
     if (_sourceLoadFailed || selectedSource == null) {
       await load(startScan: startScan);
     } else {
-      await refresh();
+      await refreshWithResult(provider: _retryProvider);
     }
   }
 
@@ -174,11 +174,9 @@ mixin _CloudSourcesMixin on _CloudResourcesControllerBase {
         if (_disposed || generation != _mediaLibraryReloadGeneration) return;
         final hidden = await _hiddenVideoRepository.getBySource(source.id);
         if (_disposed || generation != _mediaLibraryReloadGeneration) return;
+        final inScope = CloudSourcePathScope.matcherFor(source);
         final items = snapshot.items.where((item) {
-          final inScope = CloudSourcePathScope.containsSourcePath(
-            source,
-            item.remotePath,
-          );
+          if (!inScope(item.remotePath)) return false;
           final isHidden = hidden.any(
             (record) => record.matches(
               sourceId: item.sourceId,
@@ -186,7 +184,7 @@ mixin _CloudSourcesMixin on _CloudResourcesControllerBase {
               remotePath: item.remotePath,
             ),
           );
-          return inScope && !isHidden;
+          return !isHidden;
         }).toList(growable: false);
         final sourceRecords = <String, CloudWorkTmdbRecord>{
           for (final record in records)
@@ -488,6 +486,7 @@ mixin _CloudSourcesMixin on _CloudResourcesControllerBase {
   }) async {
     final previousSourceId = selectedSource?.id;
     _scanUnavailable = false;
+    _retryProvider = null;
     scanning = false;
     if (!_unified && _parent == null) query = '';
     entries = <CloudFileEntry>[];
@@ -539,8 +538,9 @@ mixin _CloudSourcesMixin on _CloudResourcesControllerBase {
         hiddenVideoWarning = '隐藏视频设置读取失败，已显示全部视频';
       }
     }
+    final CloudMediaIndexSnapshot? snapshot;
     try {
-      await _loadSnapshot(source, generation);
+      snapshot = await _loadSnapshot(source, generation);
     } on Object {
       if (!_unified && _parent == null) rethrow;
       if (!_isCurrent(generation)) return;
@@ -549,7 +549,7 @@ mixin _CloudSourcesMixin on _CloudResourcesControllerBase {
       _notify();
       return;
     }
-    if (!_isCurrent(generation)) return;
+    if (snapshot == null || !_isCurrent(generation)) return;
     loading = false;
     errorMessage ??= hiddenVideoWarning;
     _notify();
@@ -564,6 +564,12 @@ mixin _CloudSourcesMixin on _CloudResourcesControllerBase {
     }
     _scheduleTmdb(source, entries);
     if (startScan && !scanning) {
+      // Windows 首次恢复各盘时使用完整缓存。切换来源和主动刷新仍会扫描。
+      if (previousSourceId == null &&
+          (_unified || _parent != null) &&
+          CloudMediaIndexer.hasDirectoryCache(source, snapshot)) {
+        return;
+      }
       _startScan(source, generation);
     }
   }

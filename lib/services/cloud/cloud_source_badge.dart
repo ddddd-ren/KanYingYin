@@ -72,4 +72,25 @@ extension CloudSourceBadge on CloudSource {
   Set<String> get providerBadges => remoteRoots.isEmpty
       ? {badgeForPath('/')}
       : {for (final root in remoteRoots) badgeForPath(root.path)};
+
+  /// 扫描和后续刮削共用挂载边界。预先确定各根目录的归属，嵌套时优先匹配子挂载。
+  bool Function(String) providerPathMatcher(String provider) {
+    final roots = [
+      for (final root in remoteRoots)
+        (
+          path: CloudSourcePathScope.normalizePath(root.path),
+          selected: badgeForPath(root.path) == provider,
+        ),
+    ]..sort((a, b) => b.path.length.compareTo(a.path.length));
+    return (path) {
+      for (final root in roots) {
+        if (root.path == '/' ||
+            root.path == path ||
+            path.startsWith('${root.path}/')) {
+          return root.selected;
+        }
+      }
+      return false;
+    };
+  }
 }

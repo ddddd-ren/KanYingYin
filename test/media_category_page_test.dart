@@ -115,6 +115,7 @@ void main() {
     expect(find.text(drama.title), findsNothing);
     final search = find.byKey(const ValueKey('media-category-search'));
     await tester.enterText(search, '访谈');
+    await tester.pump(const Duration(milliseconds: 280));
     await tester.pumpAndSettle();
     expect(find.text(local.title), findsOneWidget);
     expect(find.text(show.title), findsNothing);

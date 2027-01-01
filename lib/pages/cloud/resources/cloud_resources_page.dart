@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kanyingyin/bean/dialog/async_confirmation_dialog.dart';
+import 'package:kanyingyin/features/cloud/application/cloud_refresh_scope.dart';
+import 'package:kanyingyin/features/cloud/application/cloud_refresh_summary.dart';
 import 'package:kanyingyin/features/cloud/presentation/openlist_playback_dialog.dart';
 import 'package:kanyingyin/features/cloud/application/cloud_resources_toolbar.dart';
 import 'package:kanyingyin/features/episode_matching/application/cloud_episode_match_service.dart';
@@ -154,6 +156,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
   CloudResourceAutoOrganizeProgress? _autoOrganizeProgress;
   late final MediaLibraryUserStateRepository _userStateRepository;
   late final TextEditingController _searchController;
+  late String _appliedQuery;
 
   @override
   void initState() {
@@ -175,7 +178,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         // 设置暂不可用时仍按默认规则展示，用户可以随时关闭合并。
       }
     }
-    _searchController = TextEditingController(text: _controller.query);
+    _appliedQuery = _controller.query;
+    _searchController = TextEditingController(text: _appliedQuery);
     _controller.addListener(_refresh);
     _userStateRepository =
         widget.userStateRepository ?? MediaLibraryUserStateRepository();
@@ -239,11 +243,15 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
 
   void _refresh() {
     if (!mounted) return;
-    if (_searchController.text != _controller.query) {
-      _searchController.value = TextEditingValue(
-        text: _controller.query,
-        selection: TextSelection.collapsed(offset: _controller.query.length),
-      );
+    // 扫描进度、刮削状态等通知不应覆盖输入法组合或尚未提交的搜索词。
+    if (_appliedQuery != _controller.query) {
+      _appliedQuery = _controller.query;
+      if (_searchController.text != _appliedQuery) {
+        _searchController.value = TextEditingValue(
+          text: _appliedQuery,
+          selection: TextSelection.collapsed(offset: _appliedQuery.length),
+        );
+      }
     }
     setState(() {});
   }
@@ -445,7 +453,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         context,
         '选择季度',
         card.parts,
-        (part) => '第 ${part.first.group.seasonNumber} 季 · ${part.seriesTitle}',
+        (part) => '第 ${part.first.group.displaySeasonNumber} 季 · ${part.seriesTitle}',
         (part) => [
               '${part.episodeCount} 集 · ${UnifiedMediaCardInfoBuilder.formatBytes(part.totalBytes)}',
               for (final resource in part.members)
@@ -467,20 +475,67 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       if (mounted && season != null) await _openCard(season);
       return;
     }
+    final scope = card.preferenceScope;
+    final settings = _settings;
+    final store = settings == null ? null : LibraryManagementStore(settings);
+    String? preferred = _preferred[scope];
+    try {
+      preferred ??= store?.preferred(scope);
+    } on Object {
+      // 偏好不可读时仍允许选择。
+    }
+    Future<void> savePreference(String? key) async {
+      if (key == null) {
+        _preferred.remove(scope);
+      } else {
+        _preferred[scope] = key;
+      }
+      try {
+        await store?.prefer(scope, key);
+      } on Object {
+        if (mounted) _showMessage('本次可以播放，未能保存版本偏好');
+      }
+    }
+
+    final singleSeason = _capabilities.isWindows &&
+        !card.merged &&
+        !card.isEpisode &&
+        card.first.group.isSeries &&
+        card.versionCount > 1;
     var target = card.first;
     MediaLibraryEpisode? selected;
-    if (card.merged || (_capabilities.isWindows && card.versionCount > 1)) {
-      final scope = card.merged
-          ? 'cloud:${(target.seasonResource ?? target).mergeKey!.split(':episodes:').first}'
-          : 'cloud:source:${target.source.id}:${target.group.stableKey}';
-      final settings = _settings;
-      final store = settings == null ? null : LibraryManagementStore(settings);
-      String? preferred = _preferred[scope];
-      try {
-        preferred ??= store?.preferred(scope);
-      } on Object {
-        // 偏好不可读时仍允许选择。
-      }
+    CloudEpisodeVersionControls? controls;
+    Future<void> Function(CloudFileEntry)? rememberEpisode;
+    var changeSource = false;
+    if (singleSeason) {
+      final resource = target;
+      final saved = resource.versions
+          .where((version) => version.key == preferred && version.available)
+          .firstOrNull;
+      selected = saved?.episodes.firstOrNull;
+      var remember = true;
+      controls = CloudEpisodeVersionControls.single(
+        onRememberChanged: (value) => remember = value,
+        infoFor: (key) {
+          final version = resource.versionForPlaybackKey(key);
+          return version == null ? null : CloudVersionInfo(version, _videoInfo);
+        },
+        onRead: _videoInfo == null
+            ? null
+            : (key) async {
+                final version = resource.versionForPlaybackKey(key);
+                if (version == null) return '版本已更改，请重新打开选集';
+                return _readVersionInfo(resource, version);
+              },
+      );
+      rememberEpisode = (entry) async {
+        final version = resource.versionForPlaybackKey(entry.playbackVersionKey);
+        if (version != null) {
+          await savePreference(remember ? resource.preferenceKey(version) : null);
+        }
+      };
+    } else if (card.merged ||
+        (_capabilities.isWindows && card.versionCount > 1)) {
       final choice = await chooseCloudVersion(context, card, preferred,
           cache: _videoInfo,
           onRead: _videoInfo == null ? null : _readVersionInfo);
@@ -490,15 +545,18 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       }
       target = choice.resource;
       selected = choice.version.episodes.firstOrNull;
-      if (choice.remember) {
-        _preferred[scope] = choice.version.key;
-      } else {
-        _preferred.remove(scope);
-      }
-      try {
-        await store?.prefer(scope, choice.remember ? choice.version.key : null);
-      } on Object {
-        if (mounted) _showMessage('本次可以播放，未能保存版本偏好');
+      await savePreference(
+          choice.remember ? target.preferenceKey(choice.version) : null);
+      if (card.merged && target.group.isSeries && !card.isEpisode) {
+        controls = CloudEpisodeVersionControls.merged(
+          label: [
+            target.label,
+            if (target.source.connectionName != target.label)
+              target.source.connectionName,
+            if (target.versions.length > 1) choice.version.label,
+          ].join(' · '),
+          onChange: () => changeSource = true,
+        );
       }
     }
     if (!_ownsSource(target.owner, target.source.id)) return;
@@ -532,7 +590,25 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       await _play(target.owner, original.group, selectedFile);
       return;
     }
-    await _openGroup(target.owner, target.group, initialVersion: selected);
+    await _openGroup(target.owner, target.group,
+        initialVersion: selected,
+        versionControls: controls,
+        rememberEpisode: rememberEpisode);
+    if (mounted && changeSource) {
+      // 选集页打开期间可能重新扫描。按原来源和季度找回最新候选，避免重开过期版本列表。
+      final current = _lastWall?.cards.values
+          .expand((item) => item.isCollection ? item.parts : [item])
+          .where((item) => item.members.any((member) =>
+              member.source.id == target.source.id &&
+              member.group.stableKey == target.group.stableKey &&
+              _ownsSource(member.owner, member.source.id)))
+          .singleOrNull;
+      if (current == null) {
+        _showMessage('网盘来源或季度已更改，请重新打开作品');
+        return;
+      }
+      await _openCard(current);
+    }
   }
 
   Future<void> _readCardInfo(CloudWallCard card) async {
@@ -737,7 +813,9 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
 
   Future<void> _openGroup(
       CloudResourcesController owner, CloudResourceMediaGroup group,
-      {MediaLibraryEpisode? initialVersion}) async {
+      {MediaLibraryEpisode? initialVersion,
+      CloudEpisodeVersionControls? versionControls,
+      Future<void> Function(CloudFileEntry)? rememberEpisode}) async {
     final isAndroidMobile =
         _capabilities.isAndroid && !_capabilities.isAndroidTv;
     if (!isAndroidMobile &&
@@ -763,6 +841,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       group: group,
       groupListenable: owner,
       initialVersionKey: initialVersion?.playbackVersionKey,
+      versionControls: versionControls,
       onRematchVideo: (video) async {
         await _openTmdbDialog(
           owner,
@@ -796,6 +875,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       capabilities: _capabilities,
     );
     if (selected != null && _ownsSource(owner, source.id)) {
+      if (rememberEpisode != null) await rememberEpisode(selected);
+      if (!_ownsSource(owner, source.id)) return;
       await _play(owner, currentGroup, selected);
     }
   }
@@ -1119,7 +1200,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
               : singleVideo != null || scope != null
                   ? '重新刮削此视频'
                   : seasonScoped
-                      ? '第 ${group.seasonNumber} 季 TMDB 刮削'
+                      ? '第 ${group.displaySeasonNumber} 季 TMDB 刮削'
                       : wholeWork
                           ? '整部剧 TMDB 刮削'
                           : rematch
@@ -1511,6 +1592,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     await showCloudMediaDetailsDialog(
       context: context,
       item: item,
+      episodeSection: group.episodeSection,
+      displayName: group.episodeSection == null ? null : group.anchor.name,
       capabilities: _capabilities,
       onPlay: () async {
         if (_ownsSource(owner, sourceId)) {
@@ -1538,66 +1621,63 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     if (owner == null || !mounted) return;
     if (_batchScraping || _autoOrganizing) return;
     final sourceId = owner.selectedSource?.id;
-    final workGroups = <String, CloudResourceMediaGroup>{
-      for (final group in owner.collection.groups)
-        if (_isWorkGroup(owner, group)) group.workKey: group,
-    }.values.toList(growable: false);
-    final entries = owner.tmdbEntriesForSelectedSource;
-    if (workGroups.isEmpty && entries.isEmpty) {
-      _showMessage('当前来源没有需要刮削的资源');
+    final batch = owner.pendingScrapeBatch;
+    var skipped = batch.skipped;
+    if (batch.works.isEmpty && batch.entries.isEmpty) {
+      _showMessage(skipped == 0
+          ? '当前来源没有需要刮削的资源'
+          : '已保留 $skipped 项已有资料，当前来源没有需要刮削的资源');
       return;
     }
     setState(() {
       _batchScraping = true;
       _batchCurrent = 0;
-      _batchTotal = workGroups.isNotEmpty ? workGroups.length : entries.length;
+      _batchTotal = batch.works.length + batch.entries.length;
     });
     var matched = 0;
     var pending = 0;
     var noResult = 0;
     var failed = 0;
     try {
-      if (workGroups.isNotEmpty) {
-        for (final group in workGroups) {
-          if (!_ownsSource(owner, sourceId)) return;
-          setState(() => _batchCurrent++);
-          try {
-            final outcome = await owner.scrapeWork(group);
-            if (outcome.selected != null) {
-              matched++;
-            } else if (outcome.candidates.isNotEmpty) {
-              pending++;
-            } else {
-              noResult++;
-            }
-          } on Object {
-            failed++;
-            continue;
-          }
-        }
-      } else {
-        for (final entry in entries) {
-          if (!_ownsSource(owner, sourceId)) return;
-          setState(() => _batchCurrent++);
-          try {
-            final outcome = await owner.scrapeTmdb(entry);
-            if (outcome.selected != null) {
-              matched++;
-            } else if (outcome.candidates.isNotEmpty) {
-              pending++;
-            } else {
-              noResult++;
-            }
-          } on Object {
-            failed++;
-            continue;
-          }
+      void count(bool preserved, bool selected, bool candidates) {
+        if (preserved) {
+          skipped++;
+        } else if (selected) {
+          matched++;
+        } else if (candidates) {
+          pending++;
+        } else {
+          noResult++;
         }
       }
-      if (mounted) {
+
+      for (final work in batch.works) {
+        if (!_ownsSource(owner, sourceId)) return;
+        setState(() => _batchCurrent++);
+        try {
+          final outcome = await owner.scrapeBatchWork(work);
+          count(outcome.skipped, outcome.selected != null,
+              outcome.candidates.isNotEmpty);
+        } on Object {
+          failed++;
+        }
+      }
+      for (final entry in batch.entries) {
+        if (!_ownsSource(owner, sourceId)) return;
+        setState(() => _batchCurrent++);
+        try {
+          final outcome = await owner.scrapeTmdb(entry);
+          count(outcome.skipped, outcome.selected != null,
+              outcome.candidates.isNotEmpty);
+        } on Object {
+          failed++;
+        }
+      }
+      if (_ownsSource(owner, sourceId)) {
         _showMessage(
           '当前来源刮削完成：成功 $matched 项，待确认 $pending 项，'
-          '无结果 $noResult 项，失败 $failed 项',
+          '无结果 $noResult 项，失败 $failed 项'
+          '${skipped == 0 ? '' : '，已保留 $skipped 项已有资料'}',
         );
       }
     } finally {
@@ -1616,7 +1696,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         title: const Text('自动批量整理'),
         content: Text(
           '将递归扫描“${source.name}”配置的媒体根目录，并使用 TMDB '
-          '为高置信度作品更新中文显示名、海报和简介。\n\n'
+          '为尚未匹配的作品补充中文显示名、海报和简介。'
+          '已有匹配和手动设置会保留。\n\n'
           '存在歧义的资源会保持原名，之后仍可手动匹配。'
           '本操作只更新看影音中的元数据，不会修改网盘文件、目录或播放路径。',
         ),
@@ -1757,6 +1838,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
                 visible, provider, _category, _merge, _sort, _display)
         ? previous
         : CloudUnifiedCollection(visible,
+            previous: previous,
             provider: provider,
             category: _category,
             merge: _merge,
@@ -1767,7 +1849,7 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       body: SafeArea(
         child: Column(
           children: [
-            _toolbar(sources, wall.collection.groups.length),
+            _toolbar(sources, wall.collection.groups.length, provider),
             if (_capabilities.isWindows && sources.isNotEmpty)
               CloudWallFilters(
                   display: _display,
@@ -1856,12 +1938,24 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     );
   }
 
-  Widget _toolbar(List<CloudSource> sources, int count) {
+  Widget _toolbar(List<CloudSource> sources, int count, String? provider) {
     final owners = _controller.sourceControllers;
     final multiple = owners.length > 1;
     final idle = owners.any(
         (owner) => !owner.scanning && !owner.loading && !owner.autoOrganizing);
     final selected = _controller.selectedSource;
+    final refreshScope = CloudRefreshScope.resolve(
+      _capabilities.isWindows ? sources : [if (selected != null) selected],
+      provider: provider,
+      connection: _connection,
+    );
+    final refreshHint = switch (refreshScope.targets.length) {
+      0 when multiple => '当前筛选下没有可刷新的网盘',
+      _ when !multiple && provider == null => '刷新当前来源',
+      1 => '刷新 ${cloudRefreshSourceLabel(refreshScope.targets.single, sources)}',
+      _ when refreshScope.refreshAll => '刷新全部网盘',
+      _ => '选择要刷新的网盘',
+    };
     final toolbarState = _toolbarPolicy.evaluate(
       hasSelectedSource: selected != null,
       loading: !multiple && _controller.loading,
@@ -1941,10 +2035,24 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         onReview: selected == null ? null : _reviewClassifications,
       ),
       IconButton(
-        tooltip: multiple ? '刷新全部网盘' : '刷新当前来源',
-        onPressed: toolbarState.canRefresh ? _refreshAll : null,
+        key: const ValueKey('cloud-refresh-main'),
+        tooltip: refreshHint,
+        onPressed: toolbarState.canRefresh &&
+                refreshScope.targets.any(_canRefreshSource)
+            ? () => _refreshSources(
+                  refreshScope.targets,
+                  choose: refreshScope.needsChoice,
+                  provider: refreshScope.provider,
+                )
+            : null,
         icon: const Icon(Icons.refresh),
       ),
+      if (multiple)
+        CloudRefreshMenu(
+          sources: sources,
+          canRefresh: _canRefreshSource,
+          onSelected: _refreshSources,
+        ),
       PopupMenuButton<CloudToolbarAction>(
         tooltip: '更多网盘操作',
         icon: const Icon(Icons.more_horiz_rounded),
@@ -1953,11 +2061,11 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
           if (multiple) ...[
             PopupMenuItem(
                 value: CloudToolbarAction.refreshAll,
-                enabled: toolbarState.canRefresh,
+                enabled: sources.any(_canRefreshSource),
                 child: const Text('刷新全部网盘')),
             PopupMenuItem(
                 value: CloudToolbarAction.refreshOne,
-                enabled: toolbarState.canRefresh,
+                enabled: sources.any(_canRefreshSource),
                 child: const Text('刷新指定网盘')),
             PopupMenuItem(
                 value: CloudToolbarAction.addSource,
@@ -2185,23 +2293,65 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     );
   }
 
-  Future<void> _refreshAll() async {
-    await Future.wait([
-      for (final owner in _controller.sourceControllers)
-        if (!owner.scanning && !owner.loading && !owner.autoOrganizing)
-          owner.refresh()
-    ]);
+  bool _canRefreshSource(CloudSource source) {
+    final owner = _controller.ownerForSource(source.id);
+    return source.enabled &&
+        source.remoteRoots.isNotEmpty &&
+        owner != null &&
+        owner.selectedSource == source &&
+        !owner.loading &&
+        !owner.scanning &&
+        !owner.autoOrganizing;
+  }
+
+  Future<void> _refreshSources(
+    List<CloudSource> sources, {
+    bool choose = false,
+    String? provider,
+  }) async {
+    if (!mounted || sources.isEmpty) return;
+    if (choose && sources.length > 1) {
+      final selected = await chooseCloudTarget(
+        context,
+        '选择要刷新的网盘',
+        sources,
+        (source) => cloudRefreshSourceLabel(source, _controller.sources),
+        (source) => [
+          provider ?? source.providerBadges.join('、'),
+          if (source.remoteRoots.isEmpty)
+            '未设置目录'
+          else if (!_canRefreshSource(source))
+            '处理中',
+        ].join(' · '),
+        enabled: _canRefreshSource,
+      );
+      if (!mounted || selected == null) return;
+      sources = [selected];
+    }
+
+    // 弹出菜单后账号可能已变更，始终按原选择复核，不能改刷当前另一账号。
+    final label = sources.length == 1
+        ? cloudRefreshSourceLabel(sources.single, _controller.sources)
+        : '';
+    final results = await Future.wait(sources.map((source) async {
+      if (!_canRefreshSource(source)) return null;
+      final owner = _controller.ownerForSource(source.id)!;
+      final result = await owner.refreshWithResult(provider: provider);
+      return _ownsSource(owner, source.id) ? result : null;
+    }));
+    if (!mounted) return;
+    final message = cloudRefreshSummary(label, results);
+    if (message != null) _showMessage(message);
   }
 
   Future<void> _handleToolbarAction(CloudToolbarAction action) async {
     switch (action) {
       case CloudToolbarAction.refreshAll:
-        await _refreshAll();
+        await _refreshSources(_controller.sources);
       case CloudToolbarAction.reviewMatching:
         await _reviewMatching();
       case CloudToolbarAction.refreshOne:
-        final target = await _chooseOwner('刷新指定网盘', idle: true);
-        await target?.refresh();
+        await _refreshSources(_controller.sources, choose: true);
       case CloudToolbarAction.mergeWorks:
         setState(() => _merge = !_merge);
         try {

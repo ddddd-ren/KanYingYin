@@ -35,9 +35,48 @@ Future<void> _openVersionChangelogDialog(
 }
 
 void main() {
-  testWidgets('Windows 2.1.265 更新弹窗说明季度海报和播放修复', (tester) async {
-    expect(AppVersion.current, '2.1.265');
+  testWidgets('Windows 2.1.267 更新弹窗说明单个网盘刷新和结果统计', (tester) async {
+    expect(AppVersion.current, '2.1.267');
     final entries = versionHistoryForCurrent(AppVersion.current,
+        platform: AppPlatformKind.windows);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.267  测试版  2027-01-01'), findsOneWidget);
+    for (final text in [
+      '当前筛选的网盘或来源',
+      '多个账号',
+      '刷新按钮旁的下拉箭头',
+      '刷新全部网盘',
+      '新增、更新和移出媒体库',
+      '目录读取失败',
+      '保留该目录原有的资料',
+      '原始视频和字幕',
+    ]) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 2.1.266 更新弹窗说明启动、搜索和分季改进', (tester) async {
+    final entries = versionHistoryForCurrent('2.1.266',
+        platform: AppPlatformKind.windows);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.266  测试版  2027-01-01'), findsOneWidget);
+    for (final text in [
+      '随时停止',
+      '网盘新增文件',
+      '输入法选字',
+      '标准季度和剧集分组',
+      '保留已有匹配',
+      '无需重复选择',
+      '原始视频和字幕',
+    ]) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 2.1.265 更新弹窗说明季度海报和播放修复', (tester) async {
+    final entries = versionHistoryForCurrent('2.1.265',
         platform: AppPlatformKind.windows);
     await _openVersionChangelogDialog(tester, versions: entries);
     expect(find.text('v2.1.265  测试版  2026-12-31'), findsOneWidget);
@@ -337,8 +376,8 @@ void main() {
       platform: AppPlatformKind.android,
     );
     expect(entries, hasLength(1));
-    expect(entries.single.version, '2.1.265');
-    expect(entries.single.date, '2026-12-31');
+    expect(entries.single.version, '2.1.267');
+    expect(entries.single.date, '2027-01-01');
     expect(entries.single.isPrerelease, isTrue);
     final changes = entries.single.changes.join('\n');
     for (final text in ['仅同步', '不交付 Android 安装包', '原始视频']) {
@@ -346,6 +385,7 @@ void main() {
     }
     expect(changes, isNot(contains('Windows')));
     expect(changes, isNot(contains('本地媒体库')));
+    expect(changes, isNot(contains('网盘媒体库')));
     expect(changes, isNot(contains('Android TV')));
     expect(changes, isNot(contains('首次正式发布')));
   });

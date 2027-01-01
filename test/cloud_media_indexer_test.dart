@@ -98,7 +98,8 @@ void main() {
     await indexer.scan(source: source, client: _FakeCloudClient(entries));
     final results = await repository.getBySource(source.id);
     final auto = results.singleWhere((i) => i.remoteId == '魔神英雄传-20');
-    expect((auto.mediaType, auto.episodeNumber), (CloudMediaType.episode, 20));
+    // 新规则不能在重扫时重排已有匹配，包含旧版本自动识别的季集。
+    expect((auto.mediaType, auto.episodeNumber), (CloudMediaType.special, 1));
     final manual = results.singleWhere((i) => i.remoteId == '魔神英雄传-2');
     expect((manual.seasonNumber, manual.episodeNumber), (0, 1));
     expect(manual.manualEpisodeOverride, isTrue);
@@ -465,6 +466,93 @@ void main() {
             client: client,
             directory: const CloudRemoteRef(id: '/电影外', path: '/电影外')),
         throwsA(isA<CloudDriveException>()));
+  });
+
+  test('单盘刷新遇到目录读取失败时保留缺少目录缓存的旧索引和人工匹配', () async {
+    final repository =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final indexer = CloudMediaIndexer(repository: repository);
+    final target = source.copyWith(rootPaths: ['/动漫', '/电影']);
+    await indexer.scan(
+        source: target,
+        client: _FakeCloudClient({
+          '/动漫': [_file('saved', '/动漫/原片.mkv', size: _videoSize)],
+        }));
+    final before = await repository.snapshot(target.id);
+    final saved = before.items.single.copyWith(tmdbId: 103, tmdbTitle: '人工资料');
+    await repository.replaceSource(
+        target.id, [saved], const {}, const {}, before.indexedRoots);
+    final result = await indexer.scan(
+        source: target,
+        client: _FakeCloudClient({
+          '/电影': [_file('new', '/电影/新片.mkv', size: _videoSize)],
+        }, failedPaths: {'/动漫'}));
+    expect(result.failedPaths, ['/动漫']);
+    expect(
+        result.changes.map((change) => change.kind),
+        unorderedEquals([
+          CloudMediaIndexChangeKind.added,
+          CloudMediaIndexChangeKind.failed,
+        ]));
+    final items = await repository.getBySource(target.id);
+    expect(items.singleWhere((item) => item.remoteId == 'saved').tmdbId, 103);
+  });
+
+  test('混合挂载按服务商刷新多个根目录，跳过嵌套的其他挂载并保留其资料', () async {
+    final repository =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final indexer = CloudMediaIndexer(repository: repository);
+    final mixed = source.copyWith(
+      rootPaths: ['/动漫', '/动漫/其他', '/电影'],
+      openList115Roots: ['/动漫', '/电影'],
+    );
+    final entries = {
+      '/动漫': [
+        _file('old', '/动漫/旧片.mkv', size: _videoSize),
+        _dir('/动漫/其他', '/动漫/其他'),
+      ],
+      '/动漫/其他': [_file('saved', '/动漫/其他/保留.mkv', size: _videoSize)],
+      '/电影': [_file('movie', '/电影/电影.mkv', size: _videoSize)],
+    };
+    await indexer.scan(source: mixed, client: _FakeCloudClient(entries));
+    await repository.updateMatching(mixed.id, (item) => item.remoteId == 'saved',
+        (item) => item.copyWith(tmdbId: 103, tmdbTitle: '保留人工资料'));
+    final before = await repository.snapshot(mixed.id);
+    final client = _FakeCloudClient({
+      ...entries,
+      '/动漫': [
+        _file('new', '/动漫/新片.mkv', size: _videoSize),
+        _dir('/动漫/其他', '/动漫/其他'),
+      ],
+      '/动漫/其他': [],
+    });
+    var verified = false;
+    final result = await indexer.scan(
+      source: mixed,
+      client: client,
+      openListProvider: '115',
+      verifyRoots: () async => verified = true,
+    );
+    expect(verified, isFalse);
+    expect(client.listedPaths, ['/动漫', '/电影']);
+    expect(result.changes.map((change) => change.kind), [
+      CloudMediaIndexChangeKind.added,
+      CloudMediaIndexChangeKind.removed,
+    ]);
+    final after = await repository.snapshot(mixed.id);
+    expect(after.indexedRoots, before.indexedRoots);
+    expect(after.fingerprints['/动漫/其他'], before.fingerprints['/动漫/其他']);
+    expect(after.items.singleWhere((i) => i.remoteId == 'saved').tmdbId, 103);
+    final other = _FakeCloudClient({'/动漫/其他': []});
+    await indexer.scan(
+        source: mixed, client: other, openListProvider: 'OpenList');
+    expect(other.listedPaths, ['/动漫/其他']);
+    expect((await repository.getBySource(mixed.id)).map((item) => item.remoteId),
+        unorderedEquals(['new', 'movie']));
+    await expectLater(
+        indexer.scan(source: mixed, client: other, openListProvider: '夸克'),
+        throwsA(isA<CloudDriveException>()));
+    expect(other.listedPaths, ['/动漫/其他']);
   });
 
   test('本机和服务器挂载的 115 排队扫描，等待期间可以单独停止', () async {

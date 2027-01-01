@@ -1,6 +1,7 @@
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/services/episode_name_parser.dart';
 import 'package:kanyingyin/services/media_name_analyzer.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_episode_section.dart';
 import 'package:path/path.dart' as p;
 
 /// 已确认属于同一部作品的文件。path 必须是未经重命名的原始路径。
@@ -84,8 +85,10 @@ final class TmdbEpisodeMatcher {
 
   Map<String, TmdbEpisodeDecision> match(
     TmdbMetadata metadata,
-    Iterable<TmdbEpisodeSource> files,
-  ) {
+    Iterable<TmdbEpisodeSource> files, {
+    TmdbEpisodeSection? section,
+    bool requireSectionEvidence = false,
+  }) {
     final catalog = _catalogs[metadata] ??= _Catalog(metadata);
     final directories = <String, List<_FileEvidence>>{};
     for (final file in files) {
@@ -97,7 +100,12 @@ final class TmdbEpisodeMatcher {
       catalog.checkNumbering(batch);
       final hint = catalog.directorySeason(batch);
       for (final file in batch) {
-        result[file.source.id] = catalog.resolve(file, hint);
+        result[file.source.id] = catalog.resolve(
+          file,
+          hint,
+          section,
+          requireSectionEvidence: requireSectionEvidence,
+        );
       }
     }
     return result;
@@ -112,15 +120,19 @@ final class _FileEvidence {
     final grandParent = p.posix.basename(p.posix.dirname(directory));
     final stem = p.posix.basenameWithoutExtension(path);
     final episodeText = MediaNameAnalyzer.withoutVideoDimensions(stem);
-    final parsed = const EpisodeNameParser().parse(episodeText);
+    // 压制组常把 S04E01 写成 S4 - 01 [BD ...]。只规范明确的季集结构，
+    // 保留后续集号范围，让共享解析器继续识别一个文件包含多集的情况。
+    final parsed = const EpisodeNameParser().parse(
+      episodeText.replaceFirstMapped(
+          _separatedSeasonEpisode, (match) => 'S${match[1]}E'),
+    );
     hasSeasonEpisode = parsed?.seasonNumber != null;
-    final fileSeason = _readSeason(stem) ?? parsed?.seasonNumber;
-    final parentSeason = MediaNameAnalyzer.isMultiSeasonDirectory(parent)
+    final fileSeason = parsed?.seasonNumber ??
+        TmdbEpisodeSection.seasonFromName(stem);
+    parentSeason = MediaNameAnalyzer.isMultiSeasonDirectory(parent)
         ? null
-        : _readSeason(parent) ??
-            (MediaNameAnalyzer.isMultiSeasonDirectory(grandParent)
-                ? null
-                : _readSeason(grandParent));
+        : TmdbEpisodeSection.seasonFromName(parent) ??
+            TmdbEpisodeSection.seasonFromName(grandParent);
     explicitSeason = fileSeason ?? parentSeason;
     final marker = TmdbEpisodeMatcher.isSpecial('$parent/$stem');
     final staleSpecial = !source.manual &&
@@ -139,8 +151,8 @@ final class _FileEvidence {
       explicitSeason = null;
     }
     final numberedExtra = _extraNumber.firstMatch(episodeText);
-    absolute = int.tryParse(_absolute.firstMatch(stem)?[1] ?? '') ??
-        source.absoluteEpisodeNumber;
+    absoluteMarker = int.tryParse(_absolute.firstMatch(stem)?[1] ?? '');
+    absolute = absoluteMarker ?? source.absoluteEpisodeNumber;
     rawNumber = hasSeasonEpisode
         ? parsed!.episodeNumber
         : int.tryParse(numberedExtra?[1] ?? '') ??
@@ -170,6 +182,7 @@ final class _FileEvidence {
 
   final TmdbEpisodeSource source;
   late final String directory;
+  late final int? parentSeason;
   late final String parentName;
   late final String name;
   late final Set<String> segments;
@@ -179,6 +192,7 @@ final class _FileEvidence {
   late final String? year;
   late final int? rawNumber;
   late final int? number;
+  late final int? absoluteMarker;
   int? explicitSeason;
   int? absolute;
   bool exceedsCatalog = false;
@@ -186,9 +200,9 @@ final class _FileEvidence {
   late final bool conflicting;
   late final bool multiEpisode;
 
-  static final _season = RegExp(
-    r'(?<![a-z0-9])(?:s|season)[ ._-]*(\d{1,2})(?=e\d|[^0-9a-z]|$)|'
-    r'第\s*([零〇一二两三四五六七八九十百\d]+)\s*[季部]',
+  static final _separatedSeasonEpisode = RegExp(
+    r'(?<![a-z0-9])s(\d{1,2})\s+[-–—]\s+'
+    r'(?=\d{1,3}(?:\s*[-~至]\s*e?\d{1,3})?\s*(?:$|[\[【(]))',
     caseSensitive: false,
   );
   static final _number = RegExp(
@@ -211,14 +225,10 @@ final class _FileEvidence {
     caseSensitive: false,
   );
 
-  static int? _readSeason(String text) {
-    final match = _season.firstMatch(text);
-    return EpisodeNameParser.parseNumber(match?[1] ?? match?[2]);
-  }
-
-  TmdbEpisodeDecision pending(String reason) => TmdbEpisodeDecision._(
-        special ? 0 : explicitSeason,
-        number,
+  TmdbEpisodeDecision pending(String reason, {bool clearPosition = false}) =>
+      TmdbEpisodeDecision._(
+        clearPosition ? null : (special ? 0 : explicitSeason),
+        clearPosition ? null : number,
         null,
         reason,
         matched: false,
@@ -265,7 +275,7 @@ String _key(String value) {
 }
 
 final class _Catalog {
-  _Catalog(TmdbMetadata metadata) {
+  _Catalog(this.metadata) {
     if (metadata.mediaType != TmdbMediaType.tv) return;
     seriesNames.addAll([
       metadata.title,
@@ -303,28 +313,23 @@ final class _Catalog {
         }
       }
     }
-    for (final group in metadata.episodeGroups) {
-      final name = _key(group.name);
-      final parts = <String, String>{};
-      for (final entry in group.entries) {
-        final position = (entry.seasonNumber, entry.episodeNumber);
-        if (entry.episodeId <= 0 || episodes[position]?.id != entry.episodeId) {
-          continue;
-        }
-        final part =
-            parts.putIfAbsent(entry.groupName, () => _key(entry.groupName));
-        (groups[entry.order + 1] ??= []).add((
-          type: group.type,
-          name: name,
-          part: part,
-          position: position,
-        ));
-      }
+    for (final name in metadata.episodeGroups
+        .expand((group) => group.entries)
+        .map((entry) => entry.groupName)
+        .toSet()) {
+      final hint = TmdbEpisodeSection.seasonFromName(name);
+      if (hint != null) groupSeasonHints.add(hint);
+    }
+    for (final section in TmdbEpisodeSection.verified(metadata)) {
+      sections[section.key] = section;
+      sectionNames[section] = (_key(section.group.name), _key(section.name));
     }
   }
 
-  final groups =
-      <int, List<({int type, String name, String part, _Position position})>>{};
+  final TmdbMetadata metadata;
+  final sections = <(String, int, int), TmdbEpisodeSection>{};
+  final groupSeasonHints = <int>{};
+  final sectionNames = <TmdbEpisodeSection, (String, String)>{};
   final seasons = <int, TmdbSeasonMetadata>{};
   final episodes = <_Position, TmdbEpisodeMetadata>{};
   final seriesNames = <String>{};
@@ -428,7 +433,12 @@ final class _Catalog {
     return null;
   }
 
-  TmdbEpisodeDecision resolve(_FileEvidence file, int? directoryHint) {
+  TmdbEpisodeDecision resolve(
+    _FileEvidence file,
+    int? directoryHint,
+    TmdbEpisodeSection? selectedSection, {
+    required bool requireSectionEvidence,
+  }) {
     final source = file.source;
     if (source.manual) {
       final s = source.seasonNumber;
@@ -440,14 +450,47 @@ final class _Catalog {
     if (seasons.isEmpty) return file.pending('缺少季度资料');
     if (file.multiEpisode) return file.pending('一个文件包含多集');
     if (file.exceedsCatalog) return file.pending('目录集数超出整部剧的集数，请核对作品');
-    if (file.conflicting) return file.pending('文件与目录的季号或内容类型冲突');
     final number = file.number;
     final explicit = file.explicitSeason;
+    if (file.conflicting) {
+      // 如“第三季/S01E51”，只有经核实的标准坐标恰好属于目录季时才兼容。
+      final section = file.hasSeasonEpisode && !file.special
+          ? TmdbEpisodeSection.displayFor(metadata, explicit, number)
+          : null;
+      if (section == null || section.seasonHint != file.parentSeason) {
+        return file.pending('文件与目录的季号或内容类型冲突');
+      }
+    }
     final named = file.special ? <int>{} : _namedSeasons(file);
     if (explicit != null && named.isNotEmpty && !named.contains(explicit)) {
       return file.pending('篇章名与标注季号冲突');
     }
     final season = file.special ? 0 : explicit ?? named.singleOrNull;
+    // 标准多季剧优先采用原始季号。仅在 TMDB 没有该标准季，或用户
+    // 明确选择了分组时，才允许将季内序号换算为另一个标准坐标。
+    final hint = season ?? directoryHint;
+    final groupedSeason = hint != null &&
+        hint > 0 &&
+        !_hasSeason(hint) &&
+        groupSeasonHints.contains(hint);
+    final useSelection = selectedSection != null &&
+        file.special == (selectedSection.seasonNumber == 0) &&
+        (season == null && !requireSectionEvidence ||
+            hint != null && hint == selectedSection.seasonHint);
+    if (requireSectionEvidence &&
+        selectedSection != null &&
+        hint == null &&
+        !_matchesName(file, selectedSection)) {
+      return file.pending('当前目录缺少可核对的分组线索', clearPosition: true);
+    }
+    if (groupedSeason || useSelection) {
+      final candidates = useSelection
+          ? [if (sections[selectedSection.key] case final section?) section]
+          : sections.values.where((s) =>
+              s.seasonHint == hint &&
+              (s.group.type == 6 || _matchesName(file, s)));
+      return _resolveSection(file, candidates);
+    }
     final titled = _byTitle(file, season);
     if (titled.length > 1) return file.pending('多个剧集标题相同');
     if (titled.isNotEmpty) {
@@ -472,9 +515,14 @@ final class _Catalog {
     }
     if (number == null || number <= 0) return file.pending('缺少可核对的集号或标题');
     if (explicit != null) return _at(file, (explicit, number), '原始季集编号');
-    final grouped = _byGroup(file, number);
-    if (grouped.length > 1) return file.pending('多种剧集排序对应不同集数');
-    if (grouped.isNotEmpty) return _at(file, grouped.single, 'TMDB 剧集分组');
+    if (named.length > 1) return file.pending('同一篇章对应多个季度');
+    if (!file.special && season != null) {
+      return _at(file, (season, number), '季度或篇章名称');
+    }
+    final byName = sections.values
+        .where((section) => _matchesName(file, section))
+        .toList(growable: false);
+    if (byName.isNotEmpty) return _resolveSection(file, byName);
     if (file.special) {
       if (seasons[0] == null) return file.pending('TMDB 暂无特别篇资料');
       if (seasons[0]!.episodes.isEmpty || seasons[0]!.needsRetry) {
@@ -482,9 +530,17 @@ final class _Catalog {
       }
       return _at(file, (0, number), '特别篇编号');
     }
-    if (named.length > 1) return file.pending('同一篇章对应多个季度');
-    if (season != null) return _at(file, (season, number), '季度或篇章名称');
     if (file.absolute != null) {
+      final byAbsolute = <_Position>{
+        for (final section in sections.values)
+          if (section.group.type == 2 && section.seasonNumber > 0)
+            if (section.byOrdinal[file.absolute] case final item?)
+              (section.seasonNumber, item.entry.episodeNumber),
+      };
+      if (byAbsolute.length > 1) return file.pending('多种剧集排序对应不同集数');
+      if (byAbsolute.isNotEmpty) {
+        return _at(file, byAbsolute.single, 'TMDB 剧集分组');
+      }
       var remaining = file.absolute!;
       for (var i = 0; i < regular.length; i++) {
         final current = regular[i];
@@ -504,6 +560,13 @@ final class _Catalog {
       return _at(file, (directoryHint, number), '同目录季号、年份或整季编号');
     }
     if (regular.length == 1) {
+      if (sections.values.any((section) =>
+          section.seasonHint != null &&
+          section.seasonNumber == regular.single.seasonNumber &&
+          section.byOrdinal[number] != null &&
+          section.byOrdinal[number]!.entry.episodeNumber != number)) {
+        return file.pending('无法区分组内编号和总集号', clearPosition: true);
+      }
       return _at(file, (regular.single.seasonNumber, number), '作品仅有一个正季');
     }
     return file.pending('多个季度均可能包含此集');
@@ -530,7 +593,10 @@ final class _Catalog {
       final suffix = file.parentName.substring(name.length);
       if (suffix.length > 2) continue;
       final season = int.tryParse(suffix);
-      if (season != null && season > 0 && seasons.containsKey(season)) {
+      if (season != null &&
+          season > 0 &&
+          (seasons.containsKey(season) ||
+              sections.values.any((section) => section.seasonHint == season))) {
         result.add(season);
       }
     }
@@ -589,26 +655,59 @@ final class _Catalog {
     return narrowed.isEmpty ? matches : narrowed;
   }
 
-  Set<_Position> _byGroup(_FileEvidence file, int number) {
-    final result = <_Position>{};
+  bool _hasSeason(int seasonNumber) {
+    final season = seasons[seasonNumber];
+    return season != null &&
+        !(season.id == 0 &&
+            season.needsRetry &&
+            season.episodes.isEmpty &&
+            season.episodeCount == 0);
+  }
+
+  TmdbEpisodeDecision _resolveSection(
+      _FileEvidence file, Iterable<TmdbEpisodeSection> candidates) {
+    final positions = <_Position>{};
+    final number = file.number;
+    final titled = _byTitle(file, null);
+    for (final section in candidates) {
+      if (file.special != (section.seasonNumber == 0)) continue;
+      final items = number == null
+          ? section.items.where((item) => titled.contains(
+              (section.seasonNumber, item.entry.episodeNumber)))
+          : [
+              if (section.byOrdinal[number] case final item?) item,
+              if (section.byEpisode[number] case final item?) item,
+            ];
+      for (final item in items) {
+        final position = (section.seasonNumber, item.entry.episodeNumber);
+        final absolute = file.absoluteMarker ??
+            (file.absolute != number ? file.absolute : null);
+        if (absolute != null && absolute != position.$2) continue;
+        if (titled.isNotEmpty && !titled.contains(position)) continue;
+        positions.add(position);
+      }
+    }
+    if (positions.length != 1) {
+      return file.pending(
+        positions.isEmpty ? '分组中没有可核实的对应集' : '多种剧集排序对应不同集数',
+        clearPosition: true,
+      );
+    }
+    return _at(file, positions.single, 'TMDB 剧集分组',
+        matchedByTitle: titled.isNotEmpty);
+  }
+
+  bool _matchesName(_FileEvidence file, TmdbEpisodeSection section) {
+    if (file.special != (section.seasonNumber == 0)) return false;
+    final names = sectionNames[section];
+    if (names == null) return false;
     bool named(String key, int minLength) =>
         key.length >= minLength &&
+        key != 'seasons' &&
         !_generic.hasMatch(key) &&
         !seriesNames.contains(key) &&
         (file.parentName.contains(key) || file.name.contains(key));
-    for (final order in {number, if (file.absolute != null) file.absolute!}) {
-      final entries = groups[order];
-      if (entries == null) continue;
-      for (final entry in entries) {
-        if (file.special != (entry.position.$1 == 0)) continue;
-        final absolute = entry.type == 2 && file.absolute != null;
-        if (order != (absolute ? file.absolute : number)) continue;
-        if (absolute || named(entry.name, 3) || named(entry.part, 2)) {
-          result.add(entry.position);
-        }
-      }
-    }
-    return result;
+    return named(names.$1, 3) || named(names.$2, 2);
   }
 
   bool _exists(_Position position) {

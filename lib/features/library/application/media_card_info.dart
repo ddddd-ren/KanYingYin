@@ -215,7 +215,7 @@ class UnifiedMediaCardInfoBuilder {
     final count = list.length;
     if (count == 0) return '剧集';
     final numbers = list
-        .map((episode) => episode.episodeNumber)
+        .map((episode) => episode.displayEpisodeNumber)
         .whereType<int>()
         .where((episode) => episode > 0)
         .toSet()

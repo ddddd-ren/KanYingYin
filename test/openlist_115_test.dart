@@ -570,6 +570,43 @@ void main() {
     expect(await f.sources.getAll(), hasLength(2));
   });
 
+  test('混合连接手动刷新和失败重试只向选中的挂载请求最新列表', () async {
+    final source = _source.copyWith(
+        rootPaths: [_folder.path, '/其他'], openList115Roots: [_folder.path]);
+    await f.sources.save(source);
+    final controller = CloudResourcesController(
+      repository: f.sources,
+      credentialStore: f.credentials,
+      mediaIndexRepository:
+          CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage()),
+      mediaTagRepository:
+          CloudMediaTagRepository(storage: MemoryCloudMediaTagStorage()),
+      hiddenVideoRepository:
+          CloudHiddenVideoRepository(storage: MemoryCloudHiddenVideoStorage()),
+      providerRegistry: CloudProviderRegistry(clientFactories: {
+        CloudSourceType.openList: (s, store, _) => remote.client(s, store),
+      }),
+    )..enableUnifiedSources();
+    addTearDown(controller.dispose);
+    await controller.ensureLoaded(startScan: false);
+    expect(await controller.refreshWithResult(provider: '夸克'), isNull);
+    expect(remote.requests, isEmpty);
+    remote.code = 500;
+    await controller.refreshWithResult(provider: '115');
+    expect(controller.errorMessage, isNotNull);
+    expect(controller.unavailable, isFalse);
+    remote.code = 200;
+    await controller.retry();
+    expect(controller.errorMessage, isNull);
+    expect(controller.entries.single.remotePath, '${_folder.path}/已有.mkv');
+    expect(remote.requests, hasLength(2));
+    for (final request in remote.requests) {
+      expect(request.uri.path, '/api/fs/list');
+      expect(request.data, containsPair('path', _folder.path));
+      expect(request.data, containsPair('refresh', true));
+    }
+  });
+
   test('升级后按目录核对本机挂载，只请求一次目录提供方并随挂载变化更新标签', () async {
     final source = _source.copyWith(rootPaths: [_folder.path]);
     await f.sources.save(source);

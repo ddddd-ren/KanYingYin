@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:kanyingyin/features/episode_matching/domain/manual_episode_match.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_episode_matcher.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_episode_section.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_metadata_merge_policy.dart';
 import 'package:path/path.dart' as p;
 
 typedef ManualEpisodeDetailsLoader = Future<TmdbMetadata> Function(
@@ -48,6 +50,11 @@ final class ManualEpisodeMatchController extends ChangeNotifier {
   bool loadingSeason = false;
   String? operationError;
   int? selectedSeasonNumber;
+  TmdbEpisodeSection? _selectedSection;
+
+  TmdbEpisodeSection? get selectedSection => _selectedSection;
+  List<TmdbEpisodeSection> get availableSections =>
+      TmdbEpisodeSection.verified(_metadata);
 
   TmdbMetadata get metadata => _metadata;
   List<ManualEpisodeMatchItem> get items => _items;
@@ -62,6 +69,10 @@ final class ManualEpisodeMatchController extends ChangeNotifier {
   }
 
   List<TmdbEpisodeMetadata> get episodes {
+    final section = _selectedSection;
+    if (section != null) {
+      return section.items.map((item) => item.episode).toList(growable: false);
+    }
     final seasonNumber = selectedSeasonNumber;
     if (seasonNumber == null) return const <TmdbEpisodeMetadata>[];
     return _loadedSeasons[seasonNumber]?.episodes ??
@@ -122,24 +133,27 @@ final class ManualEpisodeMatchController extends ChangeNotifier {
     }
   }
 
-  Future<void> selectSeason(int seasonNumber) async {
-    if (seasonNumber < 0 ||
-        !availableSeasons.any(
-          (season) => season.seasonNumber == seasonNumber,
-        )) {
+  Future<void> selectSeason(int seasonNumber) => _select(seasonNumber, null);
+
+  Future<void> selectSection(TmdbEpisodeSection section) =>
+      _select(section.seasonNumber, section);
+
+  Future<void> _select(int seasonNumber, TmdbEpisodeSection? section) async {
+    final summary = availableSeasons
+        .where((season) => season.seasonNumber == seasonNumber)
+        .singleOrNull;
+    if (summary == null) {
       throw StateError('选择的季度不存在');
     }
     operationError = null;
     loadingSeason = true;
     notifyListeners();
     try {
-      final complete = _metadata.seasons
-          .where((season) =>
-              season.seasonNumber == seasonNumber &&
-              !season.needsRetry &&
-              season.episodes.isNotEmpty &&
-              season.episodes.length >= season.episodeCount)
-          .firstOrNull;
+      final complete = !summary.needsRetry &&
+              summary.episodes.isNotEmpty &&
+              summary.episodes.length >= summary.episodeCount
+          ? summary
+          : null;
       final season = _loadedSeasons[seasonNumber] ??
           complete ??
           await _loadSeason(
@@ -148,13 +162,31 @@ final class ManualEpisodeMatchController extends ChangeNotifier {
             _metadata.language,
           );
       if (_disposed) return;
-      if (season.seasonNumber != seasonNumber) {
+      if (season.seasonNumber != seasonNumber ||
+          summary.id > 0 && season.id > 0 && season.id != summary.id ||
+          season.episodes.map((item) => item.episodeNumber).toSet().length !=
+              season.episodes.length) {
         throw StateError('TMDB 返回了错误的季度资料');
       }
-      _loadedSeasons[seasonNumber] = season;
-      _metadata = _mergeSeason(_metadata, season);
+      final merged = identical(summary, season)
+          ? summary
+          : const TmdbMetadataMergePolicy().mergeSeason(season, summary);
+      final updated = identical(summary, merged)
+          ? _metadata
+          : _mergeSeason(_metadata, merged);
+      final verified = section == null
+          ? null
+          : TmdbEpisodeSection.verified(updated)
+              .where((item) => item.key == section.key)
+              .singleOrNull;
+      if (section != null && verified == null) {
+        throw StateError('该分组与 TMDB 标准剧集不符，请重新加载');
+      }
+      _loadedSeasons[seasonNumber] = merged;
+      _metadata = updated;
+      _selectedSection = verified;
       selectedSeasonNumber = seasonNumber;
-      _applyInitialAssignments(season);
+      _applyInitialAssignments(merged);
     } on Object catch (error) {
       operationError = _errorMessage(error);
       rethrow;
@@ -213,12 +245,15 @@ final class ManualEpisodeMatchController extends ChangeNotifier {
       ));
     }
     if (!files.any((file) => file.manual)) return;
-    final decisions = const TmdbEpisodeMatcher().match(_metadata, files);
+    final decisions = const TmdbEpisodeMatcher()
+        .match(_metadata, files, section: _selectedSection);
     for (final entry in decisions.entries) {
       final decision = entry.value;
       if (_edited.contains(entry.key) ||
           !decision.matched ||
           decision.seasonNumber != season ||
+          _selectedSection?.byEpisode.containsKey(decision.episodeNumber) ==
+              false ||
           decision.episode == null) {
         continue;
       }
@@ -267,34 +302,41 @@ final class ManualEpisodeMatchController extends ChangeNotifier {
     _assignments.clear();
     _edited.clear();
     _suggestedBy.clear();
-    final scopes = {
-      for (final item in _items)
-        if (item.originalPath != null)
-          (
-            p.posix.dirname(item.originalPath!.replaceAll('\\', '/')),
-            item.seriesKey
-          ),
-    };
+    final scopes = <(String, String?), List<ManualEpisodeMatchItem>>{};
+    for (final item in _items) {
+      final path = item.originalPath;
+      if (path == null || path.isEmpty) continue;
+      final directory = p.posix.dirname(path.replaceAll('\\', '/'));
+      (scopes[(directory, item.seriesKey)] ??= []).add(item);
+    }
     final validEpisodes =
-        season.episodes.map((episode) => episode.episodeNumber).toSet();
-    final matches = scopes.length == 1
-        ? const TmdbEpisodeMatcher().match(_metadata, [
-            for (final item in _items)
-              if (_canSuggest(item))
-                TmdbEpisodeSource(
-                  id: item.resourceId,
-                  path: item.originalPath!,
-                  manual: item.manualOverride,
-                  seasonNumber: item.manualOverride
-                      ? item.existingSeasonNumber
-                      : item.automaticSeasonNumber,
-                  episodeNumber: item.manualOverride
-                      ? item.existingEpisodeNumber
-                      : item.automaticEpisodeNumber,
-                  absoluteEpisodeNumber: item.absoluteEpisodeNumber,
-                ),
-          ])
-        : const <String, TmdbEpisodeDecision>{};
+        episodes.map((episode) => episode.episodeNumber).toSet();
+    final matches = <String, TmdbEpisodeDecision>{};
+    for (final scope in scopes.values) {
+      final sources = [
+        for (final item in scope)
+          if (_canSuggest(item, multiple: scopes.length > 1))
+            TmdbEpisodeSource(
+              id: item.resourceId,
+              path: item.originalPath!,
+              manual: item.manualOverride,
+              seasonNumber: item.manualOverride
+                  ? item.existingSeasonNumber
+                  : item.automaticSeasonNumber,
+              episodeNumber: item.manualOverride
+                  ? item.existingEpisodeNumber
+                  : item.automaticEpisodeNumber,
+              absoluteEpisodeNumber: item.absoluteEpisodeNumber,
+            ),
+      ];
+      // 多目录只采用各自路径能核实的分组。不能将当前选择套到其他目录的 01。
+      matches.addAll(const TmdbEpisodeMatcher().match(
+        _metadata,
+        sources,
+        section: _selectedSection,
+        requireSectionEvidence: scopes.length > 1,
+      ));
+    }
     for (final item in _items) {
       if (item.manualOverride) {
         final episodeNumber = item.existingEpisodeNumber;
@@ -312,11 +354,9 @@ final class ManualEpisodeMatchController extends ChangeNotifier {
         }
         continue;
       }
-      if (scopes.length > 1 ||
-          item.tmdbId != null && item.tmdbId != _metadata.id) {
-        continue;
-      }
+      if (item.tmdbId != null && item.tmdbId != _metadata.id) continue;
       final match = matches[item.resourceId];
+      if (match == null && (item.originalPath ?? '').isNotEmpty) continue;
       if (match != null && (!match.matched || match.episode == null)) continue;
       final episodeNumber = match?.episodeNumber ?? item.automaticEpisodeNumber;
       if ((match?.seasonNumber ?? item.automaticSeasonNumber) ==
@@ -332,16 +372,35 @@ final class ManualEpisodeMatchController extends ChangeNotifier {
     }
   }
 
-  bool _canSuggest(ManualEpisodeMatchItem item) {
+  bool _canSuggest(ManualEpisodeMatchItem item, {required bool multiple}) {
     final path = item.originalPath;
     if (path == null || path.isEmpty) return false;
     if (item.tmdbId != null) return item.tmdbId == _metadata.id;
     if (item.manualOverride || (item.seriesKey ?? '').trim().isEmpty) {
       return false;
     }
-    return item.automaticSeasonNumber != null ||
-        TmdbEpisodeMatcher.isSpecial(path);
+    final identity = _titleKey(item.seriesKey!);
+    final normalizedPath = _titleKey(path);
+    for (final title in [
+      _metadata.title,
+      ..._metadata.aliases,
+      if (_metadata.originalTitle case final name?) name,
+    ]) {
+      final key = _titleKey(title);
+      if (key.length >= 2 && (key == identity || normalizedPath.contains(key))) {
+        return true;
+      }
+    }
+    return !multiple &&
+        (_selectedSection != null ||
+            item.automaticSeasonNumber != null ||
+            TmdbEpisodeMatcher.isSpecial(path));
   }
+
+  static final _separators = RegExp(r'[^\p{L}\p{N}]', unicode: true);
+
+  static String _titleKey(String text) =>
+      text.toLowerCase().replaceAll(_separators, '');
 
   ManualEpisodeMatchItem _requireItem(String resourceId) {
     final item =

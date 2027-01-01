@@ -20,7 +20,9 @@ import 'package:kanyingyin/services/cloud/cloud_media_path_parser.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_tree_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/services/cloud/cloud_series_identity_resolver.dart';
+import 'package:kanyingyin/services/cloud/cloud_source_badge.dart';
 import 'package:kanyingyin/services/cloud/cloud_subtitle_matcher.dart';
+import 'package:kanyingyin/services/cloud/openlist/openlist_client.dart';
 import 'package:kanyingyin/services/cloud/openlist_address.dart';
 import 'package:kanyingyin/services/local_episode_parser.dart';
 import 'package:kanyingyin/services/local_subtitle_matcher.dart';
@@ -143,6 +145,28 @@ class CloudMediaIndexer {
   static final Expando<Set<String>> _activeSourcesByStorage =
       Expando<Set<String>>();
 
+  /// 局部入库也会记录根目录列表，只有目录树齐全时才能跳过启动扫描。
+  static bool hasDirectoryCache(
+      CloudSource source, CloudMediaIndexSnapshot snapshot) {
+    final roots = [
+      for (final root in source.remoteRoots) _normalizePath(root.path),
+    ];
+    final directories = snapshot.directoryEntries;
+    if (roots.isEmpty ||
+        !_sameStringSet(snapshot.indexedRoots, roots) ||
+        !roots.every(directories.containsKey)) {
+      return false;
+    }
+    for (final entries in directories.values) {
+      for (final entry in entries) {
+        if (entry.isDirectory && !directories.containsKey(entry.remotePath)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   // 两个挂载可能指向同一 115 账号，避免并行遍历。播放与其它网盘不占用此锁。
   static final _scan115Locks = Expando<Lock>();
 
@@ -186,6 +210,8 @@ class CloudMediaIndexer {
     CloudScanCancellationToken? cancellationToken,
     CloudRemoteRef? directory,
     bool protectOpenList = false,
+    bool refreshOpenList = false,
+    String? openListProvider,
     Future<void> Function()? verifyRoots,
     void Function(CloudMediaScanProgress progress)? onProgress,
   }) async {
@@ -206,8 +232,10 @@ class CloudMediaIndexer {
                   OpenListAddress.isLocal(source.baseUrl));
       Future<CloudMediaScanResult> run() async {
         final result = await _scan(
-            source, client, token, onProgress, minSizeBytes, directory, serial);
+            source, client, token, onProgress, minSizeBytes, directory, serial,
+            refreshOpenList: refreshOpenList, openListProvider: openListProvider);
         if (!result.cancelled &&
+            openListProvider == null &&
             result.failures == 0 &&
             await token.checkpoint()) {
           await verifyRoots?.call();
@@ -249,8 +277,10 @@ class CloudMediaIndexer {
     void Function(CloudMediaScanProgress progress)? onProgress,
     int minSizeBytes,
     CloudRemoteRef? directory,
-    bool serial,
-  ) async {
+    bool serial, {
+    required bool refreshOpenList,
+    required String? openListProvider,
+  }) async {
     final previous = await _repository.snapshot(source.id);
     final rootRefs = source.remoteRoots
         .map((root) => CloudRemoteRef(
@@ -266,8 +296,24 @@ class CloudMediaIndexer {
             !_isSafeEntryPath(directory.path, directory.path, roots))) {
       throw const CloudDriveException(CloudDriveErrorType.notFound);
     }
-    final selected = directory == null ? rootRefs : [directory];
-    final scanRoots = directory == null ? roots : [directory.path];
+    // 同一 OpenList 可能挂载多个网盘。只枚举选中的根目录，保存时仍保留完整配置。
+    if (openListProvider != null &&
+        (source.type != CloudSourceType.openList || directory != null)) {
+      throw const CloudDriveException(CloudDriveErrorType.notFound);
+    }
+    final matchesProvider = openListProvider == null
+        ? null
+        : source.providerPathMatcher(openListProvider);
+    bool inMount(String path) => matchesProvider?.call(path) ?? true;
+    final selected = directory != null
+        ? [directory]
+        : openListProvider == null
+            ? rootRefs
+            : rootRefs.where((root) => inMount(root.path)).toList(growable: false);
+    if (openListProvider != null && selected.isEmpty) {
+      throw const CloudDriveException(CloudDriveErrorType.notFound);
+    }
+    final scanRoots = selected.map((root) => root.path).toList(growable: false);
     final queue = Queue<CloudRemoteRef>.from(selected);
     final queued = <String>{
       for (final root in selected) '${root.id}|${root.path}',
@@ -303,7 +349,9 @@ class CloudMediaIndexer {
         try {
           return _DirectoryResult(
             reference,
-            await client.listDirectory(reference),
+            refreshOpenList && client is OpenListClient
+                ? await client.listDirectory(reference, refresh: true)
+                : await client.listDirectory(reference),
           );
         } on CloudDriveException catch (error) {
           if (error.type == CloudDriveErrorType.rateLimited) rethrow;
@@ -339,6 +387,7 @@ class CloudMediaIndexer {
             changed = true;
             continue;
           }
+          if (!entry.isDirectory && !inMount(normalizedPath)) continue;
           if (!entry.isDirectory &&
               LocalVideoFileTypes.isVideoPath(entry.name) &&
               !LocalVideoFileTypes.isRecognizedVideoSize(entry.size,
@@ -365,7 +414,7 @@ class CloudMediaIndexer {
         directoryEntries[directoryPath] = List<CloudFileEntry>.from(entries);
         for (final entry in entries) {
           final path = _normalizePath(entry.remotePath);
-          if (entry.isDirectory) {
+          if (entry.isDirectory && inMount(path)) {
             final key = '${entry.id}|$path';
             if (queued.add(key)) {
               queue.add(CloudRemoteRef(id: entry.id, path: path));
@@ -572,36 +621,21 @@ class CloudMediaIndexer {
     for (final path in items.keys.toList()) {
       final old = previousByPath[path];
       final current = items[path]!;
-      if (old == null || old.remoteId != current.remoteId) continue;
-      // 逐文件拆分的作品以同来源、同路径和同远端 ID 为界，重扫只更新文件信息。
-      if (old.hasIndependentBinding) {
-        items[path] = old.copyWith(
-          size: current.size,
-          modifiedAt: current.modifiedAt,
-          subtitleRefs: current.subtitleRefs,
-          releaseTags: current.releaseTags,
-          recognitionVersion: CloudMediaIndexItem.currentRecognitionVersion,
-        );
+      if (old == null ||
+          old.remoteId != current.remoteId ||
+          old.remotePath != current.remotePath) {
         continue;
       }
-      if (!old.manualEpisodeOverride &&
-          current.absoluteEpisodeNumber != null &&
+      if (old.hasSavedMatch) {
+        items[path] = old.withScannedFile(current);
+        continue;
+      }
+      if (current.absoluteEpisodeNumber != null &&
           current.workKey != old.workKey) {
         continue;
       }
-      final staleType = old.needsRecognitionRefresh &&
-          (current.mediaType == CloudMediaType.movie ||
-              old.mediaType == CloudMediaType.special &&
-                  current.mediaType != CloudMediaType.special &&
-                  TmdbEpisodeMatcher.isMixedCollection(
-                      p.posix.basename(p.posix.dirname(path))));
-      final keepSeason = old.manualEpisodeOverride ||
-          (!staleType &&
-              current.workKey == old.workKey &&
-              old.absoluteEpisodeNumber == current.absoluteEpisodeNumber &&
-              (current.absoluteEpisodeNumber != null ||
-                  (old.tmdbId != null &&
-                      old.mediaType != CloudMediaType.movie)));
+      final keepSeason = current.absoluteEpisodeNumber != null &&
+          old.absoluteEpisodeNumber == current.absoluteEpisodeNumber;
       final base = keepSeason
           ? current.withEpisodeMapping(
               seasonNumber: old.seasonNumber,
@@ -644,9 +678,7 @@ class CloudMediaIndexer {
         final item = items[path];
         if (rule == null ||
             item == null ||
-            item.hasIndependentBinding ||
-            item.manualEpisodeOverride ||
-            item.tmdbId != null ||
+            item.hasSavedMatch ||
             !rule.accepts(entry.remotePath)) {
           continue;
         }
@@ -694,9 +726,8 @@ class CloudMediaIndexer {
             item.hasIndependentBinding ||
             (previousItem != null &&
                 previousItem.remoteId == item.remoteId &&
-                previousItem.tmdbId != null &&
-                (previousItem.tmdbId != rule.tmdbId ||
-                    previousItem.mediaType == CloudMediaType.movie))) {
+                previousItem.remotePath == item.remotePath &&
+                previousItem.hasSavedMatch)) {
           continue;
         }
         episodeRulesApplied = true;
@@ -715,11 +746,14 @@ class CloudMediaIndexer {
         );
       }
     }
-    if (directory != null) {
-      // 局部入库只替换本次子树，保留其它目录的原始索引和手动匹配。
+    if (directory != null ||
+        openListProvider != null ||
+        failedPaths.isNotEmpty) {
+      // 旧索引可能没有目录缓存。只替换成功读取的范围，保留其余视频和手动匹配。
       bool retain(String path) =>
           _pathWithinRoots(path, roots) &&
           (!_pathWithinRoots(path, scanRoots) ||
+              !inMount(path) ||
               _pathWithinRoots(path, failedPaths));
       for (final old in previous.items) {
         final path = _normalizePath(old.remotePath);

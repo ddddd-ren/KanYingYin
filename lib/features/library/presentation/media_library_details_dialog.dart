@@ -139,7 +139,7 @@ class MediaLibraryDetailsDialog extends StatelessWidget {
       (sum, episode) => sum + (episode.size ?? episode.localItem?.size ?? 0),
     );
     final seasons = resources
-        .map((episode) => episode.seasonNumber)
+        .map((episode) => episode.displaySeasonNumber)
         .whereType<int>()
         .where((season) => season >= 0)
         .toSet()
@@ -361,8 +361,8 @@ class MediaLibraryDetailsDialog extends StatelessWidget {
   }
 
   String _seasonEpisode(MediaLibraryEpisode episode) {
-    final season = episode.seasonNumber;
-    final number = episode.episodeNumber;
+    final season = episode.displaySeasonNumber;
+    final number = episode.displayEpisodeNumber;
     if (season != null && number != null) {
       return 'S${season.toString().padLeft(2, '0')}'
           'E${number.toString().padLeft(2, '0')}';

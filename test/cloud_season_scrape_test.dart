@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -472,13 +472,17 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       final titleY = tester.getCenter(find.text('网盘媒体库')).dy;
-      final sourceY = tester
+      final sortY = tester
           .getCenter(find.byKey(
             const ValueKey<String>('cloud-sort-selector'),
           ))
           .dy;
-      expect(
-          sourceY, size.width < 626 ? greaterThan(titleY) : closeTo(titleY, 1));
+      expect(sortY, greaterThan(titleY));
+      expect(sortY, closeTo(tester.getCenter(find.byTooltip('筛选')).dy, 1));
+      if (size.width == 1280) {
+        expect(tester.getCenter(find.byTooltip('刷新当前来源')).dy,
+            closeTo(titleY, 1));
+      }
       await tester.tap(find.byTooltip('资源操作').first);
       await tester.pumpAndSettle();
       expect(find.text('重新刮削本季'), findsOneWidget);

@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_catalog_cache.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client_capabilities.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_episode_section.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_error.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_matcher.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_metadata_merge_policy.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
@@ -19,10 +22,14 @@ class TmdbScrapeSearchOutcome {
   const TmdbScrapeSearchOutcome({
     required this.queryTitle,
     required this.ranked,
+    this.assistFailed = false,
   });
 
   final String? queryTitle;
   final TmdbRankedResult ranked;
+
+  /// 辅助服务暂时不可用时，空结果不能当作已经确认的长期未匹配记录。
+  final bool assistFailed;
 }
 
 class TmdbScrapeEngine {
@@ -95,6 +102,8 @@ class TmdbScrapeEngine {
     Iterable<int> seasonNumbers = const <int>[],
     TmdbScrapeSubject? subject,
     String? language,
+    bool includeAllSeasons = true,
+    bool includeEpisodeGroups = true,
   }) async {
     if (metadata.mediaType != TmdbMediaType.tv || metadata.id <= 0) {
       return metadata;
@@ -107,7 +116,7 @@ class TmdbScrapeEngine {
         if (season.seasonNumber >= 0) season.seasonNumber: season,
     };
     final requested = <int>{
-      ...summaries.keys,
+      if (includeAllSeasons) ...summaries.keys,
       ...seasonNumbers.where((number) => number >= 0),
       ...?subject?.seasonNumbers.where((number) => number >= 0),
     }.toList();
@@ -127,6 +136,11 @@ class TmdbScrapeEngine {
           summaries[number] =
               const TmdbMetadataMergePolicy().mergeSeason(fetched, summary);
         } on Object catch (error) {
+          // 404 确认该季不存在。临时网络错误才保留摘要供单季重试。
+          if (isTmdbNotFound(error)) {
+            summaries.remove(number);
+            return;
+          }
           summaries[number] = summary?.copyWith(needsRetry: true) ??
               TmdbSeasonMetadata(
                 id: 0,
@@ -144,10 +158,11 @@ class TmdbScrapeEngine {
     }
     final seasons = summaries.values.toList(growable: false)
       ..sort((a, b) => a.seasonNumber.compareTo(b.seasonNumber));
-    final groups = client is ITmdbEpisodeGroupCapabilities
-        ? await _loadEpisodeGroups(client as ITmdbEpisodeGroupCapabilities,
-            metadata, locale, batchGeneration)
-        : metadata.episodeGroups;
+    final groups =
+        includeEpisodeGroups && client is ITmdbEpisodeGroupCapabilities
+            ? await _loadEpisodeGroups(client as ITmdbEpisodeGroupCapabilities,
+                metadata, locale, batchGeneration)
+            : metadata.episodeGroups;
     final hydrated = metadata.copyWith(seasons: seasons, episodeGroups: groups);
     // 只有季度编排能解释文件标注的虚拟季，平台排序不能掩盖标准季度加载失败。
     if (groups.isEmpty || !seasons.any((season) => season.needsRetry)) {
@@ -193,7 +208,8 @@ class TmdbScrapeEngine {
           sameSeason(season) &&
           !season.needsRetry &&
           season.episodes.length >= expected,
-      onFailure: (old) => sameSeason(old)
+      invalidateOnFailure: isTmdbNotFound,
+      onFailure: (old, error) => !isTmdbNotFound(error) && sameSeason(old)
           ? old.copyWith(
               needsRetry: true, episodeCount: expected > 0 ? expected : null)
           : null,
@@ -295,6 +311,7 @@ class TmdbScrapeEngine {
     TmdbScrapeOptions options, {
     double? minimumScore,
     double? minimumLead,
+    TmdbAiIdentify? identifyFallback,
   }) async {
     final plan = _policy.build(subject, options);
     AppLogger().i(
@@ -310,7 +327,10 @@ class TmdbScrapeEngine {
         options,
       );
       if (candidates.isEmpty) continue;
-      final enriched = await _enrichAliases(candidates, options);
+      // 手动候选由用户直接选择。别名只影响自动排序，不应额外等待批量详情请求。
+      final enriched = subject.manualSearchTitle == null
+          ? await _enrichAliases(candidates, options)
+          : candidates;
       final ranked = _matcher.rank(
         queryTitle: query,
         queryYear: plan.year,
@@ -368,31 +388,40 @@ class TmdbScrapeEngine {
               'best=${best.metadata.mediaType.name}:${best.metadata.id} '
               'score=${best.score.toStringAsFixed(3)}',
     );
-    if (identify == null ||
+    final assist = identify ?? identifyFallback;
+    if (assist == null ||
         subject.manualSearchTitle != null ||
         subject.matchOrigin == TmdbMatchOrigin.manual) {
       return outcome;
     }
     try {
-      return await _searchWithAi(subject, options, outcome,
+      final suggestion = await assist(subject).timeout(tmdbVisionAssistTimeout);
+      if (suggestion == null || suggestion.title.trim().isEmpty) return outcome;
+      return await _searchWithAi(subject, options, plan, outcome, suggestion,
           minimumScore: minimumScore, minimumLead: minimumLead);
-    } on TmdbVisionException catch (error) {
-      TmdbVisionModelClient.report(error.message);
-      if (outcome.ranked.candidates.isEmpty) rethrow;
+    } on TmdbVisionNotConfigured {
       return outcome;
-    } on Object {
-      TmdbVisionModelClient.report('AI 候选校验暂不可用，已保留原有搜索结果');
-      if (outcome.ranked.candidates.isEmpty) rethrow;
-      return outcome;
+    } on Object catch (error) {
+      TmdbVisionModelClient.report(error is TimeoutException
+          ? 'AI 识别超时，已保留普通搜索结果'
+          : 'AI 辅助识别暂不可用，已保留普通搜索结果');
+      return TmdbScrapeSearchOutcome(
+        queryTitle: outcome.queryTitle,
+        ranked: outcome.ranked,
+        assistFailed: true,
+      );
     }
   }
 
-  Future<TmdbScrapeSearchOutcome> _searchWithAi(TmdbScrapeSubject subject,
-      TmdbScrapeOptions options, TmdbScrapeSearchOutcome original,
-      {double? minimumScore, double? minimumLead}) async {
-    final suggestion = await identify!(subject);
-    if (suggestion == null) return original;
-    final allowed = _policy.build(subject, options).mediaTypes;
+  Future<TmdbScrapeSearchOutcome> _searchWithAi(
+      TmdbScrapeSubject subject,
+      TmdbScrapeOptions options,
+      TmdbSearchPlan plan,
+      TmdbScrapeSearchOutcome original,
+      TmdbVisionSuggestion suggestion,
+      {double? minimumScore,
+      double? minimumLead}) async {
+    final allowed = plan.mediaTypes;
     final types = allowed.length == 1
         ? allowed
         : switch (suggestion.mediaType) {
@@ -401,6 +430,7 @@ class TmdbScrapeEngine {
             _ => <TmdbMediaType>[TmdbMediaType.movie, TmdbMediaType.tv],
           };
     final found = await _searchCandidates(suggestion.title, types, options);
+    if (found.isEmpty) return original;
     final candidates = <String, TmdbMetadata>{
       for (final item in original.ranked.candidates)
         '${item.metadata.mediaType.name}:${item.metadata.id}': item.metadata,
@@ -414,7 +444,6 @@ class TmdbScrapeEngine {
           titleCandidates: subject.sourceNames.isEmpty
               ? subject.titleCandidates
               : subject.sourceNames,
-          year: subject.year,
           seasonNumbers: {
             ...subject.seasonNumbers,
             if (subject.hasSpecialEvidence) 0,
@@ -423,25 +452,45 @@ class TmdbScrapeEngine {
           mediaEvidence: subject.mediaEvidence,
         ),
         options);
+    final sourceYear = evidence.year;
+    final plannedYear = plan.year;
+    final year = sourceYear ?? plannedYear;
+    final conflictingYears = sourceYear != null &&
+        plannedYear != null &&
+        (sourceYear - plannedYear).abs() > 1;
     final verified = <String, TmdbRankedResult>{};
     for (final query in evidence.queries) {
       final ranked = _matcher.rank(
           queryTitle: query,
-          queryYear: evidence.year,
+          queryYear: year,
           expectedTypes: evidence.mediaTypes.toSet(),
           seasonEvidence: subject.hasEpisodeEvidence,
           candidates: candidates,
           minimumScore: minimumScore ?? options.minimumScore,
           minimumLead: minimumLead ?? options.minimumLead);
-      if (ranked.shouldAutoMatch &&
-          (evidence.year == null || ranked.best!.yearMatched)) {
+      if (!conflictingYears &&
+          ranked.shouldAutoMatch &&
+          ranked.best!.titleMatched &&
+          (year == null || ranked.best!.yearMatched)) {
         verified[
                 '${ranked.best!.metadata.mediaType.name}:${ranked.best!.metadata.id}'] =
             ranked;
       }
     }
     // AI 片名只扩大检索范围，自动落库必须由原始资料独立验证。
-    final automatic = suggestion.confidence >= .8 && verified.length == 1;
+    var automatic = false;
+    var verificationFailed = false;
+    if (suggestion.confidence >= .8 &&
+        suggestion.confidence <= 1 &&
+        verified.length == 1) {
+      try {
+        automatic = await _verifyEpisodeEvidence(
+            subject, verified.values.single.best!.metadata, options.language);
+      } on Object {
+        // 自动复核失败时保留已找到的候选，供用户重试或手动核对。
+        verificationFailed = true;
+      }
+    }
     final ranked = automatic
         ? verified.values.single
         : _matcher.rank(
@@ -454,8 +503,43 @@ class TmdbScrapeEngine {
         automatic ? 'AI 候选已通过原始资料校验' : 'AI 已找到候选，身份依据不足，请手动确认');
     return TmdbScrapeSearchOutcome(
         queryTitle: suggestion.title,
+        assistFailed: verificationFailed,
         ranked: TmdbRankedResult(
             candidates: ranked.candidates, shouldAutoMatch: automatic));
+  }
+
+  /// 原始文件带有季集编号时，额外核对剧目目录。详情请求与后续落库共用缓存。
+  Future<bool> _verifyEpisodeEvidence(TmdbScrapeSubject subject,
+      TmdbMetadata candidate, String language) async {
+    if (!subject.hasEpisodeEvidence) return true;
+    if (candidate.mediaType != TmdbMediaType.tv) return false;
+    final catalog = candidate.seasons.isNotEmpty
+        ? candidate
+        : await details(candidate.id, candidate.mediaType, language: language);
+    if (catalog.id != candidate.id ||
+        catalog.mediaType != candidate.mediaType) {
+      return false;
+    }
+    final seasons = {
+      for (final season in catalog.seasons)
+        if (!season.needsRetry && season.episodeCount > 0)
+          season.seasonNumber: season.episodeCount,
+    };
+    final requested = {
+      ...subject.seasonNumbers.where((number) => number >= 0),
+      if (subject.hasSpecialEvidence) 0,
+    };
+    if (!requested.every(seasons.containsKey)) return false;
+    if (requested.isNotEmpty) {
+      return subject.episodeNumbers.every(
+          (episode) => requested.any((season) => episode <= seasons[season]!));
+    }
+    // 没有显式季号时仅使用从第一季开始的连续正季总集数，不把特别篇算入。
+    var total = 0;
+    for (var number = 1; seasons.containsKey(number); number++) {
+      total += seasons[number]!;
+    }
+    return subject.episodeNumbers.every((episode) => episode <= total);
   }
 
   String _safeQueryForLog(String value) {
@@ -505,18 +589,25 @@ class TmdbScrapeEngine {
       final lastPage = first.totalPages < options.maximumSearchPages
           ? first.totalPages
           : options.maximumSearchPages;
+      final remainingPages = <int, TmdbSearchPage>{};
+      await _forEachWithLimit(
+        <int>[for (var page = 2; page <= lastPage; page++) page],
+        4,
+        (page) async {
+          remainingPages[page] = await _cache.getOrLoad<TmdbSearchPage>(
+            _searchCacheKey(query, mediaType, options.language, page),
+            () => capabilities.searchPage(
+              query,
+              mediaType,
+              language: options.language,
+              page: page,
+            ),
+            kind: TmdbScrapeCacheKind.search,
+          );
+        },
+      );
       for (var page = 2; page <= lastPage; page += 1) {
-        final next = await _cache.getOrLoad<TmdbSearchPage>(
-          _searchCacheKey(query, mediaType, options.language, page),
-          () => capabilities.searchPage(
-            query,
-            mediaType,
-            language: options.language,
-            page: page,
-          ),
-          kind: TmdbScrapeCacheKind.search,
-        );
-        _appendUnique(candidates, seen, next.results);
+        _appendUnique(candidates, seen, remainingPages[page]!.results);
       }
     }
     return candidates;

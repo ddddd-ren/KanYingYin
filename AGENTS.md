@@ -16,7 +16,7 @@
 
 ## 工程约束
 
-- Flutter SDK 为 `D:\flutter`，版本 3.41.9。
+- Flutter SDK 为 `D:\flutter`，版本 3.50.4。
 - 使用 Flutter Modular 与 MobX，遵循现有代码风格。
 - 优先使用强类型，避免 `dynamic`。
 - 修改播放器表现层时保持现有控件层级、动画时长、动画曲线和交互行为。

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/services/cloud/cloud_credential_store.dart';
 import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
+import 'package:kanyingyin/services/cloud/cloud_playback_resolver.dart';
 import 'package:kanyingyin/services/cloud/openlist/openlist_client.dart';
 
 void main() {
@@ -346,6 +347,44 @@ void main() {
       expect((await credentials.read(source.id))?.toJson().toString(),
           isNot(contains('secret-link')));
       expect(playback.toString(), isNot(contains('secret-link')));
+    });
+
+    test('取链失败按挂载配置、协议、地址格式、115 下载站和链接失效分别提示', () async {
+      const cases = [
+        (null, '', '未返回播放直链'),
+        ('ftp://host.invalid/private?token=secret', '', '直链协议不支持'),
+        ('/private?token=secret', '', '直链格式无效'),
+        ('https://[invalid', '', '直链格式无效'),
+        ('https://host.invalid/private?token=secret', '115 Cloud', '115 下载地址'),
+      ];
+      for (final (url, provider, expected) in cases) {
+        api.responses['/api/fs/get'] = {
+          'code': 200,
+          'data': {'name': '示例.mp4', 'raw_url': url, 'provider': provider},
+        };
+        try {
+          await client.resolvePlayback('/示例.mp4');
+          fail('不应播放无效地址');
+        } on CloudDriveException catch (error) {
+          expect(cloudPlaybackErrorMessage(error), contains(expected));
+          expect(shouldRefreshCloudLink(error), isFalse);
+          final detail = cloudPlaybackErrorDetails(error);
+          expect(detail, contains(error.addressIssue!.name));
+          expect(detail, isNot(contains('secret')));
+          expect(detail, isNot(contains('host.invalid')));
+        }
+      }
+      for (final code in [410, 403]) {
+        api.responses['/api/fs/get'] = {
+          'code': code,
+          'message': code == 403 ? 'signature expired token=secret' : 'gone',
+        };
+        await expectLater(client.resolvePlayback('/示例.mp4'),
+          throwsA(isA<CloudDriveException>()
+            .having((e) => cloudPlaybackErrorMessage(e), '提示', contains('链接已失效'))
+            .having((e) => shouldRefreshCloudLink(e), '重试', isTrue)));
+      }
+      expect(shouldRefreshCloudLink(const CloudPlaybackHttpException(410)), isTrue);
     });
 
     test('服务错误映射为不泄露敏感内容的领域异常', () async {

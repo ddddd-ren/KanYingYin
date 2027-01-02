@@ -4,18 +4,18 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:kanyingyin/modules/cloud/cloud_file_entry.dart';
-import 'package:kanyingyin/modules/cloud/cloud_episode_match_rule.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_tree.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
-import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/modules/media/media_name_analysis.dart';
 import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 import 'package:kanyingyin/repositories/cloud_episode_match_rule_repository.dart';
 import 'package:kanyingyin/repositories/cloud_series_match_rule_repository.dart';
+import 'package:kanyingyin/repositories/cloud_work_tmdb_repository.dart';
 import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
 import 'package:kanyingyin/services/cloud/cloud_background_work.dart';
 import 'package:kanyingyin/services/cloud/cloud_episode_binding.dart';
+import 'package:kanyingyin/services/cloud/cloud_episode_index_repair.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_path_parser.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_tree_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
@@ -27,6 +27,7 @@ import 'package:kanyingyin/services/cloud/openlist_address.dart';
 import 'package:kanyingyin/services/local_episode_parser.dart';
 import 'package:kanyingyin/services/local_subtitle_matcher.dart';
 import 'package:kanyingyin/services/local_video_file_types.dart';
+import 'package:kanyingyin/services/subtitle_search_scope.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_episode_matcher.dart';
 import 'package:kanyingyin/utils/logger.dart';
 import 'package:path/path.dart' as p;
@@ -176,6 +177,7 @@ class CloudMediaIndexer {
     LocalEpisodeParser? episodeParser,
     CloudSeriesMatchRuleRepository? seriesMatchRuleRepository,
     CloudEpisodeMatchRuleRepository? episodeMatchRuleRepository,
+    CloudWorkTmdbRepository? workTmdbRepository,
     CloudSeriesIdentityResolver? seriesIdentityResolver,
     CloudMediaTreeResolver? mediaTreeResolver,
     int Function()? minRecognizedVideoSizeBytesProvider,
@@ -187,6 +189,7 @@ class CloudMediaIndexer {
         _episodeParser = episodeParser ?? LocalEpisodeParser(),
         _seriesMatchRuleRepository = seriesMatchRuleRepository,
         _episodeMatchRuleRepository = episodeMatchRuleRepository,
+        _workTmdbRepository = workTmdbRepository,
         _seriesIdentityResolver =
             seriesIdentityResolver ?? CloudSeriesIdentityResolver(),
         _mediaTreeResolver =
@@ -199,6 +202,7 @@ class CloudMediaIndexer {
   final LocalEpisodeParser _episodeParser;
   final CloudSeriesMatchRuleRepository? _seriesMatchRuleRepository;
   final CloudEpisodeMatchRuleRepository? _episodeMatchRuleRepository;
+  final CloudWorkTmdbRepository? _workTmdbRepository;
   final CloudSeriesIdentityResolver _seriesIdentityResolver;
   final CloudMediaTreeResolver _mediaTreeResolver;
   final int Function()? _minRecognizedVideoSizeBytesProvider;
@@ -233,7 +237,8 @@ class CloudMediaIndexer {
       Future<CloudMediaScanResult> run() async {
         final result = await _scan(
             source, client, token, onProgress, minSizeBytes, directory, serial,
-            refreshOpenList: refreshOpenList, openListProvider: openListProvider);
+            refreshOpenList: refreshOpenList,
+            openListProvider: openListProvider);
         if (!result.cancelled &&
             openListProvider == null &&
             result.failures == 0 &&
@@ -309,11 +314,14 @@ class CloudMediaIndexer {
         ? [directory]
         : openListProvider == null
             ? rootRefs
-            : rootRefs.where((root) => inMount(root.path)).toList(growable: false);
+            : rootRefs
+                .where((root) => inMount(root.path))
+                .toList(growable: false);
     if (openListProvider != null && selected.isEmpty) {
       throw const CloudDriveException(CloudDriveErrorType.notFound);
     }
     final scanRoots = selected.map((root) => root.path).toList(growable: false);
+    final subtitleRoots = directory == null ? scanRoots : roots;
     final queue = Queue<CloudRemoteRef>.from(selected);
     final queued = <String>{
       for (final root in selected) '${root.id}|${root.path}',
@@ -449,7 +457,98 @@ class CloudMediaIndexer {
             ),
       );
     }
+    final allEntries = <String, CloudFileEntry>{};
+    for (final entries in directoryEntries.values) {
+      for (final entry in entries) {
+        if (!entry.isDirectory) {
+          allEntries[_normalizePath(entry.remotePath)] = entry;
+        }
+      }
+    }
+    final videos = <CloudFileEntry>[];
+    final subtitles = CloudSubtitleIndex();
+    final videosByDirectory = <String, List<CloudFileEntry>>{};
+    for (final entry in allEntries.values) {
+      if (LocalVideoFileTypes.isRecognizedVideo(
+        entry.name,
+        size: entry.size,
+        minSizeBytes: minSizeBytes,
+      )) {
+        videos.add(entry);
+        final dir = _normalizePath(p.posix.dirname(entry.remotePath));
+        (videosByDirectory[dir] ??= []).add(entry);
+      } else if (LocalSubtitleMatcher.isSupportedSubtitlePath(entry.name)) {
+        subtitles.add(entry);
+      }
+    }
+    final scopes = <String, SubtitleSearchScope>{};
+    SubtitleSearchScope scopeFor(String dir) => scopes.putIfAbsent(
+          dir,
+          () => CloudSubtitleIndex.scopeForRoots(subtitleRoots, dir),
+        );
+    if (directory != null) {
+      // 局部刷新只读同一来源上级的旧快照，不额外发起网盘请求。
+      final ancestors = {
+        for (final dir in videosByDirectory.keys)
+          for (final path in scopeFor(dir).directories.skip(1))
+            if (!_pathWithinRoots(path, scanRoots)) path,
+      };
+      for (final path in ancestors) {
+        for (final entry
+            in previous.directoryEntries[path] ?? const <CloudFileEntry>[]) {
+          if (!entry.isDirectory) {
+            subtitles.add(entry);
+          } else if (CloudSubtitleMatcher.isFolder(entry.name) &&
+              !_pathWithinRoots(entry.remotePath, scanRoots)) {
+            previous.directoryEntries[entry.remotePath]?.forEach(subtitles.add);
+          }
+        }
+      }
+    }
+    final matchers = <String, CloudSubtitleMatcher?>{};
+    List<CloudRemoteRef> matchSubtitles(String dir, String path) {
+      final files = videosByDirectory[dir];
+      if (files == null) return const [];
+      final matcher = matchers.putIfAbsent(
+          dir,
+          () =>
+              subtitles.matcher(files, scopeFor(dir), parser: _episodeParser));
+      return matcher?.match(path) ?? const [];
+    }
+
     if (!changed && failedPaths.isEmpty) {
+      // 季度目录和人工规则可能晚于文件指纹入库。只核对本轮扫描范围。
+      final scoped = previous.items
+          .where((item) =>
+              _pathWithinRoots(item.remotePath, scanRoots) &&
+              inMount(item.remotePath) &&
+              LocalVideoFileTypes.isRecognizedVideoSize(item.size,
+                  minSizeBytes: minSizeBytes))
+          .toList(growable: false);
+      final repair = await CloudEpisodeIndexRepair.load(
+        sourceId: source.id,
+        items: scoped,
+        ruleRepository: _episodeMatchRuleRepository,
+        workRepository: _workTmdbRepository,
+      );
+      final repairs = {...repair.repairs(scoped)};
+      // 旧索引可能漏了上级字幕，或把同盘的其他片段误当作单电影字幕。
+      for (final item in scoped) {
+        final dir = p.posix.dirname(item.remotePath);
+        final refs = matchSubtitles(dir, item.remotePath);
+        if (refs.length == item.subtitleRefs.length &&
+            refs
+                .asMap()
+                .entries
+                .every((e) => e.value == item.subtitleRefs[e.key])) {
+          continue;
+        }
+        repairs[item.remotePath] =
+            (repairs[item.remotePath] ?? item).copyWith(subtitleRefs: refs);
+      }
+      final saved = repairs.isNotEmpty &&
+          await repair.save(_repository, scoped, repairs,
+              isCurrent: () => !token.isCancelled);
       return CloudMediaScanResult(
         scanned: scanned,
         filteredBySizeCount: filteredPaths.length,
@@ -458,7 +557,14 @@ class CloudMediaIndexer {
         skipped: skipped,
         failures: 0,
         failedPaths: const <String>[],
-        cancelled: false,
+        cancelled: token.isCancelled,
+        indexChanged: saved,
+        changes: saved
+            ? _buildChanges(
+                scoped,
+                scoped.map((item) => repairs[item.remotePath] ?? item),
+                const [])
+            : const [],
         videoCount: previous.items
             .where((item) => LocalVideoFileTypes.isRecognizedVideoSize(
                 item.size,
@@ -470,46 +576,14 @@ class CloudMediaIndexer {
                 minSizeBytes: minSizeBytes))
             .fold<int>(
               0,
-              (total, item) => total + item.subtitlePaths.length,
+              (total, item) =>
+                  total +
+                  (saved ? repairs[item.remotePath] ?? item : item)
+                      .subtitlePaths
+                      .length,
             ),
       );
     }
-    final allEntries = <String, CloudFileEntry>{};
-    for (final entries in directoryEntries.values) {
-      for (final entry in entries) {
-        if (!entry.isDirectory) {
-          allEntries[_normalizePath(entry.remotePath)] = entry;
-        }
-      }
-    }
-    final videos = <CloudFileEntry>[];
-    final subtitles = <CloudFileEntry>[];
-    for (final entry in allEntries.values) {
-      if (LocalVideoFileTypes.isRecognizedVideo(
-        entry.name,
-        size: entry.size,
-        minSizeBytes: minSizeBytes,
-      )) {
-        videos.add(entry);
-      } else if (LocalSubtitleMatcher.isSupportedSubtitlePath(entry.name)) {
-        subtitles.add(entry);
-      }
-    }
-    final subtitlesByVideoDirectory = <String, List<CloudFileEntry>>{};
-    for (final subtitle in subtitles) {
-      final parent = _normalizePath(p.posix.dirname(subtitle.remotePath));
-      (subtitlesByVideoDirectory[parent] ??= <CloudFileEntry>[]).add(subtitle);
-      if (CloudSubtitleMatcher.isFolder(p.posix.basename(parent))) {
-        final videoDirectory = _normalizePath(p.posix.dirname(parent));
-        (subtitlesByVideoDirectory[videoDirectory] ??= <CloudFileEntry>[])
-            .add(subtitle);
-      }
-    }
-    final videosByDirectory = <String, List<CloudFileEntry>>{};
-    for (final video in videos) {
-      (videosByDirectory[_normalizePath(p.posix.dirname(video.remotePath))] ??= []).add(video);
-    }
-    final matchers = <String, CloudSubtitleMatcher>{};
     final tree = _mediaTreeResolver.resolve(
       sourceId: source.id,
       configuredRoots: scanRoots,
@@ -550,18 +624,17 @@ class CloudMediaIndexer {
         );
       }
       final directory = _normalizePath(p.posix.dirname(entry.remotePath));
-      final subs = subtitlesByVideoDirectory[directory];
-      final subtitleRefs = subs == null ? const <CloudRemoteRef>[] : matchers.putIfAbsent(
-        directory, () => CloudSubtitleMatcher(videosByDirectory[directory]!, subs, parser: _episodeParser),
-      ).match(entry.remotePath);
+      final subtitleRefs = matchSubtitles(directory, entry.remotePath);
       // 分类目录里唯一的纯集号文件缺少作品身份，保留原文件入口和同名字幕。
       final looseEpisode = pathMatch.seriesName == null &&
           pathMatch.seasonNumber == null &&
           pathMatch.episodeNumber != null &&
           videosByDirectory[directory]!.length == 1 &&
           CloudMediaPathParser.isGenericDirectory(p.posix.basename(directory));
-      final resolvedEpisode = looseEpisode ? null : episodesByPath[normalizedPath];
-      final standaloneWork = looseEpisode ? null : standaloneWorksByPath[normalizedPath];
+      final resolvedEpisode =
+          looseEpisode ? null : episodesByPath[normalizedPath];
+      final standaloneWork =
+          looseEpisode ? null : standaloneWorksByPath[normalizedPath];
       final sharedAnalysis = _mediaTreeResolver.nameAnalyzer.analyze(
         entry.name,
         isDirectory: false,
@@ -586,7 +659,8 @@ class CloudMediaIndexer {
         name: entry.name,
         remoteName: entry.name,
         displayName: pathMatch.hasSeasonConflict
-            ? entry.name : episodeIdentity?.displayName ?? entry.name,
+            ? entry.name
+            : episodeIdentity?.displayName ?? entry.name,
         workKey: resolvedWork?.workKey,
         workRootId: resolvedWork?.root.id,
         workRootPath: resolvedWork?.root.remotePath,
@@ -601,7 +675,9 @@ class CloudMediaIndexer {
         episodeNumber: isSpecial
             ? episodeIdentity?.episodeNumber
             : episodeIdentity?.episodeNumber ??
-                (trustStandaloneWork || looseEpisode ? null : pathMatch.episodeNumber),
+                (trustStandaloneWork || looseEpisode
+                    ? null
+                    : pathMatch.episodeNumber),
         episodeMatchPending: pathMatch.hasSeasonConflict ||
             (isSpecial && episodeIdentity?.episodeNumber == null),
         absoluteEpisodeNumber: resolvedWork?.usesAbsoluteNumbers == true
@@ -641,7 +717,8 @@ class CloudMediaIndexer {
               seasonNumber: old.seasonNumber,
               episodeNumber: old.episodeNumber,
               absoluteEpisodeNumber: old.absoluteEpisodeNumber,
-              keepOriginal: old.episodeNumber == null || old.episodeMatchPending,
+              keepOriginal:
+                  old.episodeNumber == null || old.episodeMatchPending,
               manualEpisodeOverride: old.manualEpisodeOverride,
               episodeMatchPending: old.episodeMatchPending,
             )
@@ -659,9 +736,45 @@ class CloudMediaIndexer {
         tmdbGenres: old.tmdbGenres,
       );
     }
-    final ruleRepository = _seriesMatchRuleRepository;
-    if (ruleRepository != null) {
-      final rules = await ruleRepository.getBySource(source.id);
+    final rules = await _seriesMatchRuleRepository?.getBySource(source.id);
+    final scannedPaths = {
+      for (final path in items.keys)
+        if (!_pathWithinRoots(path, failedPaths)) path,
+    };
+    var hasEpisodeRepairs = false;
+    var cancelledBeforeWrite = false;
+    Future<Map<String, CloudMediaIndexItem>?> resolveScanMatches(
+        List<CloudMediaIndexItem> merged) async {
+      // 只处理本次成功读取的文件，不把缓存回填的失败子树或其他挂载卷入联动。
+      final scoped =
+          merged.where((file) => scannedPaths.contains(file.remotePath));
+      final repair = await CloudEpisodeIndexRepair.load(
+        sourceId: source.id,
+        items: scoped,
+        ruleRepository: _episodeMatchRuleRepository,
+        workRepository: _workTmdbRepository,
+      );
+      if (token.isCancelled) {
+        cancelledBeforeWrite = true;
+        return null;
+      }
+      final episodeRepairs = repair.repairs(scoped.map((file) {
+        final old = previousByPath[file.remotePath];
+        if (!file.hasSavedMatch &&
+            old != null &&
+            old.remoteId == file.remoteId &&
+            old.remotePath == file.remotePath &&
+            repair.isExcluded(old)) {
+          return old.withScannedFile(file);
+        }
+        return file;
+      }));
+      hasEpisodeRepairs = episodeRepairs.isNotEmpty;
+      items.addEntries(merged.map((file) => MapEntry(file.remotePath, file)));
+      items.addAll(episodeRepairs);
+      // 先恢复逐文件选择和排除项，再让系列规则处理尚未匹配的文件。
+      if (rules == null || rules.isEmpty) return episodeRepairs;
+      final updates = {...episodeRepairs};
       final rulesByKey = {
         for (final rule in rules) rule.stableKey: rule,
       };
@@ -678,6 +791,7 @@ class CloudMediaIndexer {
         final item = items[path];
         if (rule == null ||
             item == null ||
+            !scannedPaths.contains(path) ||
             item.hasSavedMatch ||
             !rule.accepts(entry.remotePath)) {
           continue;
@@ -703,49 +817,12 @@ class CloudMediaIndexer {
         for (final item in CloudEpisodeBinding.sync(
             batch.value, rule.metadata, rule.posterCachePath)) {
           items[item.remotePath] = item;
+          updates[item.remotePath] = item;
         }
       }
+      return updates;
     }
-    var episodeRulesApplied = false;
-    final episodeRuleRepository = _episodeMatchRuleRepository;
-    if (episodeRuleRepository != null) {
-      final rules = await episodeRuleRepository.getBySource(source.id);
-      final rulesByKey = <String, CloudEpisodeMatchRule>{
-        for (final rule in rules) rule.stableKey: rule,
-      };
-      for (final entry in items.entries) {
-        final item = entry.value;
-        final rule = rulesByKey[cloudEpisodeMatchRuleKey(
-          sourceId: source.id,
-          remoteId: item.remoteId,
-          remotePath: item.remotePath,
-        )];
-        final previousItem = previousByPath[entry.key];
-        if (rule == null ||
-            rule.mediaType != TmdbMediaType.tv ||
-            item.hasIndependentBinding ||
-            (previousItem != null &&
-                previousItem.remoteId == item.remoteId &&
-                previousItem.remotePath == item.remotePath &&
-                previousItem.hasSavedMatch)) {
-          continue;
-        }
-        episodeRulesApplied = true;
-        if (item.manualEpisodeOverride &&
-            item.tmdbId == rule.tmdbId &&
-            item.seasonNumber == rule.seasonNumber &&
-            item.episodeNumber == rule.episodeNumber) {
-          continue;
-        }
-        items[entry.key] = item.withEpisodeMapping(
-          seasonNumber: rule.seasonNumber,
-          episodeNumber: rule.episodeNumber,
-          keepOriginal: rule.mode == CloudEpisodeMatchMode.keepOriginal,
-          tmdbId: rule.tmdbId,
-          manualEpisodeOverride: true,
-        );
-      }
-    }
+
     if (directory != null ||
         openListProvider != null ||
         failedPaths.isNotEmpty) {
@@ -784,24 +861,23 @@ class CloudMediaIndexer {
             old.copyWith(size: current.size, modifiedAt: current.modifiedAt);
       }
     }
-    if (!await token.checkpoint()) {
-      return CloudMediaScanResult(
-        scanned: scanned,
-        skipped: skipped,
-        failures: failedPaths.length,
-        failedPaths: failedPaths,
-        cancelled: true,
-        videoCount: previous.items.length,
-        matchedSubtitleCount: previous.items.fold<int>(
-          0,
-          (total, item) => total + item.subtitlePaths.length,
-        ),
-        filteredBySizeCount: filteredPaths.length,
-        failureTypes: Set.unmodifiable(failureTypes),
-        minSizeBytes: minSizeBytes,
-      );
-    }
-    if (changed || failedPaths.isNotEmpty || episodeRulesApplied) {
+    CloudMediaScanResult cancelledResult() => CloudMediaScanResult(
+          scanned: scanned,
+          skipped: skipped,
+          failures: failedPaths.length,
+          failedPaths: failedPaths,
+          cancelled: true,
+          videoCount: previous.items.length,
+          matchedSubtitleCount: previous.items.fold<int>(
+            0,
+            (total, item) => total + item.subtitlePaths.length,
+          ),
+          filteredBySizeCount: filteredPaths.length,
+          failureTypes: Set.unmodifiable(failureTypes),
+          minSizeBytes: minSizeBytes,
+        );
+    if (!await token.checkpoint()) return cancelledResult();
+    if (changed || failedPaths.isNotEmpty) {
       await _repository.replaceSource(
         source.id,
         items.values.toList(),
@@ -809,7 +885,9 @@ class CloudMediaIndexer {
         directoryEntries,
         roots,
         scanBaseline: previous.items,
+        resolveScanMatches: resolveScanMatches,
       );
+      if (cancelledBeforeWrite) return cancelledResult();
     }
     final changes = _buildChanges(previous.items, items.values, failedPaths);
     return CloudMediaScanResult(
@@ -822,7 +900,7 @@ class CloudMediaIndexer {
       failedPaths: failedPaths,
       cancelled: false,
       videoCount: visibleCount,
-      indexChanged: changed || episodeRulesApplied,
+      indexChanged: changed || hasEpisodeRepairs,
       matchedSubtitleCount: matchedSubtitleCount,
       changes: List<CloudMediaIndexChange>.unmodifiable(changes),
     );

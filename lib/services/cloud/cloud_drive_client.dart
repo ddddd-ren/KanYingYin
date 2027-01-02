@@ -26,12 +26,22 @@ enum CloudDriveErrorType {
   cancelled,
 }
 
+enum CloudPlaybackAddressIssue {
+  missingLink,
+  malformedLink,
+  unsupportedProtocol,
+  unsupported115Source,
+  unsupported115Download,
+}
+
 class CloudDriveException implements Exception {
-  const CloudDriveException(this.type, {this.message, this.downloadHost});
+  const CloudDriveException(this.type,
+      {this.message, this.downloadHost, this.addressIssue});
 
   final CloudDriveErrorType type;
   final String? message;
   final String? downloadHost;
+  final CloudPlaybackAddressIssue? addressIssue;
 
   @override
   String toString() => 'CloudDriveException(${type.name})';

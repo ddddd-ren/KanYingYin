@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/services/tmdb/tmdb_image_client.dart';
 
 typedef TmdbImageBytesLoader = Future<List<int>> Function(String url);

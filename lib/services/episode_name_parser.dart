@@ -19,7 +19,9 @@ class EpisodeNameMatch {
   final String episodeTitle;
   final EpisodeNameMatchKind kind;
 
-  bool get isBareNumber => kind == EpisodeNameMatchKind.separatedNumber;
+  bool get isBareNumber =>
+      kind == EpisodeNameMatchKind.separatedNumber ||
+      kind == EpisodeNameMatchKind.joinedNumber;
 }
 
 enum EpisodeNameMatchKind {
@@ -31,6 +33,7 @@ enum EpisodeNameMatchKind {
   englishEpisode,
   bracketedNumber,
   separatedNumber,
+  joinedNumber,
 }
 
 /// 统一识别常见剧集文件名结构。
@@ -40,17 +43,19 @@ class EpisodeNameParser {
   const EpisodeNameParser();
 
   static const _numberChars = r'零〇一二两三四五六七八九十百千万\d';
+  static final _fullWidthDigits = RegExp(r'[０-９]');
   static final RegExp _mediaExtensionPattern = RegExp(
     r'\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m4v|ts|m2ts|mts|mpg|mpeg|vob|rm|rmvb|'
     r'3gp|asf|ogv|f4v|divx|mp3|flac|wav|aac|m4a|ogg|opus|wma|ape|alac|ac3|'
-    r'eac3|dts|mka|aiff|aif|amr|tak|tta|wv|dsf|dff)$',
+    r'eac3|dts|mka|aiff|aif|amr|tak|tta|wv|dsf|dff|ass|srt|vtt|ssa|sup)$',
     caseSensitive: false,
   );
 
   static final RegExp _seasonEpisodePattern = RegExp(
-    r'^(?<series>.*?)[\s._\-\[\(]*S(?<season>\d{1,2})E'
-    r'(?<episode>\d{1,3})(?!\d)'
-    r'(?:\s*[-~至]\s*E?(?<episodeEnd>\d{1,3})(?!\d))?'
+    r'^(?<series>.*?)[\s._\-\[\(]*S(?<season>\d{1,2})'
+    r'(?:[\s._-]*EP?[\s._-]*|\s*[-–—]\s*(?!(?:19|20)\d{2}(?!\d)))'
+    r'(?<episode>\d{1,4})(?!\d|[ipk](?:\d{2,3})?(?![a-z0-9])|bit|audio|\s*[x×]\s*\d{3,4})'
+    r'(?:\s*[-~至]\s*E?(?<episodeEnd>\d{1,4})(?!\d|[ipk]|bit|audio))?'
     r'(?<title>.*)$',
     caseSensitive: false,
   );
@@ -65,7 +70,8 @@ class EpisodeNameParser {
 
   static final RegExp _chineseEpisodePattern = RegExp(
     '^(?<series>.*?)第\\s*(?<episode>[$_numberChars]{1,4})'
-    '(?![$_numberChars])\\s*[话話集幕](?<title>.*)\$',
+    '(?![$_numberChars])(?:\\s*[-~至]\\s*(?<episodeEnd>[$_numberChars]{1,4}))?'
+    '\\s*[话話集幕](?<title>.*)\$',
     unicode: true,
   );
 
@@ -80,21 +86,89 @@ class EpisodeNameParser {
   );
 
   static final RegExp _englishEpisodePattern = RegExp(
-    r'^(?<series>.*?)[\s._\-]+(?:EP|Episode)\s*'
-    r'(?<episode>\d{1,3})(?!\d)(?<title>.*)$',
+    r'^(?:(?<series>.*?)[\s._\-\[]+)?(?:Episode|EP?)\s*[._-]?\s*'
+    r'(?<episode>\d{1,4})(?!\d)(?<title>.*)$',
     caseSensitive: false,
   );
 
   static final RegExp _bracketedNumberPattern = RegExp(
-    r'^(?<series>.+?)\[(?<episode>\d{1,2})\](?<title>.*)$',
+    r'^(?<series>.*?)\[(?<episode>\d{1,4})\](?<title>.*)$',
   );
 
-  // 只把两位以内的分隔数字作为共享裸集号。三位数字继续交给已有的
-  // NumberedEpisodeName 和本地专用规则，避免把年份或数字电影名误判为剧集。
+  // 方括号内的点分集号不向外扩展，避免把音轨和发布规格当作正文。
   static final RegExp _separatedNumberPattern = RegExp(
     r'^(?<series>.+)[\s._\-]+(?<episode>\d{1,2})(?!\d)(?<title>.*)$',
     unicode: true,
   );
+
+  static final _suffix = RegExp(
+    r'^(.+?)(?:\s*[-–—－_]\s*|[.\s]+)(\d{1,4})$',
+  );
+  static final _joined = RegExp(
+    r'^(.+?[a-zA-Z\u3040-\u30ff\u3400-\u9fff》])(\d{2,4})$',
+  );
+  static final _letters =
+      RegExp(r'[a-zA-Z\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]');
+  static final _notSeries = RegExp(
+    r'剧场版|劇場版|特别篇|特别版|电影版|预告|花絮|'
+    r'\b(?:OVA|OAD|SP|Movie|Special|Season\s*\d+|S\d{1,2}(?:E\d+)?|'
+    r'\d{3,4}p|[248]K|x26[45]|HEVC|WEB[- .]?DL|BluRay|BDRip)\b|'
+    r'S\d{1,2}EP?$|(?:^|[ ._-])(?:[xh]|avc|hevc|part|cd|disc|vol|e|ep|episode)$',
+    caseSensitive: false,
+  );
+
+  static String withoutExtension(String name) =>
+      name.trim().replaceFirst(_mediaExtensionPattern, '').trim();
+
+  /// 日文发布名常用全角数字，仅在解析副本中转换，原文件名保持不变。
+  static String normalizeDigits(String value) => value.replaceAllMapped(
+        _fullWidthDigits,
+        (match) => String.fromCharCode(match[0]!.codeUnitAt(0) - 0xfee0),
+      );
+
+  /// 第零集不参加常规集号匹配，但文件中的明确季号可用于独立资源展示。
+  static int? zeroEpisodeSeason(String name) {
+    final match = _seasonEpisodePattern.firstMatch(normalizeDigits(name));
+    if (match == null || int.tryParse(match.namedGroup('episode')!) != 0) {
+      return null;
+    }
+    return int.tryParse(match.namedGroup('season')!);
+  }
+
+  /// 输入已经剥离发布规格的文件名，分开明确的分集格式和需目录佐证的尾号。
+  EpisodeNameMatch? parseTrailingNumber(
+    String stem, {
+    bool tagged = false,
+    bool hasReleaseSpecs = false,
+  }) {
+    final separated = _suffix.firstMatch(stem);
+    final match = separated ?? _joined.firstMatch(stem);
+    if (match == null) return null;
+    final text = match[2]!;
+    final number = int.parse(text);
+    final title = match[1]!.trim();
+    if (number <= 0 ||
+        number >= 1900 && number <= 2099 ||
+        !_letters.hasMatch(title) ||
+        _notSeries.hasMatch(title)) {
+      return null;
+    }
+    final dash = RegExp(r'[-–—－_]\s*\d+$').hasMatch(stem);
+    if (text.length == 1 && !dash && !tagged) return null;
+    if (separated != null && !dash && text.length >= 3 &&
+        !text.startsWith('0') && !tagged && !hasReleaseSpecs) {
+      return null;
+    }
+    // 标题末尾带数字时必须存在清楚的分隔，例如“作品 2 - 07”。
+    if (!dash && RegExp(r'(?:^|[ ._-])\d{1,4}$').hasMatch(title)) return null;
+    return EpisodeNameMatch(
+      series: title,
+      episodeNumber: number,
+      kind: separated == null
+          ? EpisodeNameMatchKind.joinedNumber
+          : EpisodeNameMatchKind.separatedNumber,
+    );
+  }
 
   /// 从文件名或目录名中提取共享剧集结构。
   ///
@@ -104,7 +178,7 @@ class EpisodeNameParser {
   EpisodeNameMatch? parse(String value, {bool isDirectory = false}) {
     var source = value.trim();
     if (!isDirectory) {
-      source = source.replaceFirst(_mediaExtensionPattern, '').trim();
+      source = withoutExtension(source);
     }
     source = _normalize(source);
     if (source.isEmpty) return null;
@@ -178,6 +252,11 @@ class EpisodeNameParser {
 
       final episodeNumber = parseNumber(_namedGroup(match, 'episode'));
       if (episodeNumber == null || episodeNumber <= 0) continue;
+      if (kind == EpisodeNameMatchKind.bracketedNumber &&
+          episodeNumber >= 1900 &&
+          episodeNumber <= 2099) {
+        continue;
+      }
       final seasonNumber = parseNumber(_namedGroup(match, 'season'));
       final episodeEndNumber = parseNumber(_namedGroup(match, 'episodeEnd'));
       final series = (_namedGroup(match, 'series') ?? '').trim();
@@ -203,7 +282,9 @@ class EpisodeNameParser {
   }
 
   String _normalize(String value) {
-    return value
+    return normalizeDigits(value)
+        .replaceAll('【', '[')
+        .replaceAll('】', ']')
         .replaceAll(RegExp(r'[\u3000]+', unicode: true), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
@@ -236,6 +317,10 @@ class EpisodeNameParser {
       '千': 1000,
       '万': 10000,
     };
+
+    if (text.split('').every(digits.containsKey)) {
+      return int.tryParse(text.split('').map((c) => digits[c]).join());
+    }
 
     var total = 0;
     var current = 0;

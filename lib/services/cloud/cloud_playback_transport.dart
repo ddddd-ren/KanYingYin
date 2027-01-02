@@ -14,6 +14,7 @@ bool isTrusted115Download(Uri uri) =>
     (uri.host == '115cdn.net' ||
         uri.host == 'cdnfhnfile.115cdn.net' ||
         uri.host == 'cdnfhnfdfs.115cdn.net' ||
+        uri.host == 'cdnfhn302.115cdn.net' ||
         _trusted115DomainsWithSubdomains.any(
             (domain) => uri.host == domain || uri.host.endsWith('.$domain')));
 

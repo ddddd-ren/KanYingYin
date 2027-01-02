@@ -5,7 +5,7 @@ import 'package:path/path.dart' as p;
 enum CloudMediaType { movie, series, episode, special, unknown }
 
 class CloudMediaIndexItem {
-  static const int currentRecognitionVersion = 17;
+  static const int currentRecognitionVersion = 18;
 
   const CloudMediaIndexItem({
     required this.sourceId,
@@ -24,6 +24,7 @@ class CloudMediaIndexItem {
     this.episodeNumber,
     this.absoluteEpisodeNumber,
     this.manualEpisodeOverride = false,
+    this.episodeLinkExcluded = false,
     this.episodeMatchPending = false,
     this.mediaType = CloudMediaType.unknown,
     this.subtitlePaths = const <String>[],
@@ -62,6 +63,8 @@ class CloudMediaIndexItem {
   final int? absoluteEpisodeNumber;
   /// 显式指定季集或保留原名的文件，自动刮削和重扫不能重排。
   final bool manualEpisodeOverride;
+  /// 用户取消勾选或撤销联动后，保留原归属，直到再次主动匹配该文件。
+  final bool episodeLinkExcluded;
   final bool episodeMatchPending;
   final CloudMediaType mediaType;
   final List<String> subtitlePaths;
@@ -90,7 +93,10 @@ class CloudMediaIndexItem {
       workKey?.startsWith('$sourceId|work|bound-') == true;
 
   bool get hasSavedMatch =>
-      tmdbId != null || manualEpisodeOverride || hasIndependentBinding;
+      tmdbId != null ||
+      manualEpisodeOverride ||
+      episodeLinkExcluded ||
+      hasIndependentBinding;
 
   /// 同一个远端文件重新扫描时，只有文件属性、字幕和规格来自本轮扫描。
   CloudMediaIndexItem withScannedFile(CloudMediaIndexItem file) {
@@ -120,6 +126,7 @@ class CloudMediaIndexItem {
       episodeNumber: episodeNumber,
       absoluteEpisodeNumber: absoluteEpisodeNumber,
       manualEpisodeOverride: manualEpisodeOverride,
+      episodeLinkExcluded: episodeLinkExcluded,
       episodeMatchPending: episodeMatchPending,
       mediaType: mediaType,
       tmdbId: tmdbId,
@@ -144,6 +151,7 @@ class CloudMediaIndexItem {
 
   CloudMediaIndexItem copyWith({
     List<CloudRemoteRef>? subtitleRefs,
+    bool? episodeLinkExcluded,
     String? workKey,
     String? workRootId,
     String? workRootPath,
@@ -182,6 +190,7 @@ class CloudMediaIndexItem {
         episodeNumber: episodeNumber ?? this.episodeNumber,
         absoluteEpisodeNumber: absoluteEpisodeNumber,
         manualEpisodeOverride: manualEpisodeOverride,
+        episodeLinkExcluded: episodeLinkExcluded ?? this.episodeLinkExcluded,
         episodeMatchPending: episodeMatchPending,
         mediaType: mediaType,
         subtitlePaths: subtitleRefs?.map((ref) => ref.path).toList() ?? subtitlePaths,
@@ -212,6 +221,7 @@ class CloudMediaIndexItem {
         size: size,
         modifiedAt: modifiedAt,
         seriesName: tmdbTitle ?? seriesName,
+        episodeLinkExcluded: episodeLinkExcluded,
         mediaType: CloudMediaType.movie,
         subtitlePaths: subtitlePaths,
         subtitleRefs: subtitleRefs,
@@ -332,6 +342,7 @@ class CloudMediaIndexItem {
         episodeNumber: episodeNumber,
         absoluteEpisodeNumber: absoluteEpisodeNumber,
         manualEpisodeOverride: manualEpisodeOverride,
+        episodeLinkExcluded: episodeLinkExcluded,
         episodeMatchPending: episodeMatchPending,
         mediaType: mediaType,
         subtitlePaths: subtitlePaths,

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:kanyingyin/services/cloud/range/openlist_stream_policy.dart';
 
@@ -246,6 +247,7 @@ class CloudRangeRelaySession implements CloudPlaybackLease, PlaybackDemandSink {
   int _foregroundSerial = 0;
   int _lastStart = -1;
   final _prefetching = <int>{};
+  final _streaming = <_ForegroundDelivery>{};
 
   @override
   void updateDemand(PlaybackDemand demand) {
@@ -265,6 +267,8 @@ class CloudRangeRelaySession implements CloudPlaybackLease, PlaybackDemandSink {
         download: policy.down,
         upload: policy.up,
         bitrate: policy.bitrate,
+        responseMs: policy.latencyMs,
+        supplyLimited: policy.supplyLimited,
         estimated: policy.estimated,
         reads: policy.reads,
         active: _scheduler.active,
@@ -301,6 +305,15 @@ class CloudRangeRelaySession implements CloudPlaybackLease, PlaybackDemandSink {
   }
 
   void _observeReader(SignedUrlRangeRemoteReader reader) {
+    reader.onValidatedData = (offset, bytes) {
+      final cache = _cache;
+      if (cache != null) {
+        _prefixes[cache.indexOf(offset)]?.accept(offset, bytes);
+      }
+      for (final delivery in _streaming) {
+        delivery.accept(offset, bytes);
+      }
+    };
     reader.isForeground = (range) =>
         _cache == null || _waitingFor.containsKey(_cache!.indexOf(range.start));
     reader.onLatency =
@@ -356,6 +369,25 @@ class CloudRangeRelaySession implements CloudPlaybackLease, PlaybackDemandSink {
           busy: _scheduler.active > 0);
       _latency = 0;
       _applyPolicy();
+      final demand = _demand;
+      final now = _sessionClock.elapsed;
+      final buffering = demand?.buffering ?? false;
+      if (demand != null &&
+          (_loggedBuffering != buffering ||
+              now - _lastSampleLog >= const Duration(seconds: 5))) {
+        _lastSampleLog = now;
+        _loggedBuffering = buffering;
+        _log('Stream115 event=sample '
+            'buffering=$buffering seeking=${demand.seeking} '
+            'cacheSec=${demand.bufferSeconds.toStringAsFixed(2)} '
+            'contiguousBytes=$extra cachedBytes=${_cache?.cachedBytes ?? 0} '
+            'downloadBps=${_bytesPerSecond.round()} '
+            'bitrateBps=${_policy.bitrate?.round() ?? "unknown"} '
+            'estimated=${_policy.estimated} speed=${demand.speed} '
+            'responseMs=${_policy.latencyMs?.round() ?? "unknown"} '
+            'active=${_scheduler.active} maxReads=${_policy.reads} '
+            'strategy=${_policy.strategy} limited=${_policy.supplyLimited}');
+      }
       if (end != null && end < totalLength && _policy.background > 0) {
         _fillAhead(end + extra, _prefetchGeneration);
       }
@@ -391,6 +423,7 @@ class CloudRangeRelaySession implements CloudPlaybackLease, PlaybackDemandSink {
   final Set<Future<void>> _prefetchTasks = <Future<void>>{};
   final Set<Future<void>> _requestTasks = <Future<void>>{};
   final Set<Socket> _responses = <Socket>{};
+  final Set<Socket> _disconnectedResponses = <Socket>{};
 
   CloudRangeChunkCache? _cache;
   HttpServer? _server;
@@ -405,9 +438,12 @@ class CloudRangeRelaySession implements CloudPlaybackLease, PlaybackDemandSink {
   var _receivedBytes = 0;
   bool get _is115 => identical(tuning, CloudRangeRelayTuning.windows115);
   final _waitingFor = <int, int>{};
+  final _prefixes = <int, _ValidatedChunkPrefix>{};
   Timer? _sampleTimer;
   void Function()? _releaseStream;
   int _sampleBytes = 0;
+  Duration _lastSampleLog = Duration.zero;
+  bool? _loggedBuffering;
   int _idleSamples = 0;
   final _sampleWatch = Stopwatch();
   var _prefetchGeneration = 0;
@@ -652,13 +688,17 @@ class CloudRangeRelaySession implements CloudPlaybackLease, PlaybackDemandSink {
         // 响应已经开始时只能关闭连接，不能再修改状态码。
       }
       try {
-        await responseSocket?.close();
-        await response.close();
+        if (responseSocket != null) {
+          responseSocket.destroy();
+        } else {
+          await response.close();
+        }
       } on Object {
         // 客户端主动断开不影响中转会话继续服务其他请求。
       }
     } finally {
       _responses.remove(responseSocket);
+      _disconnectedResponses.remove(responseSocket);
     }
   }
 
@@ -669,6 +709,15 @@ class CloudRangeRelaySession implements CloudPlaybackLease, PlaybackDemandSink {
       throw StateError('中转会话已关闭');
     }
     _responses.add(socket);
+    // 旁路写入不等待整段结束。必须立即订阅异步错误，旧连接失败不影响共享下载。
+    unawaited(
+        socket.done.then<void>((_) {}, onError: (Object _, StackTrace __) {
+      if (_responses.contains(socket)) _disconnectedResponses.add(socket);
+      for (final delivery in _streaming) {
+        if (identical(delivery.sink, socket)) delivery.disconnect();
+      }
+      socket.destroy();
+    }));
     return socket;
   }
 
@@ -699,29 +748,64 @@ class CloudRangeRelaySession implements CloudPlaybackLease, PlaybackDemandSink {
   }
 
   Future<void> _serveRange(IOSink response, ByteRange requested) async {
-    final generation = _noteForegroundRequest(requested.start);
-    final serial = ++_foregroundSerial;
+    if (_policy != null) {
+      _log('Stream115 event=range start=${requested.start} '
+          'length=${requested.length}');
+    }
+    // 文件尾的索引探测可与正片并行，不应覆盖当前播放位置或取消正在预读的正片。
+    final tailProbe = _policy != null &&
+        totalLength > 2 * chunkSize &&
+        requested.start >= totalLength - tuning.minRemoteReadSize!;
+    final generation = tailProbe
+        ? _prefetchGeneration
+        : _noteForegroundRequest(requested.start);
+    final serial = tailProbe ? null : ++_foregroundSerial;
     var current = requested.start;
     while (current <= requested.endInclusive && !_closed) {
-      final handle = await _acquireChunk(
-        current,
-        priority: _ReadPriority.foreground,
-      );
+      final segment = _cache!.rangeAt(_cache!.indexOf(current));
+      final delivery = _policy == null
+          ? null
+          : _ForegroundDelivery(response, current,
+              min(segment.endInclusive, requested.endInclusive));
+      if (delivery != null) _streaming.add(delivery);
+      late final CloudRangeChunkHandle handle;
       try {
+        final pending =
+            _acquireChunk(current, priority: _ReadPriority.foreground);
+        if (delivery != null) {
+          // 进入相邻预读段时，先追赶已下载前缀，再接收后续实时字节。
+          _prefixes[_cache!.indexOf(current)]?.replay(delivery);
+        }
+        if (serial == _foregroundSerial && _policy != null) {
+          _fillAhead(segment.endInclusive + 1, generation);
+        }
+        handle = await pending;
+      } finally {
+        if (delivery != null) _streaming.remove(delivery);
+      }
+      try {
+        if (_closed || _disconnectedResponses.contains(response)) return;
         final end = handle.range.endInclusive < requested.endInclusive
             ? handle.range.endInclusive
             : requested.endInclusive;
+        if (delivery != null && delivery.next > current) {
+          // 每段最多排队一段数据。下游慢时等待当前前缀送达后再读文件。
+          await response.flush();
+          current = delivery.next;
+        }
         // 播放器跳转会随时断开旧连接。由本层持有文件流，写入失败时
         // await for 会先取消读取、等待文件关闭，再释放缓存分段。
-        await for (final bytes
-            in handle.openRead(start: current, endInclusive: end)) {
-          if (_closed) return;
-          await response.addStream(Stream<List<int>>.value(bytes));
+        if (current <= end) {
+          await for (final bytes
+              in handle.openRead(start: current, endInclusive: end)) {
+            if (_closed) return;
+            await response.addStream(Stream<List<int>>.value(bytes));
+          }
         }
         current = end + 1;
         if (_policy == null) {
           _launchSequentialPrefetch(handle.range, generation);
-        } else if (serial == _foregroundSerial && current < totalLength) {
+        } else if (serial == _foregroundSerial) {
           _deliveredEnd = current;
           _lastForegroundChunk = _cache!.indexOf(current - 1);
           _fillAhead(current, _prefetchGeneration);
@@ -769,6 +853,7 @@ class CloudRangeRelaySession implements CloudPlaybackLease, PlaybackDemandSink {
     }
     var shared = false;
     var sharedPrefetch = false;
+    _ValidatedChunkPrefix? ownedPrefix;
     Future<CloudRangeChunkHandle> acquire() => cache.acquire(
           offset,
           (range, destination) async {
@@ -792,6 +877,9 @@ class CloudRangeRelaySession implements CloudPlaybackLease, PlaybackDemandSink {
                 throw const CloudRangeRemoteTransportException('已取消上次位置的预取');
               }
               final stopwatch = Stopwatch()..start();
+              if (_policy != null) {
+                _prefixes[index] = ownedPrefix = _ValidatedChunkPrefix(range);
+              }
               await _reader.readTo(range, destination);
               _policy?.success();
               stopwatch.stop();
@@ -825,6 +913,10 @@ class CloudRangeRelaySession implements CloudPlaybackLease, PlaybackDemandSink {
       }
       return handle;
     } finally {
+      // 缓存发布完成后才释放前缀，共享读者和旧任务不能清理新一轮下载。
+      if (ownedPrefix != null && identical(_prefixes[index], ownedPrefix)) {
+        _prefixes.remove(index);
+      }
       if (_is115 &&
           foreground &&
           (_waitingFor[index] = _waitingFor[index]! - 1) == 0) {
@@ -1040,10 +1132,12 @@ class CloudRangeRelaySession implements CloudPlaybackLease, PlaybackDemandSink {
     _releaseStream?.call();
     if (_reader case SignedUrlRangeRemoteReader reader) {
       reader.onBytes = null;
+      reader.onValidatedData = null;
       reader.onLatency = null;
       reader.onRejected = null;
       reader.onRecovery = null;
     }
+    _prefixes.clear();
     if (tuning.adaptivePolicy != null) {
       _log(
         'CloudRangeRelaySession: provider=$providerName '
@@ -1081,6 +1175,59 @@ class CloudRangeRelaySession implements CloudPlaybackLease, PlaybackDemandSink {
   }
 }
 
+// 仅在段正在下载时保存已校验的连续前缀，不读取尚未刷盘的 .part 文件。
+class _ValidatedChunkPrefix {
+  _ValidatedChunkPrefix(this.range) : _end = range.start;
+  final ByteRange range;
+  final _parts = <(int, Uint8List)>[];
+  int _end;
+
+  void accept(int offset, List<int> bytes) {
+    if (offset > _end || _end > range.endInclusive) return;
+    final start = _end - offset;
+    final end = min(bytes.length, range.endInclusive - offset + 1);
+    if (start >= end) return;
+    final data = Uint8List(end - start)..setRange(0, end - start, bytes, start);
+    _parts.add((_end, data));
+    _end += data.length;
+  }
+
+  void replay(_ForegroundDelivery delivery) {
+    for (final (offset, bytes) in _parts) {
+      delivery.accept(offset, bytes);
+      if (delivery.next > delivery.endInclusive) break;
+    }
+  }
+}
+
+// 仅旁路交付已通过 Range 校验且紧邻当前读指针的字节。
+// 重试、并行探测和相邻段均不能插入重复或错位数据。
+class _ForegroundDelivery {
+  _ForegroundDelivery(this.sink, this.next, this.endInclusive);
+  final IOSink sink;
+  int next;
+  final int endInclusive;
+  bool _disconnected = false;
+
+  void disconnect() => _disconnected = true;
+
+  void accept(int offset, List<int> bytes) {
+    if (_disconnected || next > endInclusive || offset > next) return;
+    final start = next - offset;
+    final end = min(bytes.length, endInclusive - offset + 1);
+    if (start >= end) return;
+    try {
+      sink.add(start == 0 && end == bytes.length
+          ? bytes
+          : bytes.sublist(start, end));
+      next = offset + end;
+    } on Object {
+      // 本机播放器断开不能让其他读者共用的上游下载失败。
+      _disconnected = true;
+    }
+  }
+}
+
 enum _ReadPriority { foreground, prefetch }
 
 class _ReadScheduler {
@@ -1099,6 +1246,7 @@ class _ReadScheduler {
   int _maxConcurrentPrefetch;
   final Queue<_ScheduledRead> _foreground = Queue<_ScheduledRead>();
   final Queue<_ScheduledRead> _prefetch = Queue<_ScheduledRead>();
+  final _runningPrefetch = <int, _ScheduledRead>{};
   var _active = 0;
   var _activePrefetch = 0;
   var _closed = false;
@@ -1132,6 +1280,13 @@ class _ReadScheduler {
   }
 
   void promote(int index) {
+    final active = _runningPrefetch.remove(index);
+    if (active != null) {
+      active.priority = _ReadPriority.foreground;
+      _activePrefetch--;
+      _drain();
+      return;
+    }
     final task = _prefetch.where((item) => item.index == index).firstOrNull;
     if (task == null) return;
     _prefetch.remove(task);
@@ -1167,6 +1322,7 @@ class _ReadScheduler {
       _active++;
       if (scheduled.priority == _ReadPriority.prefetch) {
         _activePrefetch++;
+        _runningPrefetch[scheduled.index] = scheduled;
       }
       scheduled.action().then(
         (_) => scheduled.completer.complete(),
@@ -1177,6 +1333,7 @@ class _ReadScheduler {
         _active--;
         if (scheduled.priority == _ReadPriority.prefetch) {
           _activePrefetch--;
+          _runningPrefetch.remove(scheduled.index);
         }
         _drain();
       });

@@ -21,6 +21,106 @@ import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_client.dart';
 
 void main() {
+  test('网盘 47 个 BD 文件归为一作，优先电视剧并复用标题、别名和详情请求', () async {
+    const title = 'Kamen Rider Black RX';
+    final files = [
+      for (var i = 1; i <= 47; i++)
+        '$title ${i.toString().padLeft(2, '0')} (BD).mkv',
+    ];
+    final tree = const CloudMediaTreeResolver().resolve(
+      sourceId: 'quark-a',
+      configuredRoots: ['/剧集'],
+      directoryEntries: {
+        '/剧集': [
+          for (final file in files)
+            CloudFileEntry(
+                id: file,
+                name: file,
+                remotePath: '/剧集/$file',
+                size: 200,
+                modifiedAt: null,
+                isDirectory: false),
+        ],
+      },
+      minSizeBytes: 0,
+    );
+    final work = tree.works.single;
+    expect(work.displayTitle, title);
+    expect(work.seasons.single.episodes.length, 47);
+    final details = _singleSeasonDetails(episodeCount: 47)
+        .copyWith(title: '假面骑士 BLACK RX', releaseDate: '1988-10-23');
+    final client = _AliasClient(detail: details);
+    final index =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final items = [
+      for (final file in files)
+        CloudMediaIndexItem(
+          sourceId: work.sourceId,
+          remoteId: file,
+          remotePath: '/剧集/$file',
+          name: file,
+          seriesName: title,
+          size: 200,
+          modifiedAt: null,
+          workKey: 'quark-a|movie|$file',
+          mediaType: CloudMediaType.movie,
+        ),
+    ];
+    final repaired = CloudNumberedEpisodes.repairs(items, [work]);
+    await index.replaceSource(
+        work.sourceId, repaired.values.toList(), {}, {}, ['/剧集']);
+    var aiCalls = 0;
+    final service = CloudWorkTmdbService(
+      repository:
+          CloudWorkTmdbRepository(storage: MemoryCloudWorkTmdbStorage()),
+      indexRepository: index,
+      client: client,
+      identify: (_) async {
+        aiCalls++;
+        return null;
+      },
+    );
+    final candidates = service.searchCandidates(work);
+    final result = await service.match(work);
+    expect((await candidates).single.aliases, [title]);
+    expect(client.queries, [title]);
+    expect(client.searchedTypes, [TmdbMediaType.tv]);
+    expect(client.aliasCalls, 1);
+    expect(client.detailCalls, 1);
+    expect(aiCalls, 0);
+    expect(result.selected?.metadata?.id, 42);
+    final mapped = await index.getBySource(work.sourceId);
+    expect(mapped, hasLength(47));
+    expect(mapped.map((item) => item.tmdbId).toSet(), {42});
+    expect(
+        mapped.map((item) => (item.seasonNumber, item.episodeNumber)).toSet(),
+        {for (var i = 1; i <= 47; i++) (1, i)});
+  });
+
+  test('网盘在 AI 失败且普通搜索为空时可再次尝试，不写入七天无结果缓存', () async {
+    final records =
+        CloudWorkTmdbRepository(storage: MemoryCloudWorkTmdbStorage());
+    final work = _work();
+    var calls = 0;
+    final service = CloudWorkTmdbService(
+      repository: records,
+      indexRepository:
+          CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage()),
+      client: _FakeTmdbClient(detail: _details(), searches: const {}),
+      identify: (_) async {
+        calls++;
+        throw const TmdbVisionException('AI 暂不可用');
+      },
+    );
+    for (var i = 0; i < 2; i++) {
+      final result = await service.match(work);
+      expect(result.selected, isNull);
+      expect(result.candidates, isEmpty);
+      expect(await records.get(work.workKey), isNull);
+    }
+    expect(calls, 2);
+  });
+
   test('网盘剧集准备搜索按 TMDB ID 直接读取剧集详情', () async {
     final work = _singleSeasonWork(
       displayTitle: '示例剧集',
@@ -1075,6 +1175,35 @@ class _FakeTmdbClient implements ITmdbClient {
     queries.add(query);
     searchedTypes.add(mediaType);
     return searches[query] ?? const <TmdbMetadata>[];
+  }
+}
+
+class _AliasClient extends _FakeTmdbClient implements ITmdbClientCapabilities {
+  _AliasClient({required super.detail}) : super(searches: const {});
+  int aliasCalls = 0;
+
+  @override
+  Future<TmdbSearchPage> searchPage(String query, TmdbMediaType mediaType,
+      {String language = 'zh-CN', required int page}) async {
+    queries.add(query);
+    searchedTypes.add(mediaType);
+    return TmdbSearchPage(page: page, totalPages: 1, results: [detail]);
+  }
+
+  @override
+  Future<List<String>> alternativeTitles(int id, TmdbMediaType mediaType,
+      {String language = 'zh-CN'}) async {
+    aliasCalls++;
+    return const ['Kamen Rider Black RX'];
+  }
+
+  @override
+  Future<TmdbSeasonMetadata> seasonDetails(int id, int seasonNumber,
+      {String language = 'zh-CN'}) async {
+    return detail.seasons.single.copyWith(episodes: [
+      for (var i = 1; i <= 47; i++)
+        TmdbEpisodeMetadata(id: 1000 + i, episodeNumber: i, name: '剧集 $i'),
+    ]);
   }
 }
 

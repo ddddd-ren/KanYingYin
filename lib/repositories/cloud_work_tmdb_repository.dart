@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:kanyingyin/modules/cloud/cloud_work_tmdb_record.dart';
+import 'package:kanyingyin/repositories/cloud_match_write.dart';
 import 'package:kanyingyin/utils/storage.dart';
 import 'package:synchronized/synchronized.dart';
 
@@ -133,6 +134,7 @@ class CloudWorkTmdbRepository {
     Map<String, CloudWorkTmdbRecord?> updates, {
     required Map<String, CloudWorkTmdbRecord?> originals,
     bool skipConflicts = false,
+    Future<void> Function()? commit,
   }) {
     if (updates.length != originals.length ||
         updates.keys.any((key) => !originals.containsKey(key)) ||
@@ -141,7 +143,10 @@ class CloudWorkTmdbRepository {
       throw ArgumentError('条件更新必须提供同一组身份及完整原值');
     }
     return _mutationLock.synchronized(() async {
-      if (updates.isEmpty) return <String>{};
+      if (updates.isEmpty) {
+        await commit?.call();
+        return <String>{};
+      }
       final payload = await _storage.read();
       final records = payload.map(CloudWorkTmdbRecord.fromJson).toList();
       final current = {for (final record in records) record.workKey: record};
@@ -165,7 +170,7 @@ class CloudWorkTmdbRepository {
         throw StateError('刮削记录已变化，请重新确认导入');
       }
       if (accepted.isNotEmpty) {
-        await _storage.write([
+        final next = [
           for (var index = 0; index < records.length; index++)
             if (!accepted.containsKey(records[index].workKey))
               payload[index]
@@ -174,7 +179,16 @@ class CloudWorkTmdbRepository {
           for (final entry in accepted.entries)
             if (!current.containsKey(entry.key) && entry.value != null)
               entry.value!.toJson(),
-        ]);
+        ];
+        await writeCloudMatch(
+          read: _storage.read,
+          write: _storage.write,
+          original: payload,
+          updated: next,
+          commit: commit,
+        );
+      } else {
+        await commit?.call();
       }
       return conflicts;
     });

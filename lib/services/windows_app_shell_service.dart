@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/utils/app_identity.dart';
 import 'package:kanyingyin/utils/logger.dart';
 import 'package:tray_manager/tray_manager.dart';

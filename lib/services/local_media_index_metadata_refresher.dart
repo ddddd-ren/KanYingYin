@@ -46,10 +46,14 @@ class LocalMediaIndexMetadataRefresher {
 
     final parsedInfo =
         item.manualOverride ? null : _episodeParser.parse(item.path);
-    final preserveMapping = !item.canAutoScrapeTmdb || item.episodeMatchPending;
+    final preserveMapping = !item.canAutoScrapeTmdb ||
+        item.episodeMatchPending ||
+        item.episodeRecognitionVersion >=
+                LocalMediaIndexItem.currentEpisodeRecognitionVersion &&
+            item.episodeNumber != null;
     final subtitlePath = await _subtitleMatcher.findForVideo(
       item.path,
-      scanSession: scanSession,
+      scanSession: scanSession ?? LocalSubtitleScanSession(sourcePath: item.sourcePath),
     );
     return LocalMediaIndexItem(
       path: item.path,
@@ -59,7 +63,7 @@ class LocalMediaIndexMetadataRefresher {
       size: item.size,
       modified: item.modified,
       cover: item.cover,
-      subtitlePath: subtitlePath,
+      subtitlePath: subtitlePath ?? item.subtitlePath,
       durationMillis: item.durationMillis,
       videoWidth: item.videoWidth,
       videoHeight: item.videoHeight,
@@ -72,12 +76,14 @@ class LocalMediaIndexMetadataRefresher {
           preserveMapping ? item.episodeNumber : parsedInfo?.episodeNumber,
       episodeTitle:
           preserveMapping ? item.episodeTitle : parsedInfo?.episodeTitle,
-      releaseGroup:
-          item.manualOverride ? item.releaseGroup : parsedInfo?.releaseGroup,
-      resolution:
-          item.manualOverride ? item.resolution : parsedInfo?.resolution,
-      source: item.manualOverride ? item.source : parsedInfo?.source,
-      codec: item.manualOverride ? item.codec : parsedInfo?.codec,
+      releaseGroup: item.manualOverride
+          ? item.releaseGroup
+          : parsedInfo?.releaseGroup ?? item.releaseGroup,
+      resolution: item.manualOverride
+          ? item.resolution
+          : parsedInfo?.resolution ?? item.resolution,
+      source: item.manualOverride ? item.source : parsedInfo?.source ?? item.source,
+      codec: item.manualOverride ? item.codec : parsedInfo?.codec ?? item.codec,
       originalNames: item.originalNames,
       tmdb: item.tmdb,
       tmdbIdentity: item.tmdbIdentity,
@@ -88,6 +94,8 @@ class LocalMediaIndexMetadataRefresher {
       tmdbMatchOrigin: item.tmdbMatchOrigin,
       tmdbRuleVersion: item.tmdbRuleVersion,
       manualOverride: item.manualOverride,
+      episodeLinkDisabled: item.episodeLinkDisabled,
+      episodeRecognitionVersion: item.episodeRecognitionVersion,
       episodeMatchPending: item.episodeMatchPending,
       pathFingerprint: item.pathFingerprint,
       derivedMetadataVersion: LocalMediaIndexItem.currentDerivedMetadataVersion,
@@ -120,11 +128,11 @@ class LocalMediaIndexMetadataRefresher {
     var refreshedCount = 0;
     var skippedCount = 0;
     var current = 0;
-    final scanSession = LocalSubtitleScanSession();
     final updates = <LocalMediaSourceSnapshot, List<LocalMediaIndexItem>>{};
     final changedCounts = <LocalMediaSourceSnapshot, int>{};
     for (final snapshot in snapshots) {
       if (cancelled()) break;
+      final scanSession = LocalSubtitleScanSession(sourcePath: snapshot.location.value);
       for (var i = 0; i < snapshot.items.length; i++) {
         final item = snapshot.items[i];
         if (!item.location.isFile || !needsRefresh(item)) continue;

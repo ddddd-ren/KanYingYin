@@ -1,5 +1,6 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/services.dart';
+import 'package:kanyingyin/utils/constants.dart';
 
 class TvFocusSurface extends StatefulWidget {
   const TvFocusSurface({
@@ -43,7 +44,9 @@ class _TvFocusSurfaceState extends State<TvFocusSurface> {
       if (!mounted || !_focused) return;
       Scrollable.ensureVisible(
         context,
-        duration: const Duration(milliseconds: 160),
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : AppMotion.menu,
         curve: Curves.easeOut,
         alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
       );
@@ -53,6 +56,9 @@ class _TvFocusSurfaceState extends State<TvFocusSurface> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final animateScale =
+        widget.focusedScale != 1 && !MediaQuery.disableAnimationsOf(context);
+    final duration = AppMotion.duration(context, AppMotion.menu);
     return Padding(
       padding:
           widget.reserveFocusSpace ? const EdgeInsets.all(6) : EdgeInsets.zero,
@@ -79,18 +85,18 @@ class _TvFocusSurfaceState extends State<TvFocusSurface> {
           button: true,
           enabled: _enabled,
           child: AnimatedScale(
-            scale: _focused ? widget.focusedScale : 1,
-            duration: const Duration(milliseconds: 160),
+            scale: _focused && animateScale ? widget.focusedScale : 1,
+            duration: duration,
             curve: Curves.easeOut,
             child: AnimatedContainer(
               key: ValueKey<String>(
                 _focused ? 'tv-focused-surface' : 'tv-unfocused-surface',
               ),
-              duration: const Duration(milliseconds: 160),
+              duration: duration,
               curve: Curves.easeOut,
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(8),
-                boxShadow: _focused
+                boxShadow: _focused && animateScale
                     ? <BoxShadow>[
                         BoxShadow(
                           color: colors.shadow.withValues(alpha: 0.36),

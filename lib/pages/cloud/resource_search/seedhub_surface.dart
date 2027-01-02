@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:kanyingyin/features/resource_search/seedhub.dart';
 import 'package:kanyingyin/features/resource_search/seedhub_script.dart';

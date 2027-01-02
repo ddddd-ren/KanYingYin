@@ -121,6 +121,8 @@ class CloudSubtitleSession {
     CloudRemoteRef? linked,
     bool refresh = false,
   }) async {
+    if (!allows(video.path)) return const [];
+    final scope = CloudSubtitleIndex.scopeFor(source, directory);
     final candidates = <String, CloudRemoteRef>{};
     void add(CloudRemoteRef? item) {
       if (item != null &&
@@ -134,16 +136,15 @@ class CloudSubtitleSession {
     add(initial);
     try {
       final snapshot = await _repository.snapshot(source.id);
-      var ancestor = directory;
-      while (ancestor != '/' && allows(ancestor)) {
+      for (final ancestor in scope.directories) {
         final parent = p.posix.dirname(ancestor);
+        if (parent == ancestor || !allows(parent)) continue;
         final entry = snapshot.directoryEntries[parent]
             ?.where((e) => e.isDirectory && e.remotePath == ancestor)
             .firstOrNull;
         if (entry != null) {
           _directories[ancestor] = ref(entry);
         }
-        ancestor = parent;
       }
       for (final item in snapshot.items) {
         if (item.remotePath != video.path) continue;
@@ -159,11 +160,15 @@ class CloudSubtitleSession {
     if (dir == null ||
         (!refresh &&
             linked == null &&
-            (route == null || candidates.isNotEmpty))) {
+            ((route == null && !scope.isDisc) || candidates.isNotEmpty))) {
       return candidates.values.toList();
     }
     try {
-      final entries = await browse(dir, refresh: refresh || candidates.isEmpty);
+      final visited = <String, Future<List<CloudFileEntry>>>{};
+      Future<List<CloudFileEntry>> read(CloudRemoteRef folder) =>
+          visited.putIfAbsent(folder.path,
+              () => browse(folder, refresh: refresh || candidates.isEmpty));
+      final entries = await read(dir);
       final videos = entries
           .where(
               (e) => !e.isDirectory && LocalVideoFileTypes.isVideoPath(e.name))
@@ -174,35 +179,53 @@ class CloudSubtitleSession {
               ids[video.path] != video.id)) {
         return candidates.values.toList();
       }
-      final subs = [...entries];
+      final subs = CloudSubtitleIndex();
       var complete = true;
-      for (final child in entries.where(
-          (e) => e.isDirectory && CloudSubtitleMatcher.isFolder(e.name))) {
+      Future<List<CloudFileEntry>> readOptional(CloudRemoteRef? folder) async {
+        if (folder == null) {
+          complete = false;
+          return const [];
+        }
         try {
-          subs.addAll(
-              await browse(ref(child), refresh: refresh || candidates.isEmpty));
+          return await read(folder);
         } on CloudDriveException catch (error) {
           if (error.type == CloudDriveErrorType.rateLimited) rethrow;
-          complete = false;
+        } on Object {
+          // 上级或某个字幕文件夹不可读时，保留其余可用结果及旧索引。
+        }
+        complete = false;
+        return const [];
+      }
+      for (final path in scope.directories) {
+        final children = path == directory ? entries : await readOptional(folder(path));
+        for (final child in children) {
+          if (!child.isDirectory) {
+            subs.add(child);
+          } else if (CloudSubtitleMatcher.isFolder(child.name)) {
+            (await readOptional(ref(child))).forEach(subs.add);
+          }
         }
       }
-      final standard = CloudSubtitleMatcher(videos, subs);
+      final standard = subs.matcher(videos, scope);
       final linkedMatcher = linked == null
           ? null
-          : CloudSubtitleMatcher(videos, await browse(linked, refresh: refresh),
-              linkedFolder: true);
+          : CloudSubtitleMatcher(videos, await read(linked), linkedFolder: true);
       final matches = <String, List<CloudRemoteRef>>{};
       for (final item in videos) {
         final found = <CloudRemoteRef>{
           ...?linkedMatcher?.match(item.remotePath),
-          ...standard.match(item.remotePath),
+          ...?standard?.match(item.remotePath),
         };
         matches[item.remotePath] = found.toList();
       }
-      if (complete) candidates.clear();
+      final fallback = complete ? const <CloudRemoteRef>[] : candidates.values.toList();
+      candidates.clear();
       add(preferred);
       for (final sub in matches[video.path]!) {
         add(sub);
+      }
+      for (final sub in fallback) {
+        candidates.putIfAbsent(sub.path, () => sub);
       }
       if (complete) {
         // 仅替换本目录的字幕字段，保留同期写入的手动刮削和其他来源。

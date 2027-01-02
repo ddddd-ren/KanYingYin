@@ -1,6 +1,8 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
+import 'package:kanyingyin/features/library/presentation/library_toolbar_controls.dart';
+import 'package:kanyingyin/theme/desktop_controls.dart';
 
 typedef LibraryMenuAction = FutureOr<void> Function();
 
@@ -55,7 +57,7 @@ class LibrarySourceMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return PopupMenuButton<_SourceAction>(
+    return LibraryMenuButton<_SourceAction>(
       tooltip: '媒体源',
       icon: const Icon(Icons.video_library_outlined, size: 20),
       enabled: data.enabled && data.sources.isNotEmpty,
@@ -76,7 +78,7 @@ class LibrarySourceMenu extends StatelessWidget {
           entries
             ..add(PopupMenuItem(
               value: const _SourceAction.removeUnavailable(),
-              child: _removeUnavailable(context, colorScheme),
+              child: _removeUnavailable(),
             ))
             ..add(const PopupMenuDivider(height: 6));
         }
@@ -93,7 +95,7 @@ class LibrarySourceMenu extends StatelessWidget {
             ))
             ..add(PopupMenuItem(
               value: _SourceAction.remove(source),
-              child: _removeItem(context, colorScheme, source),
+              child: _removeItem(source),
             ));
           if (i < data.sources.length - 1) {
             entries.add(const PopupMenuDivider(height: 6));
@@ -106,19 +108,21 @@ class LibrarySourceMenu extends StatelessWidget {
 
   List<PopupMenuEntry<LibraryMenuAction>> managementEntries(
       BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final height = DesktopControls.extent(context);
     return [
       if (data.unavailableCount > 0)
         PopupMenuItem<LibraryMenuAction>(
           value: onRemoveUnavailable,
           enabled: data.enabled,
-          child: _removeUnavailable(context, colors),
+          height: height,
+          child: _removeUnavailable(),
         ),
       for (final source in data.sources)
         PopupMenuItem<LibraryMenuAction>(
           value: () => onRemove(source),
           enabled: data.enabled,
-          child: _removeItem(context, colors, source),
+          height: height,
+          child: _removeItem(source),
         ),
     ];
   }
@@ -170,33 +174,22 @@ class LibrarySourceMenu extends StatelessWidget {
     ]);
   }
 
-  Widget _removeItem(BuildContext context, ColorScheme colors,
-          LibrarySourceViewData source) =>
-      Row(children: [
-        Icon(Icons.delete_outline, size: 20, color: colors.error),
+  Widget _removeItem(LibrarySourceViewData source) => Row(children: [
+        const Icon(Icons.delete_outline, size: 18),
         const SizedBox(width: 10),
         Expanded(
-            child: Text('移除“${source.name}”',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context)
-                    .textTheme
-                    .bodyMedium
-                    ?.copyWith(color: colors.error))),
+            child: Tooltip(
+                message: source.path,
+                child: Text('移除“${source.name}”',
+                    maxLines: 1, overflow: TextOverflow.ellipsis))),
       ]);
 
-  Widget _removeUnavailable(BuildContext context, ColorScheme colors) =>
-      Row(children: [
-        Icon(Icons.cleaning_services_outlined, size: 20, color: colors.error),
+  Widget _removeUnavailable() => Row(children: [
+        const Icon(Icons.cleaning_services_outlined, size: 18),
         const SizedBox(width: 10),
         Expanded(
             child: Text('清理 ${data.unavailableCount} 个失效媒体源',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context)
-                    .textTheme
-                    .bodyMedium
-                    ?.copyWith(color: colors.error))),
+                maxLines: 1, overflow: TextOverflow.ellipsis)),
       ]);
 }
 

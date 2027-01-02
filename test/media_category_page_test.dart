@@ -1,5 +1,5 @@
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/bean/widget/glass_surface.dart';
 import 'package:kanyingyin/features/library/application/media_library_category.dart';
@@ -178,7 +178,7 @@ void main() {
     ('光阴之外', 1),
     ('光阴之外 第 2 季', 2),
   ]) {
-    testWidgets('动漫分类悬停浮层原样显示来源剧名：$title', (tester) async {
+    testWidgets('动漫分类悬停时保留原片名和已有季号：$title', (tester) async {
       final series = _series(
         key: 'quark|source-title',
         title: title,
@@ -207,7 +207,7 @@ void main() {
       final card = find.byType(ImmersiveMediaCard);
       final overlay = find.descendant(
         of: card,
-        matching: find.byType(AnimatedOpacity),
+        matching: find.byKey(const ValueKey('poster-overlay')),
       );
       expect(tester.widget<AnimatedOpacity>(overlay).opacity, 0);
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
@@ -218,10 +218,15 @@ void main() {
 
       expect(tester.widget<AnimatedOpacity>(overlay).opacity, 1);
       expect(tester.widget<ImmersiveMediaCard>(card).title, title);
+      expect(find.descendant(of: overlay, matching: find.text(title)),
+          findsOneWidget);
+      expect(tester.getRect(find.byKey(const ValueKey('poster-surface'))).top,
+          tester.getRect(card).top - 4);
+      final grid = tester.widget<GridView>(find.byType(GridView));
       expect(
-        find.descendant(of: overlay, matching: find.text(title)),
-        findsOneWidget,
-      );
+          (grid.gridDelegate as SliverGridDelegateWithMaxCrossAxisExtent)
+              .maxCrossAxisExtent,
+          280);
       expect(find.text('$title S0$season'), findsNothing);
       expect(tester.takeException(), isNull);
     });
@@ -384,6 +389,54 @@ void main() {
     expect(playedSeries, same(current));
     expect(playedEpisode, same(current.versions.first.episodes.single));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('整页海报共用一次进度读取，替换后的文件不继承旧进度', (tester) async {
+    final movies = List.generate(8, (i) => _series(
+        key: 'local|$i',
+        title: '电影$i',
+        sourceKind: MediaSourceKind.local,
+        sourceId: 'local',
+        sourceName: '本地',
+        mediaType: TmdbMediaType.movie));
+    final library = CloudMediaLibrary(
+        series: movies,
+        filters: const [MediaLibrarySourceFilter('all', '全部', null)]);
+    final states = {
+      for (final (i, movie) in movies.indexed)
+        mediaWatchKeyForEpisode(movie.episodes.single): MediaWatchState(
+          watched: true,
+          position: Duration.zero,
+          duration: Duration.zero,
+          updatedAt: DateTime.utc(2026, 8, i == 0 ? 4 : 6),
+        ),
+    };
+    var builds = 0;
+    var reads = 0;
+    await tester.pumpWidget(MaterialApp(
+        home: MediaCategoryPage(
+      category: MediaLibraryCategory.movie,
+      initialize: () async {},
+      libraryProvider: () {
+        builds++;
+        return library;
+      },
+      observeLibrary: false,
+      watchStatesProvider: () {
+        reads++;
+        return states;
+      },
+      onPlayEpisode: (_, __) async {},
+    )));
+    await tester.pumpAndSettle();
+    final cards = tester.widgetList<ImmersiveMediaCard>(
+        find.byType(ImmersiveMediaCard));
+    expect(cards.length, greaterThan(2));
+    expect(reads, builds);
+    expect(cards.firstWhere((card) => card.title == '电影0').watchProgress, 0);
+    expect(cards.firstWhere((card) => card.title == '电影1').watchProgress, 1);
+    expect(mediaSeriesWatched(movies.first, states), isFalse);
+    expect(mediaSeriesWatched(movies.last, states), isTrue);
   });
 
   testWidgets('移除筛选后仍可标记已看并刷新卡片进度', (tester) async {
@@ -1166,7 +1219,7 @@ void main() {
         of: find.byType(ImmersiveMediaCard),
         matching: find.byType(GlassSurface),
       ),
-      findsOneWidget,
+      findsNothing,
     );
 
     await tester.tap(
@@ -1250,6 +1303,58 @@ void main() {
     expect(hiddenEpisodes, isNotNull);
     expect(hiddenEpisodes, hasLength(1));
     expect(find.text('待隐藏网盘电影'), findsNothing);
+  });
+
+  testWidgets('本地作品菜单可以自定义已刮削剧名', (tester) async {
+    final show = _series(
+      key: 'local|rename',
+      title: 'TMDB 标题',
+      sourceKind: MediaSourceKind.local,
+      sourceId: 'local',
+      sourceName: '本地',
+      mediaType: TmdbMediaType.tv,
+    );
+    String? savedKey;
+    String? savedTitle;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaCategoryPage(
+          category: MediaLibraryCategory.tvSeries,
+          initialize: () async {},
+          libraryProvider: () => CloudMediaLibrary(
+            series: <MediaLibrarySeries>[show],
+            filters: const <MediaLibrarySourceFilter>[
+              MediaLibrarySourceFilter('all', '全部', null),
+            ],
+          ),
+          onPlayEpisode: (_, __) async {},
+          onRenameSeriesTitle: (series, title) async {
+            savedKey = series.key;
+            savedTitle = title;
+            return true;
+          },
+          observeLibrary: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('媒体操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('修改剧名'), findsOneWidget);
+    await tester.tap(find.text('修改剧名'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('media-category-rename-title')),
+      '自定义剧名',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await tester.pumpAndSettle();
+
+    expect(savedKey, show.key);
+    expect(savedTitle, '自定义剧名');
+    expect(find.text('剧名已更新'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
 

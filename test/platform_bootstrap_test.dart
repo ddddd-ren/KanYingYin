@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/platform/app_bootstrap.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/windows/windows_desktop_window_port.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 
 void main() {
   testWidgets('Windows 启动窗口可在设置、路由和网盘初始化前独立渲染', (tester) async {

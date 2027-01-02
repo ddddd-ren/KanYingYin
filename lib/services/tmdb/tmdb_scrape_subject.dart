@@ -1,6 +1,6 @@
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 
-const int currentTmdbRuleVersion = 5;
+const int currentTmdbRuleVersion = 6;
 
 enum TmdbMediaEvidence { movie, tv, unknown }
 

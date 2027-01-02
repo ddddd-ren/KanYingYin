@@ -42,6 +42,7 @@ class LocalPlaybackRequestBuilder {
             files: normalizedFiles,
           );
     final episodes = <LocalEpisode>[];
+    final subtitleSessions = <String?, LocalSubtitleScanSession>{};
     for (final file in files) {
       final info = _episodeParser.parse(file.parsePath);
       episodes.add(LocalEpisode(
@@ -51,8 +52,10 @@ class LocalPlaybackRequestBuilder {
         seasonNumber: info?.seasonNumber,
         episodeNumber: info?.episodeNumber,
         subtitlePath: autoLoadSubtitle
-            ? file.subtitlePath ?? await _findSubtitleForFile(file)
+            ? file.subtitlePath ??
+                await _findSubtitleForFile(file, sessions: subtitleSessions)
             : null,
+        subtitleSearchRoot: file.sourcePath,
       ));
     }
 
@@ -148,6 +151,7 @@ class LocalPlaybackRequestBuilder {
         parentLocation: MediaLocation.file(p.dirname(path)),
         name: name,
         title: title,
+        sourcePath: file['sourcePath'],
       ));
     }
 
@@ -269,9 +273,13 @@ class LocalPlaybackRequestBuilder {
     return left.location == right.location;
   }
 
-  Future<String?> _findSubtitleForFile(_PlaylistFile file) {
+  Future<String?> _findSubtitleForFile(_PlaylistFile file,
+      {Map<String?, LocalSubtitleScanSession>? sessions}) {
     if (file.location.isDocument) return Future<String?>.value(null);
-    return findSubtitlePath(file.path);
+    LocalSubtitleScanSession create() =>
+        LocalSubtitleScanSession(sourcePath: file.sourcePath);
+    return _subtitleMatcher.findForVideo(file.path,
+        scanSession: sessions?.putIfAbsent(file.sourcePath, create) ?? create());
   }
 
   _PlaylistFile _findCurrentFile(
@@ -312,6 +320,7 @@ class LocalPlaybackEntry {
     required this.name,
     this.title,
     this.subtitlePath,
+    this.sourcePath,
   });
 
   factory LocalPlaybackEntry.fromIndexItem(LocalMediaIndexItem item) {
@@ -321,6 +330,7 @@ class LocalPlaybackEntry {
       name: item.name,
       title: item.displayTitle,
       subtitlePath: item.subtitlePath,
+      sourcePath: item.sourcePath,
     );
   }
 
@@ -329,6 +339,7 @@ class LocalPlaybackEntry {
   final String name;
   final String? title;
   final String? subtitlePath;
+  final String? sourcePath;
 }
 
 class _PlaylistFile {
@@ -337,6 +348,7 @@ class _PlaylistFile {
   final String name;
   final String? title;
   final String? subtitlePath;
+  final String? sourcePath;
 
   const _PlaylistFile({
     required this.location,
@@ -344,6 +356,7 @@ class _PlaylistFile {
     required this.name,
     this.title,
     this.subtitlePath,
+    this.sourcePath,
   });
 
   factory _PlaylistFile.fromEntry(LocalPlaybackEntry entry) {
@@ -353,6 +366,7 @@ class _PlaylistFile {
       name: entry.name,
       title: entry.title,
       subtitlePath: entry.subtitlePath,
+      sourcePath: entry.sourcePath,
     );
   }
 

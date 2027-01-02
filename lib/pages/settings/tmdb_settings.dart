@@ -1,6 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/foundation.dart';
-import 'package:dio/dio.dart';
 import 'package:kanyingyin/features/settings/application/typed_settings.dart';
 import 'package:kanyingyin/features/settings/presentation/settings_presentation.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
@@ -8,6 +7,7 @@ import 'package:kanyingyin/services/tmdb/tmdb_api_key_provider.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_catalog_cache.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_credential_manager.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_error.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_credentials.dart';
@@ -202,20 +202,10 @@ class _TmdbSettingsPageState extends State<TmdbSettingsPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('TMDB 连接成功')),
       );
-    } on DioException catch (error) {
-      if (!mounted) return;
-      final invalidCredential = error.response?.statusCode == 401;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(invalidCredential
-              ? 'TMDB 凭据无效，请填写 v3 API Key 或 v4 读取访问令牌'
-              : 'TMDB 连接失败，请检查网络连接'),
-        ),
-      );
-    } catch (_) {
+    } on Object catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('TMDB 连接失败，请检查填写内容')),
+        SnackBar(content: Text(tmdbErrorMessage(error))),
       );
     } finally {
       if (mounted) setState(() => _testing = false);

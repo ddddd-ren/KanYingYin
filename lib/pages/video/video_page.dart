@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kanyingyin/pages/player/player_controller.dart';
 import 'package:kanyingyin/platform/android/android_system_ui_surface.dart';
@@ -26,6 +26,7 @@ import 'package:kanyingyin/pages/video/cloud_relay_status_presenter.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_transport.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_resolver.dart';
 import 'package:kanyingyin/features/player/presentation/player_exit_coordinator.dart';
+import 'package:kanyingyin/features/player/presentation/player_control_style.dart';
 import 'package:kanyingyin/features/player/application/player_back_policy.dart';
 import 'package:kanyingyin/features/tv/presentation/tv_episode_tile_surface.dart';
 import 'package:kanyingyin/features/library/application/media_technical_badges.dart';
@@ -55,6 +56,14 @@ class _VideoPageState extends State<VideoPage>
       GlobalKey<PlayerItemState>();
   final PlayerExitCoordinator _exitCoordinator = PlayerExitCoordinator();
   ReactionDisposer? _historyDisposer;
+  late final CloudPlaybackSessionToken? _session;
+  bool get _ownsSession =>
+      identical(_session, localVideoController.playbackSessionToken);
+  bool get _canLoad =>
+      mounted && !_exitCoordinator.exitRequested && _ownsSession;
+  var _episodeChange = 0;
+  int _requestedOffset = 0;
+  Future<void>? _pendingStop;
   CloudResourcesController? _cloudSourceController;
   late final MediaWatchStateRepository _watchStates = MediaWatchStateRepository(
       TypedSettingsPlayerBookmarkStorage(setting,
@@ -104,6 +113,7 @@ class _VideoPageState extends State<VideoPage>
       SettingBoxKey.playerDisableAnimations,
       defaultValue: false,
     );
+    _session = localVideoController.playbackSessionToken;
     localVideoController.activatePlayerLifecycle();
     localVideoController.showTabBody = true;
     currentRoad = localVideoController.currentRoad;
@@ -125,9 +135,11 @@ class _VideoPageState extends State<VideoPage>
       unawaited(_ensureCloudSourceTitles());
     }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!_canLoad) return;
       openTabBodyAnimated();
       try {
         await historyController.ensureLoaded();
+        if (!_canLoad || _episodeChange != 0) return;
         final key = localVideoController.currentPlaybackHistoryKey;
         var previous = key == null ? null : historyController.find(key);
         final target = localVideoController.currentCloudPlaybackTarget;
@@ -152,7 +164,8 @@ class _VideoPageState extends State<VideoPage>
               : error,
           stackTrace: stackTrace,
         );
-        if (mounted) {
+        if (_canLoad && _episodeChange == 0) {
+          localVideoController.loading = false;
           localVideoController.errorMessage =
               localVideoController.isCloudPlayback
                   ? cloudPlaybackErrorMessage(error)
@@ -183,8 +196,10 @@ class _VideoPageState extends State<VideoPage>
       AppLogger().d('释放动画失败', error: e);
     }
     try {
-      localVideoController.invalidatePlaybackOperations();
-      unawaited(playerController.dispose());
+      if (_ownsSession) {
+        localVideoController.invalidatePlaybackOperations();
+        unawaited(playerController.dispose());
+      }
     } catch (e) {
       AppLogger().e('LocalVideoController: failed to dispose playerController',
           error: e);
@@ -209,7 +224,7 @@ class _VideoPageState extends State<VideoPage>
   }
 
   void _refreshCloudSourceTitles() {
-    if (!mounted) return;
+    if (!_canLoad) return;
     final source = _cloudSourceController;
     if (source == null ||
         !localVideoController
@@ -241,19 +256,35 @@ class _VideoPageState extends State<VideoPage>
 
   Future<void> changeEpisode(int episode,
       {int currentRoad = 0, int offset = 0}) async {
+    if (!_canLoad) return;
+    final change = ++_episodeChange;
+    _requestedOffset = offset;
     final previousPlaybackIdentity = _relayPlaybackIdentity;
-    await _recordPlaybackHistory(forcePersist: true);
+    final history = _recordPlaybackHistory(forcePersist: true);
     clearPlayerLog();
-    localVideoController.loading = true;
-    localVideoController.errorMessage = null;
-    await playerController.stop();
-    if (!mounted) return;
+    // 先截取上一集的进度，停止期间新的选择立即作废旧请求，避免乱序播放。
+    final stop = _pendingStop ??=
+        playerController.stop().whenComplete(() => _pendingStop = null);
     await localVideoController.changeEpisode(episode,
-        currentRoad: currentRoad, offset: offset);
+        currentRoad: currentRoad,
+        offset: offset,
+        readyToPlay: Future.wait<void>([history, stop]));
+    if (!_canLoad || change != _episodeChange) return;
     if (_relayPlaybackIdentity != previousPlaybackIdentity) {
       _relayStatusDismissal.clear();
     }
-    if (mounted) setState(() {});
+    setState(() {});
+  }
+
+  void _retryEpisode() {
+    unawaited(changeEpisode(
+      localVideoController.currentEpisode,
+      currentRoad: localVideoController.currentRoad,
+      offset: localVideoController.loading ||
+              localVideoController.errorMessage != null
+          ? _requestedOffset
+          : 0,
+    ));
   }
 
   String get _relayPlaybackIdentity =>
@@ -261,7 +292,8 @@ class _VideoPageState extends State<VideoPage>
       'relay-session:${localVideoController.currentEpisode}:${localVideoController.currentRoad}';
 
   Future<void> _recordPlaybackHistory({bool forcePersist = false}) async {
-    if (!localVideoController.hasSession ||
+    if (!_ownsSession ||
+        !localVideoController.hasSession ||
         localVideoController.loading ||
         localVideoController.errorMessage != null) {
       return;
@@ -322,14 +354,18 @@ class _VideoPageState extends State<VideoPage>
                 receivedBytes: status.receivedBytes,
                 cachedBytes: status.cachedBytes,
                 bufferedDuration: status.bufferedDuration,
+                diagnostics: status.diagnostics,
                 message: status.message,
               )
             : status;
     return CloudRelayStatusPresenter.present(
       displayedStatus,
       totalBytes: localVideoController.relayTotalBytes,
-      continuousBuffer: playerController.cloudSubtitleSession.value?.route == null
-          ? null : playerController.buffer - playerController.currentPosition,
+      continuousBuffer: status.diagnostics != null
+          ? Duration(seconds: status.diagnostics!.buffer)
+          : playerController.cloudSubtitleSession.value?.route == null
+              ? null
+              : playerController.buffer - playerController.currentPosition,
       mediaDuration: playerController.duration > Duration.zero
           ? playerController.duration
           : null,
@@ -441,6 +477,7 @@ class _VideoPageState extends State<VideoPage>
     }
     if (!context.mounted) return;
     if (!_exitCoordinator.beginExit()) return;
+    if (_ownsSession) localVideoController.cancelPendingPlayback();
     AppLogger().i('VideoPage: route exit requested');
     Navigator.of(context).pop();
   }
@@ -616,13 +653,7 @@ class _VideoPageState extends State<VideoPage>
                                 FilledButton.icon(
                                   key: const ValueKey<String>(
                                       'video-playback-retry'),
-                                  onPressed: () => unawaited(
-                                    changeEpisode(
-                                      localVideoController.currentEpisode,
-                                      currentRoad:
-                                          localVideoController.currentRoad,
-                                    ),
-                                  ),
+                                  onPressed: _retryEpisode,
                                   icon: const Icon(Icons.refresh_rounded),
                                   label: const Text('重试播放'),
                                 ),
@@ -639,7 +670,9 @@ class _VideoPageState extends State<VideoPage>
                                 Text(
                                   relay?.text ??
                                       (localVideoController.loading
-                                          ? '视频资源解析中'
+                                          ? localVideoController.isCloudPlayback
+                                              ? '正在获取网盘播放地址…'
+                                              : '视频资源解析中'
                                           : '视频资源解析成功, 播放器加载中'),
                                   style: const TextStyle(color: Colors.white),
                                 ),
@@ -660,7 +693,7 @@ class _VideoPageState extends State<VideoPage>
                         children: [
                           IconButton(
                             tooltip: '返回',
-                            icon: const Icon(Icons.arrow_back,
+                            icon: const Icon(Icons.arrow_back_rounded,
                                 color: Colors.white),
                             onPressed: () => onBackPressed(context),
                           ),
@@ -669,13 +702,9 @@ class _VideoPageState extends State<VideoPage>
                                   child: SizedBox(height: 40))),
                           IconButton(
                             tooltip: '重新加载',
-                            icon: const Icon(Icons.refresh_outlined,
+                            icon: const Icon(Icons.refresh_rounded,
                                 color: Colors.white),
-                            onPressed: () {
-                              changeEpisode(localVideoController.currentEpisode,
-                                  currentRoad:
-                                      localVideoController.currentRoad);
-                            },
+                            onPressed: _retryEpisode,
                           ),
                           Visibility(
                             visible: MediaQuery.sizeOf(context).width >
@@ -710,7 +739,9 @@ class _VideoPageState extends State<VideoPage>
           ),
         ),
         Positioned.fill(
-          child: playerController.loading
+          child: playerController.loading ||
+                  localVideoController.loading ||
+                  localVideoController.errorMessage != null
               ? Container()
               : PlayerItem(
                   key: _playerItemKey,
@@ -808,14 +839,14 @@ class _VideoPageState extends State<VideoPage>
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          const Text(' 合集 '),
+          const Text(' 合集 ', style: TextStyle(fontWeight: FontWeight.w600)),
           Expanded(
             child: Text(
               localVideoController.title,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 12,
-                color: Theme.of(context).colorScheme.outline,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
           ),
@@ -845,7 +876,9 @@ class _VideoPageState extends State<VideoPage>
             },
             menuChildren: List<MenuItemButton>.generate(
               localVideoController.roadList.length,
-              (int i) => MenuItemButton(
+              (int i) => PlayerControlStyle.menuChoice(
+                context,
+                selected: i == currentRoad,
                 onPressed: () {
                   setState(() {
                     currentRoad = i;
@@ -931,7 +964,7 @@ class _VideoPageState extends State<VideoPage>
     bool isCurrent,
   ) async {
     if (isCurrent) return;
-    AppLogger().i('LocalVideoController: video path is ${item.url}');
+    AppLogger().i('LocalVideoController: episode selected index=${item.index}');
     closeTabBodyAnimated();
     await changeEpisode(item.index, currentRoad: currentRoad);
   }
@@ -963,7 +996,7 @@ class _VideoPageState extends State<VideoPage>
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 12,
-                        color: colorScheme.outline,
+                        color: colorScheme.onSurfaceVariant,
                       ),
                     ),
             ),
@@ -977,8 +1010,8 @@ class _VideoPageState extends State<VideoPage>
                   item.title,
                   softWrap: true,
                   style: TextStyle(
-                    fontSize: 13,
-                    height: 1.35,
+                    fontSize: 14,
+                    height: 1.4,
                     color: titleColor,
                     fontWeight: isCurrent ? FontWeight.w600 : FontWeight.normal,
                   ),
@@ -997,9 +1030,9 @@ class _VideoPageState extends State<VideoPage>
       margin: const EdgeInsets.only(bottom: 6),
       child: Material(
         color: isCurrent
-            ? colorScheme.primaryContainer.withValues(alpha: 0.35)
-            : colorScheme.onInverseSurface,
-        borderRadius: BorderRadius.circular(6),
+            ? colorScheme.primary.withValues(alpha: 0.14)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.hardEdge,
         child: isTv
             ? content

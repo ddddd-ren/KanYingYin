@@ -1,5 +1,8 @@
 import 'package:kanyingyin/features/library/application/media_library_query.dart';
 import 'package:kanyingyin/modules/local/local_file_item.dart';
+import 'package:kanyingyin/modules/media/media_name_analysis.dart';
+import 'package:kanyingyin/services/media_directory_analyzer.dart';
+import 'package:kanyingyin/services/media_name_analyzer.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_episode_title_resolver.dart';
 import 'package:path/path.dart' as p;
 
@@ -7,10 +10,14 @@ class LocalSeriesGrouper {
   const LocalSeriesGrouper();
 
   List<LocalVideoGroup> group(Iterable<LocalFileItem> items) {
+    final videos = items.where((item) => item.isVideo).toList(growable: false);
+    final entries = const MediaDirectoryAnalyzer().analyze(
+      videos.where((item) => item.location.isFile).map((item) => item.path),
+    );
     final buckets = <_SeriesBucket>[];
     final byIdentity = <String?, List<_SeriesBucket>>{};
-    for (final item in items.where((item) => item.isVideo)) {
-      var descriptor = _SeriesDescriptor.fromItem(item);
+    for (final item in videos) {
+      var descriptor = _SeriesDescriptor.fromItem(item, entries[item.path]);
       var candidates = buckets;
       final identity = descriptor.tmdbIdentity;
       if (identity != null) {
@@ -43,13 +50,22 @@ class LocalSeriesGrouper {
       }
     }
 
+    final yearsByTitle = <String, Set<int?>>{};
+    for (final bucket in buckets) {
+      (yearsByTitle[bucket.displayTitle.toLowerCase()] ??= {})
+          .add(bucket.descriptor.year);
+    }
     return buckets.map((bucket) {
       final episodes = bucket.items;
       final sorted = List<LocalFileItem>.of(episodes)..sort(_compareEpisodes);
+      final year = bucket.descriptor.year;
+      final distinguishYear = year != null &&
+          !bucket.descriptor.hasTitleOverride &&
+          yearsByTitle[bucket.displayTitle.toLowerCase()]!.length > 1;
       return LocalVideoGroup(
         episodes: sorted,
-        titleOverride: bucket.displayTitle,
-        searchTitleOverride: bucket.baseTitle,
+        titleOverride: distinguishYear ? '${bucket.displayTitle} ($year)' : bucket.displayTitle,
+        searchTitleOverride: distinguishYear ? '${bucket.baseTitle} ($year)' : bucket.baseTitle,
       );
     }).toList(growable: false);
   }
@@ -68,9 +84,12 @@ class LocalSeriesGrouper {
           bucket.tmdbIdentity != descriptor.tmdbIdentity) {
         continue;
       }
+      if (known.year != descriptor.year) continue;
+      final related = descriptor.collectionKey.endsWith('movie')
+          ? _isRelatedTitle(known.key, descriptor.key)
+          : _isVariantKey(known.key, descriptor.key);
       if (known.key == descriptor.key ||
-          _isRelatedTitle(known.key, descriptor.key) ||
-          _isRelatedTitle(descriptor.key, known.key)) {
+          known.collectionKey != descriptor.collectionKey && related) {
         if (known.baseTitle.length <= descriptor.baseTitle.length) {
           return descriptor.withBase(known);
         }
@@ -118,11 +137,10 @@ class LocalSeriesGrouper {
       return left.baseTitle == right.baseTitle &&
           left.collectionKey == right.collectionKey;
     }
-    if (left.collectionKey != right.collectionKey) return false;
-    if (left.directoryKey == right.directoryKey) return true;
-    if (left.key == right.key) return true;
-    if (_isVariantKey(left.key, right.key)) return true;
-    return _isVariantKey(right.key, left.key);
+    // 同级目录可以是多部作品的容器。没有明确匹配或人工改名时，作品名和年份都要相同。
+    return left.year == right.year &&
+        left.collectionKey == right.collectionKey &&
+        left.key == right.key;
   }
 
   // 同名目录不是作品身份证据。未匹配文件只能在原目录内沿用已核实的作品。
@@ -382,6 +400,7 @@ class _SeriesDescriptor {
     required this.collectionLabel,
     required this.hasTitleOverride,
     required this.tmdbIdentity,
+    required this.year,
   });
 
   final String baseTitle;
@@ -391,25 +410,33 @@ class _SeriesDescriptor {
   final String collectionLabel;
   final bool hasTitleOverride;
   final String? tmdbIdentity;
+  final int? year;
 
   String get displayTitle => hasTitleOverride || collectionLabel.isEmpty
       ? baseTitle
       : '$baseTitle $collectionLabel'.trim();
 
-  factory _SeriesDescriptor.fromItem(LocalFileItem item) {
-    final rawTitle = _sourceTitle(item);
+  factory _SeriesDescriptor.fromItem(LocalFileItem item, MediaDirectoryEntry? entry) {
+    final rawTitle = _sourceTitle(item, entry);
     final override = item.seriesTitleOverride?.trim();
     final hasTitleOverride = override != null && override.isNotEmpty;
-    final baseTitle = !hasTitleOverride ? _displayTitle(rawTitle) : override;
-    final collection = _CollectionDescriptor.fromItem(item, rawTitle);
+    final collection = _CollectionDescriptor.fromItem(item, rawTitle, entry);
+    final stripped = _stripCollectionMarkers(
+      rawTitle,
+      stripYear: entry?.year != null,
+      stripSequelNumber: collection.key.startsWith('sequel') ||
+          item.episodeInfo?.seasonNumber != null,
+    );
+    final baseTitle = stripped.isEmpty ? rawTitle.trim() : stripped;
     return _SeriesDescriptor(
-      baseTitle: baseTitle,
-      key: _keyTitle(rawTitle),
+      baseTitle: hasTitleOverride ? override : baseTitle,
+      key: _keyTitle(baseTitle),
       directoryKey: p.normalize(p.dirname(item.path)).toLowerCase(),
       collectionKey: collection.key,
       collectionLabel: collection.label,
       hasTitleOverride: hasTitleOverride,
       tmdbIdentity: item.tmdbIdentity,
+      year: entry?.year,
     );
   }
 
@@ -421,16 +448,36 @@ class _SeriesDescriptor {
       collectionKey: collectionKey,
       collectionLabel: collectionLabel,
       hasTitleOverride: other.hasTitleOverride,
-      tmdbIdentity: other.tmdbIdentity ?? tmdbIdentity,
+      tmdbIdentity: tmdbIdentity,
+      year: year,
     );
   }
 
-  static String _sourceTitle(LocalFileItem item) {
+  static String _sourceTitle(LocalFileItem item, MediaDirectoryEntry? entry) {
     final seriesName = item.episodeInfo?.seriesName.trim();
+    if (entry != null && item.tmdbIdentity == null && entry.isEpisode &&
+        entry.analysis.titleCandidates.isNotEmpty &&
+        (seriesName == null || _keyTitle(seriesName) != _keyTitle(entry.title))) {
+      return entry.title;
+    }
     if (seriesName != null && seriesName.isNotEmpty) {
-      return seriesName;
+      return seriesName.replaceFirst(RegExp(r'\s*最[终終]章$'), '');
     }
     final parentName = _seriesTitleFromDirectory(item.path);
+    if (entry != null && entry.title.isNotEmpty) {
+      if (entry.contentHint == MediaContentHint.movie &&
+          _isCollectionDirectory(p.basename(p.dirname(item.path)))) {
+        return parentName;
+      }
+      if (entry.isCandidate && entry.analysis.isCandidate) {
+        if (entry.year != null && parentName.contains('${entry.year}')) {
+          return parentName;
+        }
+        return const MediaNameAnalyzer().standaloneTitles(entry.analysis).firstOrNull ??
+            entry.title;
+      }
+      return entry.title;
+    }
     if (parentName.isNotEmpty) return parentName;
     return p.basenameWithoutExtension(item.name);
   }
@@ -479,22 +526,8 @@ class _SeriesDescriptor {
     return markerNames.contains(normalized);
   }
 
-  static String _displayTitle(String value) {
-    final stripped = _stripCollectionMarkers(
-      value,
-      stripYear: true,
-      stripSequelNumber: true,
-    );
-    return stripped.isEmpty ? value.trim() : stripped;
-  }
-
   static String _keyTitle(String value) {
-    final stripped = _stripCollectionMarkers(
-      value,
-      stripYear: true,
-      stripSequelNumber: true,
-    );
-    final normalized = stripped
+    final normalized = value
         .trim()
         .toLowerCase()
         .replaceAll(RegExp(r'[\s._\-:：·!！?？,，、~～]+'), '');
@@ -622,14 +655,28 @@ class _CollectionDescriptor {
   factory _CollectionDescriptor.fromItem(
     LocalFileItem item,
     String rawTitle,
+    MediaDirectoryEntry? entry,
   ) {
     final season = item.episodeInfo?.seasonNumber ??
-        _seasonFromText('${p.dirname(item.path)} $rawTitle ${item.name}');
+        entry?.analysis.seasonNumber ??
+        entry?.folderSeasonNumber ??
+        _seasonFromText(rawTitle);
     if (season == 0) {
       return const _CollectionDescriptor(key: 's0', label: '特别篇');
     }
-    final source = '$rawTitle ${p.basename(p.dirname(item.path))} ${item.name}';
-    final type = _typeFromText(source);
+    // 仅专用附篇目录可影响内容类型，不能从“TV全集+OVA”等合集名推断每个文件。
+    final parent = p.basename(p.dirname(item.path));
+    final source = _SeriesDescriptor._isCollectionDirectory(parent)
+        ? '$rawTitle $parent ${item.name}'
+        : '$rawTitle ${item.name}';
+    final type = switch (entry?.contentHint) {
+      MediaContentHint.extra => const _CollectionType('extra', '花絮'),
+      MediaContentHint.special => const _CollectionType('special', '特别篇'),
+      MediaContentHint.ova => const _CollectionType('ova', 'OVA'),
+      MediaContentHint.oad => const _CollectionType('oad', 'OAD'),
+      MediaContentHint.movie => const _CollectionType('movie', '剧场版'),
+      _ => _typeFromText(source),
+    };
     if (type != null) {
       final seasonKey = season == null || season <= 0 ? '' : 's$season-';
       final seasonLabel = season == null || season <= 0
@@ -646,7 +693,7 @@ class _CollectionDescriptor {
         label: 'S${season.toString().padLeft(2, '0')}',
       );
     }
-    final sequel = _trailingSequelNumber(rawTitle);
+    final sequel = item.episodeInfo == null ? null : _trailingSequelNumber(rawTitle);
     if (sequel != null) {
       return _CollectionDescriptor(key: 'sequel$sequel', label: '$sequel');
     }
@@ -685,7 +732,7 @@ class _CollectionDescriptor {
   }
 
   static int? _trailingSequelNumber(String value) {
-    final match = RegExp(r'[\s._\-]*(\d{1,2})$').firstMatch(value.trim());
+    final match = RegExp(r'(?<!\d)(\d{1,2})$').firstMatch(value.trim());
     if (match == null) return null;
     return int.tryParse(match.group(1)!);
   }

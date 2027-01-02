@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/features/episode_matching/application/cloud_episode_match_service.dart';
 import 'package:kanyingyin/features/episode_matching/application/manual_episode_match_controller.dart';
@@ -749,7 +749,10 @@ void main() {
       for (final value in ['01-02', '20', '4K', '2026', ''])
         TmdbEpisodeSource(id: value, path: _fourthPath(value)),
     ]);
-    expect(invalid.values.any((d) => d.matched), isFalse);
+    for (final entry in invalid.entries) {
+      expect(entry.value.matched, isFalse,
+          reason: '${entry.key} 不应匹配为第 ${entry.value.episodeNumber} 集，${entry.value.reason}');
+    }
   });
 
   test('多个分组指向不同集、分组缺项或 ID 错误时保留待确认', () {

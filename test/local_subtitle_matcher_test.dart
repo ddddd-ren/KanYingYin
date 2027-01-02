@@ -4,8 +4,78 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/modules/local/media_location.dart';
 import 'package:kanyingyin/services/local_media_entry_provider.dart';
 import 'package:kanyingyin/services/local_subtitle_matcher.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
+  test('蓝光原盘按作品名和片段名找字幕，优先使用同目录精确同名文件', () async {
+    final root = await Directory.systemTemp.createTemp('subtitle_disc_');
+    addTearDown(() => root.delete(recursive: true));
+    final work = p.join(root.path, '流浪地球.2019.UHD.BluRay');
+    final stream = p.join(work, 'bDmV', 'StReAm');
+    final video = p.join(stream, '00042.m2ts');
+    final named = p.join(work, '中文字幕', '流浪地球.zh-Hans.sup');
+    final fragment = p.join(work, 'bDmV', '00042.chs.ass');
+    final direct = p.join(stream, '00042.srt');
+    for (final path in [
+      video,
+      named,
+      p.join(work, '字幕', '另一部电影.chs.sup'),
+      p.join(work, '字幕', '00043.srt'),
+      p.join(root.path, '00042.srt'),
+    ]) {
+      await File(path).create(recursive: true);
+    }
+    final matcher = LocalSubtitleMatcher();
+    expect(await matcher.findForVideo(video), named);
+    await File(fragment).create();
+    expect(await matcher.findForVideo(video), fragment);
+    await File(direct).create();
+    expect(await matcher.findAllForVideo(video), [direct, fragment, named]);
+  });
+
+  test('上级目录只收同名字幕，普通电影支持语言后缀且不会串到同集其它作品', () async {
+    final root = await Directory.systemTemp.createTemp('subtitle_parent_');
+    addTearDown(() => root.delete(recursive: true));
+    final dir = p.join(root.path, 'Videos');
+    final movie = p.join(dir, 'A Movie.mkv');
+    final episode = p.join(dir, '节目 S01E01.mkv');
+    final subtitle = p.join(root.path, 'Subs', 'A.Movie.zh-CN.srt');
+    for (final path in [
+      movie,
+      episode,
+      subtitle,
+      p.join(root.path, '别的节目 S01E01.chs.ass'),
+    ]) {
+      await File(path).create(recursive: true);
+    }
+    final matcher = LocalSubtitleMatcher();
+    expect(await matcher.findForVideo(movie), subtitle);
+    expect(await matcher.findForVideo(episode), isNull);
+    expect(await matcher.findAllForVideo(episode), isEmpty);
+    final other = await File(p.join(dir, '别的节目 S01E01.ass')).create();
+    expect(await matcher.findForVideo(episode), isNull);
+    expect(await matcher.findAllForVideo(episode), [other.path]);
+    final same = await File(p.join(dir, 'A Movie.chs.ass')).create();
+    expect(await matcher.findForVideo(movie), same.path);
+  });
+
+  test('电影压制版按作品名匹配上级字幕，其他年份的版本不自动加载', () async {
+    final root = await Directory.systemTemp.createTemp('subtitle_release_');
+    addTearDown(() => root.delete(recursive: true));
+    final video = p.join(root.path, '影片', 'Solaris.1972.1080p.BluRay.mkv');
+    final sub = p.join(root.path, 'Solaris.chs.srt');
+    for (final path in [
+      video,
+      sub,
+      p.join(root.path, 'Solaris.2002.zh.srt'),
+    ]) {
+      await File(path).create(recursive: true);
+    }
+    final matcher = LocalSubtitleMatcher();
+    expect(await matcher.findAllForVideo(video), [sub]);
+    expect(await matcher.findForVideo(video), sub);
+  });
+
   test('扫描会话复用目录候选且不影响实时读取和后续会话', () async {
     final dir = await Directory.systemTemp.createTemp('subtitle_session_');
     addTearDown(() => dir.delete(recursive: true));

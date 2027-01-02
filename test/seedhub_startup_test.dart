@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/features/resource_search/seedhub.dart';
 import 'package:kanyingyin/pages/cloud/resource_search/seedhub_surface.dart';

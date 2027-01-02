@@ -1,4 +1,5 @@
 import 'package:kanyingyin/modules/cloud/cloud_episode_match_rule.dart';
+import 'package:kanyingyin/repositories/cloud_match_write.dart';
 import 'package:kanyingyin/utils/storage.dart';
 import 'package:synchronized/synchronized.dart';
 
@@ -100,23 +101,48 @@ final class CloudEpisodeMatchRuleRepository {
     required Set<String> targetKeys,
     required Iterable<CloudEpisodeMatchRule> replacements,
     Map<String, CloudEpisodeMatchRule>? expectedRules,
+    Set<String> verifyKeys = const {},
+    Future<void> Function()? commit,
   }) {
     return _lock.synchronized(() async {
-      final current = await _getAll();
+      final original = await _storage.read();
+      final byKey = <String, CloudEpisodeMatchRule>{};
+      final next = <Map<String, Object?>>[];
+      for (final json in original) {
+        try {
+          final rule = CloudEpisodeMatchRule.fromJson(json);
+          byKey[rule.stableKey] = rule;
+          if (targetKeys.contains(rule.stableKey)) continue;
+        } on Object {
+          // 局部更新不能顺便清除暂时无法读取的其他规则。
+        }
+        next.add(json);
+      }
       if (expectedRules != null) {
-        final byKey = {for (final rule in current) rule.stableKey: rule};
-        if (targetKeys.any((key) => byKey[key] != expectedRules[key])) {
+        if ({...targetKeys, ...verifyKeys}
+            .any((key) => byKey[key] != expectedRules[key])) {
           throw StateError('手动匹配规则已变化，请重新打开剧集匹配');
         }
       }
-      final next = current
-          .where((rule) => !targetKeys.contains(rule.stableKey))
-          .toList();
+      final seen = <String>{};
       for (final replacement in replacements) {
-        next.removeWhere((rule) => rule.stableKey == replacement.stableKey);
-        next.add(replacement);
+        if (!targetKeys.contains(replacement.stableKey) ||
+            !seen.add(replacement.stableKey)) {
+          throw StateError('匹配规则重复或超出所选文件范围');
+        }
+        next.add(replacement.toJson());
       }
-      await _write(next);
+      if (targetKeys.isEmpty || sameCloudValue(original, next)) {
+        await commit?.call();
+        return;
+      }
+      await writeCloudMatch(
+        read: _storage.read,
+        write: _storage.write,
+        original: original,
+        updated: next,
+        commit: commit,
+      );
     });
   }
 
@@ -132,9 +158,4 @@ final class CloudEpisodeMatchRuleRepository {
     return result;
   }
 
-  Future<void> _write(List<CloudEpisodeMatchRule> rules) {
-    return _storage.write(
-      rules.map((rule) => rule.toJson()).toList(growable: false),
-    );
-  }
 }

@@ -26,6 +26,7 @@ abstract final class CloudEpisodeBinding {
 
   /// 旧目录中可能同时有电影和正剧。补全缺失资料时也要核对类型。
   static bool canInherit(CloudMediaIndexItem item, TmdbMetadata metadata) =>
+      !item.episodeLinkExcluded &&
       (item.tmdbId == null || item.tmdbId == metadata.id) &&
       _sameType(item, metadata);
 
@@ -89,6 +90,43 @@ abstract final class CloudEpisodeBinding {
       posterCachePath: poster.cachePath,
     );
     return movie ? result.asMovie() : result;
+  }
+
+  /// 已由联动规划器核对过实际季度目录的集号，不再按文件名二次推断。
+  static CloudMediaIndexItem linkedEpisode(
+    CloudMediaIndexItem file,
+    TmdbMetadata metadata, {
+    required int seasonNumber,
+    required int episodeNumber,
+    required bool manual,
+    CloudWorkTmdbRecord? work,
+  }) {
+    final episode = metadata.seasons
+        .where((season) => season.seasonNumber == seasonNumber)
+        .single.episodes
+        .where((episode) => episode.episodeNumber == episodeNumber).single;
+    final title = work?.effectiveTitle(metadata.title) ?? metadata.title;
+    final mapped = file.withEpisodeMapping(
+      seasonNumber: seasonNumber,
+      episodeNumber: episodeNumber,
+      tmdbId: metadata.id,
+      keepOriginal: false,
+      manualEpisodeOverride: manual,
+      workKey: work?.workKey,
+      workRootId: work?.workRootId,
+      workRootPath: work?.workRootPath,
+    ).copyWith(
+      recognitionVersion: CloudMediaIndexItem.currentRecognitionVersion,
+      seriesName: title,
+      displayName: const TmdbEpisodeTitleResolver().resolveWithExtension(
+        seriesTitle: title,
+        seasonNumber: seasonNumber,
+        episodeNumber: episodeNumber,
+        episodeName: episode.name,
+        originalFileName: file.remoteName,
+      ),
+    );
+    return withMetadata(mapped, metadata, work?.posterCachePath);
   }
 
   static void checkWorkCatalog(CloudWorkIdentity work, TmdbMetadata metadata) {
@@ -178,6 +216,7 @@ abstract final class CloudEpisodeBinding {
     final batches = <(String, String, String, String), List<int>>{};
     for (var i = 0; i < result.length; i++) {
       final item = result[i];
+      if (item.episodeLinkExcluded) continue;
       if (item.tmdbId != null && item.tmdbId != metadata.id) continue;
       final directory = p.posix.dirname(
           CloudSeriesIdentityResolver.normalizeRemotePath(item.remotePath));
@@ -247,6 +286,7 @@ abstract final class CloudEpisodeBinding {
     final eligible = <CloudMediaIndexItem>[];
     for (var index = 0; index < items.length; index++) {
       final item = items[index];
+      if (item.episodeLinkExcluded) continue;
       if (imageEdit != null) {
         // 剧照只保存在季集资料中，季度海报不可改动其他季的图片。
         final changePoster = imageEdit.kind == TmdbImageKind.poster;

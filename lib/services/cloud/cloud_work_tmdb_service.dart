@@ -175,6 +175,9 @@ class CloudWorkTmdbService {
     checkCurrent(await _repository.get(work.workKey));
     final ranked = search.ranked;
     if (ranked.candidates.isEmpty) {
+      if (search.assistFailed) {
+        return const CloudWorkTmdbOutcome(candidates: []);
+      }
       await _repository.update(work.workKey, (current) {
         checkCurrent(current);
         return CloudWorkTmdbRecord.unmatched(

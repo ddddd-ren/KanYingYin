@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/platform/app_bootstrap.dart';
 import 'package:kanyingyin/theme/app_theme.dart';
 import 'package:kanyingyin/utils/app_identity.dart';

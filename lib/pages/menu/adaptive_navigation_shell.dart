@@ -1,15 +1,37 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/services.dart';
 import 'package:kanyingyin/bean/widget/glass_surface.dart';
 import 'package:kanyingyin/features/tv/presentation/tv_focus_surface.dart';
 import 'package:kanyingyin/pages/navigation/navigation_config.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
+import 'package:kanyingyin/theme/desktop_controls.dart';
+import 'package:kanyingyin/utils/constants.dart';
 
 const double compactNavigationBreakpoint = 640;
 const double expandedSidebarBreakpoint = 960;
 
 typedef NavigationWrapper = Widget Function(Widget child);
+
+// 只改变侧栏的展示顺序，路由和启动页始终使用原始索引。
+const _sidebarGroups = [
+  ['/my-library', '/history'],
+  ['/movies', '/tv-series', '/anime', '/variety'],
+  ['/local', '/cloud', '/resource-search'],
+];
+
+List<int> _sidebarOrder(List<NavigationDestinationConfig> destinations) {
+  final remaining = {
+    for (final (index, item) in destinations.indexed)
+      if (item.path != '/my') item.path: index,
+  };
+  return [
+    for (final group in _sidebarGroups)
+      for (final path in group)
+        if (remaining.remove(path) case final index?) index,
+    ...remaining.values,
+  ];
+}
 
 /// 按窗口宽度切换桌面侧栏、紧凑侧栏和底部导航。
 class AdaptiveNavigationShell extends StatelessWidget {
@@ -238,26 +260,35 @@ class AdaptiveNavigationShell extends StatelessWidget {
     required bool isAndroidTv,
   }) {
     final colors = Theme.of(context).colorScheme;
-    final primaryDestinations =
-        destinations.take(destinations.length - 1).toList();
-    final selectedPrimaryIndex =
-        selectedIndex < primaryDestinations.length ? selectedIndex : null;
+    final settingsIndex = destinations.indexWhere((item) => item.path == '/my');
+    final order = isAndroidTv
+        ? [
+            for (final i in destinations.asMap().keys)
+              if (i != settingsIndex) i
+          ]
+        : _sidebarOrder(destinations);
+    final selectedPrimaryIndex = order.indexOf(selectedIndex);
     final navigation = expanded
         ? _ExpandedSidebar(
             key: const ValueKey<String>('desktop-sidebar-expanded'),
             selectedIndex: selectedIndex,
             destinations: destinations,
+            order: order,
+            settingsIndex: settingsIndex,
+            grouped: !isAndroidTv,
             onDestinationSelected: onDestinationSelected,
             onThemeModeChanged: onThemeModeChanged,
           )
         : _CompactSidebar(
             key: const ValueKey<String>('desktop-sidebar-compact'),
-            selectedIndex: selectedPrimaryIndex,
-            destinations: primaryDestinations,
-            onDestinationSelected: onDestinationSelected,
-            onSettingsPressed: () => onDestinationSelected(
-              destinations.length - 1,
-            ),
+            selectedIndex:
+                selectedPrimaryIndex < 0 ? null : selectedPrimaryIndex,
+            destinations: [for (final index in order) destinations[index]],
+            onDestinationSelected: (index) =>
+                onDestinationSelected(order[index]),
+            onSettingsPressed: settingsIndex < 0
+                ? null
+                : () => onDestinationSelected(settingsIndex),
             onThemeModeChanged: onThemeModeChanged,
           );
     final wrappedNavigation = navigationWrapper?.call(navigation) ?? navigation;
@@ -269,18 +300,10 @@ class AdaptiveNavigationShell extends StatelessWidget {
       key: const ValueKey<String>('tv-content-focus-group'),
       child: content,
     );
-    final contentSurface = Padding(
-      padding: const EdgeInsets.only(right: 8, bottom: 8),
-      child: GlassSurface(
-        key: const ValueKey<String>('navigation-content-surface'),
-        borderRadius: BorderRadius.circular(12),
-        blurSigma: 14,
-        color: colors.surface.withValues(alpha: 0.66),
-        border: Border.all(
-          color: colors.outlineVariant.withValues(alpha: 0.45),
-        ),
-        child: contentGroup,
-      ),
+    final contentSurface = ColoredBox(
+      key: const ValueKey<String>('navigation-content-surface'),
+      color: Theme.of(context).scaffoldBackgroundColor,
+      child: contentGroup,
     );
     return Scaffold(
       backgroundColor: colors.surfaceContainerLowest,
@@ -492,47 +515,53 @@ class _CompactSidebar extends StatelessWidget {
   final int? selectedIndex;
   final List<NavigationDestinationConfig> destinations;
   final ValueChanged<int> onDestinationSelected;
-  final VoidCallback onSettingsPressed;
+  final VoidCallback? onSettingsPressed;
   final ValueChanged<ThemeMode>? onThemeModeChanged;
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      width: 88,
-      child: Stack(
-        children: [
-          Padding(
-              padding: const EdgeInsets.only(bottom: 104),
-              child: NavigationRail(
-                scrollable: true,
-                selectedIndex: selectedIndex,
-                labelType: NavigationRailLabelType.none,
-                groupAlignment: -0.72,
-                leading: const Padding(
-                  padding: EdgeInsets.only(top: 10, bottom: 18),
-                  child: Icon(Icons.play_circle_fill_rounded, size: 30),
-                ),
-                onDestinationSelected: onDestinationSelected,
-                destinations: [
-                  for (final item in destinations)
-                    NavigationRailDestination(
-                      selectedIcon: Icon(item.selectedIcon),
-                      icon: Icon(item.icon),
-                      label: Text(item.label),
+      width: DesktopControls.extent(context) * 2 + 8,
+      child: Material(
+          color: Theme.of(context).colorScheme.surfaceContainerLow,
+          child: Stack(
+            alignment: Alignment.topCenter,
+            children: [
+              Padding(
+                  padding: const EdgeInsets.only(bottom: 104),
+                  child: NavigationRail(
+                    scrollable: true,
+                    selectedIndex: selectedIndex,
+                    labelType: NavigationRailLabelType.none,
+                    groupAlignment: -0.72,
+                    leading: Padding(
+                      padding: EdgeInsets.only(top: 10, bottom: 18),
+                      child: Icon(Icons.play_circle_fill_rounded,
+                          size: 30,
+                          color: Theme.of(context).colorScheme.primary),
                     ),
-                ],
-              )),
-          Positioned(
-            left: 4,
-            right: 4,
-            bottom: 12,
-            child: _CompactSidebarTools(
-              onSettingsPressed: onSettingsPressed,
-              onThemeModeChanged: onThemeModeChanged,
-            ),
-          ),
-        ],
-      ),
+                    onDestinationSelected: onDestinationSelected,
+                    destinations: [
+                      for (final item in destinations)
+                        NavigationRailDestination(
+                          selectedIcon: Icon(item.selectedIcon),
+                          icon: Tooltip(
+                              message: item.label, child: Icon(item.icon)),
+                          label: Text(item.label),
+                        ),
+                    ],
+                  )),
+              Positioned(
+                left: 4,
+                right: 4,
+                bottom: 12,
+                child: _CompactSidebarTools(
+                  onSettingsPressed: onSettingsPressed,
+                  onThemeModeChanged: onThemeModeChanged,
+                ),
+              ),
+            ],
+          )),
     );
   }
 }
@@ -542,45 +571,58 @@ class _ExpandedSidebar extends StatelessWidget {
     super.key,
     required this.selectedIndex,
     required this.destinations,
+    required this.order,
+    required this.settingsIndex,
+    required this.grouped,
     required this.onDestinationSelected,
     this.onThemeModeChanged,
   });
 
   final int selectedIndex;
   final List<NavigationDestinationConfig> destinations;
+  final List<int> order;
+  final int settingsIndex;
+  final bool grouped;
   final ValueChanged<int> onDestinationSelected;
   final ValueChanged<ThemeMode>? onThemeModeChanged;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final primaryDestinations = destinations.take(destinations.length - 1);
-    final utilityIndex = destinations.length - 1;
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final utilityIndex = settingsIndex;
+    int groupOf(int index) => _sidebarGroups
+        .indexWhere((group) => group.contains(destinations[index].path));
     return SizedBox(
-      width: 216,
-      child: GlassSurface(
-        borderRadius: BorderRadius.circular(14),
-        blurSigma: 16,
-        color: colors.surfaceContainerLowest.withValues(alpha: 0.76),
-        border: Border.all(
-          color: colors.outlineVariant.withValues(alpha: 0.24),
+      width: (184 + 84 * (scale - 1)).clamp(184.0, 252.0),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: colors.surfaceContainerLow,
+          border: Border(
+              right: BorderSide(
+            color: colors.outlineVariant.withValues(alpha: 0.40),
+          )),
         ),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+          padding: const EdgeInsets.fromLTRB(10, 12, 10, 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(12, 4, 12, 18),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 4, 6, 24),
                 child: Row(
                   children: [
-                    Icon(Icons.play_circle_fill_rounded, size: 30),
-                    SizedBox(width: 10),
-                    Text(
+                    Icon(Icons.play_circle_fill_rounded,
+                        size: 34, color: colors.primary),
+                    const SizedBox(width: 10),
+                    const Flexible(
+                        child: Text(
                       '看影音',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style:
-                          TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-                    ),
+                          TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+                    )),
                   ],
                 ),
               ),
@@ -590,15 +632,17 @@ class _ExpandedSidebar extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      for (var index = 0;
-                          index < primaryDestinations.length;
-                          index++) ...[
+                      for (final (position, index) in order.indexed) ...[
+                        if (grouped &&
+                            position > 0 &&
+                            groupOf(index) != groupOf(order[position - 1]))
+                          const Divider(height: 25, indent: 10, endIndent: 10),
                         _SidebarDestination(
                           destination: destinations[index],
                           selected: selectedIndex == index,
                           onTap: () => onDestinationSelected(index),
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 2),
                       ],
                     ],
                   ),
@@ -634,7 +678,7 @@ class _CompactSidebarTools extends StatelessWidget {
     this.onThemeModeChanged,
   });
 
-  final VoidCallback onSettingsPressed;
+  final VoidCallback? onSettingsPressed;
   final ValueChanged<ThemeMode>? onThemeModeChanged;
 
   @override
@@ -643,17 +687,13 @@ class _CompactSidebarTools extends StatelessWidget {
       key: const ValueKey<String>('desktop-sidebar-compact-tools'),
       mainAxisSize: MainAxisSize.min,
       children: [
-        IconButton(
+        DesktopIconButton(
           tooltip: '设置',
           onPressed: onSettingsPressed,
-          padding: EdgeInsets.zero,
-          visualDensity: VisualDensity.compact,
-          constraints: const BoxConstraints.tightFor(width: 32, height: 40),
-          icon: const Icon(Icons.settings_outlined, size: 20),
+          icon: Icons.settings_outlined,
         ),
         _ThemeModeButton(
           onChanged: onThemeModeChanged,
-          compact: true,
         ),
       ],
     );
@@ -661,30 +701,19 @@ class _CompactSidebarTools extends StatelessWidget {
 }
 
 class _ThemeModeButton extends StatelessWidget {
-  const _ThemeModeButton({this.onChanged, this.compact = false});
+  const _ThemeModeButton({this.onChanged});
 
   final ValueChanged<ThemeMode>? onChanged;
-  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    return IconButton(
+    return DesktopIconButton(
       tooltip: dark ? '切换浅色模式' : '切换深色模式',
-      padding: compact ? EdgeInsets.zero : null,
-      visualDensity: compact ? VisualDensity.compact : null,
-      constraints:
-          compact ? const BoxConstraints.tightFor(width: 32, height: 40) : null,
-      onPressed: () {
-        final next = dark ? ThemeMode.light : ThemeMode.dark;
-        if (onChanged != null) {
-          onChanged!(next);
-        }
-      },
-      icon: Icon(
-        dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
-        size: compact ? 20 : null,
-      ),
+      onPressed: onChanged == null
+          ? null
+          : () => onChanged!(dark ? ThemeMode.light : ThemeMode.dark),
+      icon: dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
     );
   }
 }
@@ -703,45 +732,53 @@ class _SidebarDestination extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Material(
-      color: selected ? colors.secondaryContainer : Colors.transparent,
-      borderRadius: BorderRadius.circular(8),
+    return Semantics(
+      selected: selected,
       child: TvFocusSurface(
+        reserveFocusSpace: false,
+        focusedScale: 1,
         onPressed: onTap,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: onTap,
-          canRequestFocus: false,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-            child: Row(
-              children: [
-                Icon(
-                  selected ? destination.selectedIcon : destination.icon,
-                  size: 21,
-                  color: selected
-                      ? colors.onSecondaryContainer
-                      : colors.onSurfaceVariant,
+        child: Material(
+            animationDuration: AppMotion.duration(context, AppMotion.change),
+            color: selected
+                ? colors.primary.withValues(alpha: 0.16)
+                : Colors.transparent,
+            borderRadius: DesktopControls.radius,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: onTap,
+              splashFactory: NoSplash.splashFactory,
+              canRequestFocus: false,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                child: Row(
+                  children: [
+                    Icon(
+                      selected ? destination.selectedIcon : destination.icon,
+                      size: 21,
+                      color:
+                          selected ? colors.primary : colors.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        destination.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                              color: selected
+                                  ? colors.onSurface
+                                  : colors.onSurfaceVariant,
+                              fontWeight:
+                                  selected ? FontWeight.w600 : FontWeight.w500,
+                            ),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    destination.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                          color: selected
-                              ? colors.onSecondaryContainer
-                              : colors.onSurfaceVariant,
-                          fontWeight:
-                              selected ? FontWeight.w600 : FontWeight.w500,
-                        ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+              ),
+            )),
       ),
     );
   }

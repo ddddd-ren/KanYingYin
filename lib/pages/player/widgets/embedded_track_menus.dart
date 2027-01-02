@@ -1,5 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
+import 'package:flutter/services.dart' show KeyUpEvent, LogicalKeyboardKey;
 import 'package:flutter_mobx/flutter_mobx.dart';
+import 'package:kanyingyin/features/player/presentation/player_control_style.dart';
 import 'package:kanyingyin/pages/player/models/embedded_track_info.dart';
 import 'package:kanyingyin/pages/player/player_controller.dart';
 import 'package:kanyingyin/pages/player/widgets/cloud_subtitle_picker.dart';
@@ -33,20 +35,26 @@ class EmbeddedTrackMenus extends StatelessWidget {
       );
 
   Widget _subtitleMenu(BuildContext context) => MenuAnchor(
+        style: PlayerControlStyle.trackMenu,
         consumeOutsideTap: true,
         onOpen: onMenuOpen,
         onClose: onMenuClose,
-        builder: (_, controller, __) => TextButton(
+      builder: (_, controller, __) => _keyboardDismissibleTrigger(
+        controller: controller,
+        child: TextButton(
+          style: PlayerControlStyle.trigger(controller.isOpen),
           onPressed: () =>
               controller.isOpen ? controller.close() : controller.open(),
           child: Text(
             '字幕',
-            style: TextStyle(
-              color:
-                  playerController.selectedEmbeddedSubtitleTrackId.isNotEmpty ||
-                          playerController.currentSubtitlePath.isNotEmpty
-                      ? Theme.of(context).colorScheme.primary
-                      : Colors.white,
+            style: PlayerControlStyle.label.copyWith(
+              color: !controller.isOpen &&
+                      (playerController
+                              .selectedEmbeddedSubtitleTrackId.isNotEmpty ||
+                          playerController.currentSubtitlePath.isNotEmpty)
+                  ? PlayerControlStyle.progress(context)
+                  : Colors.white,
+            ),
             ),
           ),
         ),
@@ -78,7 +86,8 @@ class EmbeddedTrackMenus extends StatelessWidget {
           ],
           if (playerController.cloudSubtitleSession.value
               case final session?) ...[
-            const Divider(height: 1),
+            const Divider(
+                height: 1, indent: 12, endIndent: 12, color: Colors.white24),
             for (final sub in playerController.cloudSubtitleCandidates)
               _menuItem(context,
                   title: p.posix.basename(sub.path),
@@ -111,26 +120,34 @@ class EmbeddedTrackMenus extends StatelessWidget {
                     ? null
                     : () => playerController.refreshCloudSubtitles()),
           ],
-          const Divider(height: 1),
+          const Divider(
+              height: 1, indent: 12, endIndent: 12, color: Colors.white24),
           _menuItem(
             context,
             title: '外部字幕与字幕设置',
-            selected: playerController.currentSubtitlePath.isNotEmpty,
+            selected: playerController.currentSubtitlePath.isNotEmpty &&
+                playerController.selectedCloudSubtitle.value == null,
+            actionIcon: Icons.settings_outlined,
             onPressed: showSubtitleSettings,
           ),
         ],
       );
 
   Widget _audioMenu(BuildContext context) => MenuAnchor(
+        style: PlayerControlStyle.trackMenu,
         consumeOutsideTap: true,
         onOpen: onMenuOpen,
         onClose: onMenuClose,
         builder: (_, controller, __) => Tooltip(
           message: '选择影片配音语言和音轨',
+        child: _keyboardDismissibleTrigger(
+          controller: controller,
           child: TextButton(
+            style: PlayerControlStyle.trigger(controller.isOpen),
             onPressed: () =>
                 controller.isOpen ? controller.close() : controller.open(),
-            child: const Text('配音/音轨', style: TextStyle(color: Colors.white)),
+            child: const Text('配音/音轨', style: PlayerControlStyle.label),
+          ),
           ),
         ),
         menuChildren: playerController.availableAudioTracks.isEmpty
@@ -156,6 +173,23 @@ class EmbeddedTrackMenus extends StatelessWidget {
               ],
       );
 
+  Widget _keyboardDismissibleTrigger({
+    required MenuController controller,
+    required Widget child,
+  }) =>
+      Focus(
+        onKeyEvent: (_, event) {
+          if (event is KeyUpEvent &&
+              event.logicalKey == LogicalKeyboardKey.escape &&
+              controller.isOpen) {
+            controller.close();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: child,
+      );
+
   MenuItemButton _trackItem(
     BuildContext context,
     EmbeddedTrackInfo track, {
@@ -175,32 +209,43 @@ class EmbeddedTrackMenus extends StatelessWidget {
     required String title,
     String subtitle = '',
     bool selected = false,
+    IconData? actionIcon,
     required VoidCallback? onPressed,
   }) =>
       MenuItemButton(
         onPressed: onPressed,
-        leadingIcon: SizedBox(
-          width: 18,
-          child: selected
-              ? Icon(Icons.check,
-                  size: 18, color: Theme.of(context).colorScheme.primary)
-              : null,
-        ),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 190, maxWidth: 300),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-              if (subtitle.isNotEmpty)
+        style: PlayerControlStyle.choice(context, selected, onVideo: true),
+        trailingIcon: actionIcon != null && !selected
+            ? Icon(actionIcon, size: 18, color: PlayerControlStyle.detail)
+            : PlayerControlStyle.check(context, selected, onVideo: true),
+        child: Tooltip(
+          message: subtitle.isEmpty ? title : '$title\n$subtitle',
+          excludeFromSemantics: true,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 190, maxWidth: 300),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
                 Text(
-                  subtitle,
+                  title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall,
+                  style: TextStyle(
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  ),
                 ),
-            ],
+                if (subtitle.isNotEmpty)
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: PlayerControlStyle.detail,
+                        ),
+                  ),
+              ],
+            ),
           ),
         ),
       );

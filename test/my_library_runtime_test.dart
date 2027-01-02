@@ -137,6 +137,9 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(second.userStates[local.key]?.favorite, isTrue);
     expect(second.userStates[local.key]?.mediaIds, [item.id]);
+    expect(await first.renameLocalSeries(local, '自定义标题'), isTrue);
+    expect(localPort.updatedPaths, [item.path]);
+    expect(localPort.updatedTitle, '自定义标题');
     await first.setWatched(local.episodes, true);
     expect(first.watchStates.values.single.watched, isTrue);
     expect(
@@ -170,6 +173,18 @@ class _LocalPort implements LocalLibraryPort {
   @override
   Future<void> ensureLibrary({bool refresh = false}) async {
     cachedReads++;
+  }
+
+  final List<String> updatedPaths = <String>[];
+  String? updatedTitle;
+
+  @override
+  Future<bool> updateSeriesTitle(Iterable<String> videoPaths, String title) async {
+    updatedPaths
+      ..clear()
+      ..addAll(videoPaths);
+    updatedTitle = title;
+    return true;
   }
 }
 

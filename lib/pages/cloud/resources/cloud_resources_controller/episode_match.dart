@@ -8,8 +8,9 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
       (await _manualEpisodeSnapshot(group)).items;
 
   Future<CloudEpisodeMatchSnapshot> _manualEpisodeSnapshot(
-    CloudResourceMediaGroup group,
-  ) async {
+    CloudResourceMediaGroup group, {
+    bool includeSiblings = false,
+  }) async {
     final source = selectedSource;
     if (source == null) throw StateError('尚未选择网盘来源');
     final resourceIds =
@@ -20,6 +21,7 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
       resourceIds: resourceIds,
       expectedSeriesName: group.seriesName,
       selectedSeasonNumber: group.seasonNumber,
+      includeSiblings: includeSiblings,
     );
     final paths = {
       for (final item in snapshot.items) item.resourceId: item.originalPath
@@ -63,10 +65,11 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
     }
     final capabilities = client as ITmdbClientCapabilities;
     final engine = TmdbScrapeEngine(client: client, cache: context.cache);
-    final snapshot = await _manualEpisodeSnapshot(group);
+    final snapshot = await _manualEpisodeSnapshot(group, includeSiblings: true);
     final controller = ManualEpisodeMatchController(
       selectedSeries: selectedSeries,
       items: snapshot.items,
+      requestedIds: group.videos.map((video) => video.id).toSet(),
       loadDetails: (id, mediaType, language) async {
         final details = await engine.details(id, mediaType, language: language);
         final seasonNumber =
@@ -94,6 +97,9 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
     required int selectedSeasonNumber,
     CloudEpisodeMatchSnapshot? snapshot,
     bool confirmWorkChange = false,
+    Set<String> automaticIds = const {},
+    Set<String> excludedIds = const {},
+    bool onlyCurrent = false,
   }) async {
     final source = selectedSource;
     if (source == null) throw StateError('尚未选择网盘来源');
@@ -105,8 +111,42 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
       selectedSeasonNumber: selectedSeasonNumber,
       snapshot: snapshot,
       confirmWorkChange: confirmWorkChange,
+      automaticIds: automaticIds,
+      excludedIds: excludedIds,
+      onlyCurrent: onlyCurrent,
+      workRepository: _workTmdbRepository ?? _workTmdbCoordinator?.repository,
     );
     if (selectedSource?.id != source.id) return outcome;
+    if (outcome.workPersisted) {
+      Future<void> refresh() async {
+        if (_disposed || selectedSource?.id != source.id) return;
+        final generation = _generation;
+        await _workTmdbCoordinator?.refreshStoredRecords(source.id);
+        if (!_isCurrent(generation)) return;
+        await _loadSnapshot(source, generation);
+        if (!_isCurrent(generation)) return;
+        _invalidateCollection();
+        _notify();
+      }
+
+      final undo = outcome.undoAutomatic;
+      var synced = true;
+      try {
+        await refresh();
+      } on Object {
+        synced = false;
+      }
+      return CloudEpisodeMatchSaveOutcome(
+        rulesSaved: outcome.rulesSaved,
+        indexSynced: outcome.indexSynced,
+        workSynced: synced,
+        workPersisted: true,
+        undoAutomatic: undo == null ? null : () async {
+          await undo();
+          await refresh();
+        },
+      );
+    }
 
     final mapped = {
       for (final assignment in assignments)
@@ -131,6 +171,7 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
         rulesSaved: outcome.rulesSaved,
         indexSynced: outcome.indexSynced,
         workSynced: false,
+        undoAutomatic: outcome.undoAutomatic,
       );
     }
 

@@ -1,10 +1,13 @@
 import 'dart:async';
 
+import 'package:flutter/animation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kanyingyin/features/player/presentation/fullscreen_controls.dart';
 import 'package:kanyingyin/pages/video/local_video_controller.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
+import 'package:kanyingyin/utils/window_utils.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -13,6 +16,56 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   setUp(() => installAppPlatformCapabilities(AppPlatformCapabilities.windows));
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+  testWidgets('全屏动效仅轻推已展开的控制栏，切换中途保持连续，关闭后立即到位', (tester) async {
+    final controls = AnimationController(
+      vsync: tester,
+      duration: const Duration(milliseconds: 280),
+      value: 1,
+    );
+    addTearDown(controls.dispose);
+
+    revealFullscreenControls(controls, animate: true);
+    final start = controls.value;
+    expect(start, inExclusiveRange(0.5, 1));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    final midway = controls.value;
+    expect(midway, inExclusiveRange(start, 1));
+    revealFullscreenControls(controls, animate: true);
+    expect(controls.value, midway);
+    await tester.pumpAndSettle();
+    expect(controls.isCompleted, isTrue);
+
+    controls.value = 0;
+    revealFullscreenControls(controls, animate: false);
+    expect(controls.value, 1);
+    expect(controls.isAnimating, isFalse);
+  });
+
+  test('控制栏动效开关不改变原生全屏请求，窗口切换无需等待动效', () async {
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return null;
+    });
+    final controller = LocalVideoController();
+    final previous = WindowUtils.liveFullscreen.value;
+    addTearDown(() => WindowUtils.liveFullscreen.value = previous);
+    for (final enabled in [true, false]) {
+      WindowUtils.liveFullscreen.value = enabled;
+      await controller.enterFullScreen();
+      await controller.exitFullScreen();
+    }
+    expect(calls.map((call) => call.method), [
+      'enterFullscreen',
+      'exitFullscreen',
+      'enterFullscreen',
+      'exitFullscreen',
+    ]);
+    expect(calls.map((call) => call.arguments), everyElement(isNull));
+    expect(controller.fullscreenTransition, isNull);
+  });
 
   test('无变化请求不会吞掉同一轮紧随的反向请求', () async {
     final calls = <String>[];

@@ -1,6 +1,6 @@
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 
 /// 统一的毛玻璃表面，负责裁剪、背景模糊、半透明色和细边框。
 /// 标准化模糊参数：轻度模糊 10，中度 20，重度 30
@@ -103,7 +103,10 @@ class GlassSurface extends StatelessWidget {
     );
     Widget surface = DecoratedBox(
       decoration: decoration,
-      child: child,
+      child: Material(
+        type: MaterialType.transparency,
+        child: child,
+      ),
     );
     if (blurSigma > 0) {
       surface = BackdropFilter(

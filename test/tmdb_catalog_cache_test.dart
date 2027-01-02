@@ -1,16 +1,57 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_catalog_cache.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client_capabilities.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_metadata_merge_policy.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_engine.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 
 void main() {
+  test('仅有的占位季度重试返回 404，合并旧资料后也不会重新出现', () async {
+    final client = _CatalogClient()..failing.add(4);
+    final engine = TmdbScrapeEngine(client: client);
+    final old = await engine.hydrateSeasons(_show({}), seasonNumbers: [4]);
+    expect(old.seasons.single.needsRetry, isTrue);
+    client.failing.clear();
+    client.missing.add(4);
+    final refreshed = await engine.hydrateSeasons(old);
+    expect(refreshed.seasons, isEmpty);
+    final merged = const TmdbMetadataMergePolicy().merge(
+      existing: old,
+      fetched: refreshed,
+      options: const TmdbScrapeOptions.defaults(),
+      matchConfidence: 1,
+    );
+    expect(merged.seasons, isEmpty);
+  });
+
+  test('404 不产生占位季度，临时失败单独保留重试，已完成季度继续可用', () async {
+    final client = _CatalogClient()
+      ..missing.addAll([0, 4])
+      ..failing.add(2);
+    final engine = TmdbScrapeEngine(client: client);
+    final partial = await engine.hydrateSeasons(
+      _show({0: 0, 1: 1, 2: 1, 3: 1}),
+      seasonNumbers: [4],
+    );
+    expect(partial.seasons.map((season) => season.seasonNumber), [1, 2, 3]);
+    expect(partial.seasons.map((season) => season.needsRetry),
+        [false, true, false]);
+    expect(partial.seasons.first.episodes.single.id, 101);
+    expect(partial.seasons.last.episodes.single.id, 301);
+    client.failing.clear();
+    final retried = await engine.hydrateSeasons(partial);
+    expect(client.requests.skip(5).map((entry) => entry.$2), [2]);
+    expect(retried.seasons.every((season) => !season.needsRetry), isTrue);
+  });
+
   test('按完整目录抓取含特别篇的所有季，合并并发请求，失败和缺集只重试当季', () async {
     final client = _CatalogClient()
       ..failing.add(2)
@@ -206,6 +247,26 @@ void main() {
       expect(client.groupRequests, hasLength(4));
     });
 
+    test('旧缓存过期后季度返回 404，不能在后续断网时重新带出已撤销剧集', () async {
+      var now = DateTime.utc(2026);
+      final client = _CatalogClient();
+      final engine = TmdbScrapeEngine(
+          client: client,
+          catalogCache:
+              TmdbCatalogCache(directory: directory.path, now: () => now));
+      final details = _show({1: 1, 2: 1});
+      await engine.hydrateSeasons(details);
+      now = now.add(const Duration(days: 2));
+      client.missing.add(2);
+      final removed = await engine.hydrateSeasons(details);
+      expect(removed.seasons.single.seasonNumber, 1);
+      client.missing.clear();
+      client.failing.add(2);
+      final offline = await engine.hydrateSeasons(details);
+      expect(offline.seasons.last.episodes, isEmpty);
+      expect(offline.seasons.last.needsRetry, isTrue);
+    });
+
     test('过期资料在断网时可回退，连网后重试，换季 ID 不回退旧集', () async {
       var now = DateTime.utc(2026);
       final client = _CatalogClient();
@@ -311,6 +372,7 @@ class _CatalogClient extends Fake
   final requests = <(int, int, String)>[];
   final groupRequests = <String>[];
   final failing = <int>{};
+  final missing = <int>{};
   final counts = <int, int>{};
   var enableGroups = false;
   var groupLists = 0;
@@ -332,6 +394,13 @@ class _CatalogClient extends Fake
     await beforeSeason?.call();
     await Future<void>.delayed(Duration.zero);
     active--;
+    if (missing.contains(seasonNumber)) {
+      final options = RequestOptions(path: '/tv/$id/season/$seasonNumber');
+      throw DioException.badResponse(
+          statusCode: 404,
+          requestOptions: options,
+          response: Response<void>(requestOptions: options, statusCode: 404));
+    }
     if (failing.contains(seasonNumber)) throw StateError('临时断网');
     final count = counts[seasonNumber] ?? 1;
     return TmdbSeasonMetadata(

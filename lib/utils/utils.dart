@@ -3,7 +3,7 @@
 import 'dart:io';
 import 'dart:math';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/platform/app_platform_io.dart';
 import 'package:kanyingyin/utils/constants.dart';
 import 'package:kanyingyin/utils/display_utils.dart';

@@ -64,6 +64,7 @@ class SignedUrlRangeRemoteReader
   int _successes = 0;
   Duration? _limitedUntil;
   void Function(int)? onBytes;
+  void Function(int offset, List<int> bytes)? onValidatedData;
   ByteRange? recoveryRange;
   bool Function(ByteRange)? isForeground;
   void Function(int status, bool foreground, Duration? hold)? onRejected;
@@ -347,6 +348,9 @@ class SignedUrlRangeRemoteReader
         throw const CloudRangeRemoteProtocolException('网盘远程分段超长');
       }
       destination?.add(chunk);
+      if (destination != null && read != null) {
+        onValidatedData?.call(range.start + received - chunk.length, chunk);
+      }
       receivedBytes(chunk.length);
     }
     await destination?.flush();

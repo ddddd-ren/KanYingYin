@@ -1,5 +1,5 @@
 import 'package:hive_ce/hive.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/utils/storage.dart';
 
 class SubtitleStyleSettings {

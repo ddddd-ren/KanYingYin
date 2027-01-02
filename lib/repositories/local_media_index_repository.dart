@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:synchronized/synchronized.dart';
@@ -122,6 +123,8 @@ extension LocalMediaIndexMutation on ILocalMediaIndexRepository {
     Map<String, String>? fingerprints,
     Map<String, String> mediaIdAliases = const {},
     bool Function()? isCancelled,
+    Map<String, LocalMediaIndexItem> Function(Iterable<LocalMediaIndexItem>)?
+        inheritEpisodes,
   }) async {
     if (isCancelled?.call() == true) return false;
     final repository = this;
@@ -129,9 +132,13 @@ extension LocalMediaIndexMutation on ILocalMediaIndexRepository {
       return repository._commitSource(snapshot, items,
           fingerprints: fingerprints,
           mediaIdAliases: mediaIdAliases,
+          inheritEpisodes: inheritEpisodes,
           isCancelled: isCancelled);
     }
-    await saveForSourceLocation(snapshot.location, items);
+    final inherited = inheritEpisodes?.call(items);
+    await saveForSourceLocation(snapshot.location, [
+      for (final item in items) inherited?[item.id] ?? item,
+    ]);
     if (fingerprints != null) {
       await saveDirectoryFingerprintsForLocation(
           snapshot.location, fingerprints);
@@ -150,6 +157,58 @@ extension LocalMediaIndexMutation on ILocalMediaIndexRepository {
       return repository._patchItems(updates, originals);
     }
     return updateItems(updates);
+  }
+
+  /// 一次确认的季集映射须同时生效。写锁内校验预览快照，任一变化都要求重新预览。
+  Future<void> replaceEpisodeMatches(
+    Map<String, LocalMediaIndexItem> updates, {
+    required Map<String, LocalMediaIndexItem> originals,
+  }) {
+    final repository = this;
+    Future<void> apply() async {
+      if (updates.isEmpty) return;
+      final before = getAll();
+      final byId = {for (final item in before) item.id: item};
+      for (final id in {...originals.keys, ...updates.keys}) {
+        final original = originals[id];
+        final current = byId[id];
+        final next = updates[id] ?? current;
+        if (original == null ||
+            current == null ||
+            next == null ||
+            next.id != id ||
+            next.sourceLocation != current.sourceLocation ||
+            !isCurrentGeneration(original) ||
+            !identical(original, current) &&
+                jsonEncode(original.toJson()) != jsonEncode(current.toJson())) {
+          throw StateError('文件或匹配资料已变化，请重新打开剧集匹配');
+        }
+      }
+      Future<void> write(Map<String, LocalMediaIndexItem> values) async {
+        if (repository is LocalMediaIndexRepository) {
+          await repository._save([
+            for (final item in before) values[item.id] ?? item,
+          ]);
+        } else {
+          await repository.updateItems(values);
+        }
+      }
+
+      try {
+        await write(updates);
+      } on Object catch (error, stack) {
+        try {
+          await write({for (final id in updates.keys) id: byId[id]!});
+        } on Object {
+          throw StateError('保存匹配失败，原资料未能完全恢复，请检查磁盘后重试');
+        }
+        Error.throwWithStackTrace(error, stack);
+      }
+    }
+
+    return repository is LocalMediaIndexRepository
+        ? repository._state.lock.synchronized(apply)
+        : apply();
   }
 
   /// 预览确认后只能应用仍与预览一致的文件，避免把旧季号写进刚手动更正的记录。
@@ -249,6 +308,8 @@ class _GStorageLocalMediaIndexStorage implements LocalMediaIndexStorage {
 }
 
 class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
+  static const _backgroundSnapshotThreshold = 128;
+
   LocalMediaIndexRepository({
     LocalMediaIndexStorage? storage,
     LibraryPerformanceTrace? performanceTrace,
@@ -573,6 +634,9 @@ class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
           LocalMediaSourceSnapshot snapshot, List<LocalMediaIndexItem> items,
           {Map<String, String>? fingerprints,
           bool Function()? isCancelled,
+          Map<String, LocalMediaIndexItem> Function(
+                  Iterable<LocalMediaIndexItem>)?
+              inheritEpisodes,
           required Map<String, String> mediaIdAliases}) =>
       _state.lock.synchronized(() async {
         // 等待其他写入时可能已取消，这时不能再提交旧任务的结果。
@@ -601,9 +665,11 @@ class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
         final ids = merged.map((item) => item.id).toSet();
         merged.addAll(current.values.where((item) =>
             !originals.containsKey(item.id) && !ids.contains(item.id)));
+        // 扫描期间可能发生人工改绑或撤销，使用写锁内合并后的最新确认结果。
+        final inherited = inheritEpisodes?.call(merged);
         await _save([
           ...getAll().where((item) => item.sourceLocation != snapshot.location),
-          ...merged
+          for (final item in merged) inherited?[item.id] ?? item,
         ]);
         if (fingerprints != null) {
           await _saveFingerprints(snapshot.location, fingerprints);
@@ -720,17 +786,22 @@ class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
       deduplicated[current.id] = current;
     }
     final payload = deduplicated.values.toList()..sort(_compareItems);
+    final encoded = payload.length >= _backgroundSnapshotThreshold
+        ? await Isolate.run(
+            () => LocalMediaIndexRepository._encodeSnapshot(payload),
+          )
+        : _encodeSnapshot(payload);
     await _storage.write(
       SettingBoxKey.localMediaIndex,
-      _encodeSnapshot(payload),
+      encoded,
     );
     _cachedItems = List<LocalMediaIndexItem>.unmodifiable(payload);
   }
 
-  String _catalogKey(Map<Object?, Object?> catalog) =>
+  static String _catalogKey(Map<Object?, Object?> catalog) =>
       sha256.convert(utf8.encode(jsonEncode(catalog))).toString();
 
-  Map<String, dynamic> _catalogSummary(Map<Object?, Object?> catalog) =>
+  static Map<String, dynamic> _catalogSummary(Map<Object?, Object?> catalog) =>
       Map<String, dynamic>.from(catalog)
         ..remove('seasons')
         ..remove('episodeGroups')
@@ -739,7 +810,8 @@ class LocalMediaIndexRepository implements ILocalMediaIndexRepository {
         ..remove('similar');
 
   // 同一份索引只展开一次相同的全季资料。单条导出及旧版读取仍有可用的作品摘要。
-  List<Map<String, dynamic>> _encodeSnapshot(List<LocalMediaIndexItem> items) {
+  static List<Map<String, dynamic>> _encodeSnapshot(
+      List<LocalMediaIndexItem> items) {
     final rows = <Map<String, dynamic>>[];
     final byObject = Map<TmdbMetadata, int>.identity();
     final byContent = <TmdbMetadata, int>{};

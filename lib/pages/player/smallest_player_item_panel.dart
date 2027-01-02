@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kanyingyin/utils/utils.dart';
@@ -19,6 +19,7 @@ import 'package:kanyingyin/features/player/application/anime4k_policy.dart';
 import 'package:kanyingyin/pages/player/widgets/anime4k_status_label.dart';
 import 'package:kanyingyin/features/player/presentation/player_network_speed_presenter.dart';
 import 'package:kanyingyin/features/player/presentation/tv_remote_key_policy.dart';
+import 'package:kanyingyin/features/player/presentation/player_control_style.dart';
 import 'package:kanyingyin/features/player/presentation/player_timeline_progress_bar.dart';
 
 class SmallestPlayerItemPanel extends StatefulWidget {
@@ -247,31 +248,13 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
               child: widget.disableAnimations
                   ? Container(
                       height: 50,
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.black45,
-                            Colors.transparent,
-                          ],
-                        ),
-                      ),
+                      decoration: PlayerControlStyle.topShade,
                     )
                   : SlideTransition(
                       position: topOffsetAnimation,
                       child: Container(
                         height: 50,
-                        decoration: const BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.black45,
-                              Colors.transparent,
-                            ],
-                          ),
-                        ),
+                        decoration: PlayerControlStyle.topShade,
                       ),
                     ),
             ),
@@ -290,31 +273,13 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
               child: widget.disableAnimations
                   ? Container(
                       height: 100,
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.transparent,
-                            Colors.black45,
-                          ],
-                        ),
-                      ),
+                      decoration: PlayerControlStyle.bottomShade,
                     )
                   : SlideTransition(
                       position: bottomOffsetAnimation,
                       child: Container(
                         height: 100,
-                        decoration: const BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.transparent,
-                              Colors.black45,
-                            ],
-                          ),
-                        ),
+                        decoration: PlayerControlStyle.bottomShade,
                       ),
                     ),
             ),
@@ -329,7 +294,7 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                         Container(
                           padding: const EdgeInsets.all(8.0),
                           decoration: BoxDecoration(
-                            color: Colors.black54,
+                            color: PlayerControlStyle.toast,
                             borderRadius: BorderRadius.circular(8.0), // 圆角
                           ),
                           child: Text(
@@ -356,12 +321,13 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                         Container(
                           padding: const EdgeInsets.all(8.0),
                           decoration: BoxDecoration(
-                            color: Colors.black54,
+                            color: PlayerControlStyle.toast,
                             borderRadius: BorderRadius.circular(8.0), // 圆角
                           ),
                           child: const Row(
                             children: <Widget>[
-                              Icon(Icons.fast_forward, color: Colors.white),
+                              Icon(Icons.fast_forward_rounded,
+                                  color: Colors.white),
                               Text(
                                 ' 倍速播放',
                                 style: TextStyle(
@@ -384,7 +350,7 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                         Container(
                             padding: const EdgeInsets.all(8.0),
                             decoration: BoxDecoration(
-                              color: Colors.black54,
+                              color: PlayerControlStyle.toast,
                               borderRadius: BorderRadius.circular(8.0), // 圆角
                             ),
                             child: Row(
@@ -412,12 +378,12 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                         Container(
                             padding: const EdgeInsets.all(8.0),
                             decoration: BoxDecoration(
-                              color: Colors.black54,
+                              color: PlayerControlStyle.toast,
                               borderRadius: BorderRadius.circular(8.0), // 圆角
                             ),
                             child: Row(
                               children: <Widget>[
-                                const Icon(Icons.volume_down,
+                                const Icon(Icons.volume_down_rounded,
                                     color: Colors.white),
                                 Text(
                                   ' ${playerController.volume.toInt()}%',
@@ -522,9 +488,10 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(
                       networkSpeedText,
-                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: Colors.white70,
+                        color: PlayerControlStyle.detail,
                         fontSize: 12,
                         fontFeatures: [FontFeature.tabularFigures()],
                       ),
@@ -537,6 +504,8 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
             "    ${Utils.durationToString(playerController.currentPosition)} / ${Utils.durationToString(playerController.duration)}",
             style: const TextStyle(
               color: Colors.white,
+              fontWeight: FontWeight.w500,
+              shadows: PlayerControlStyle.shadow,
               fontSize: 12.0,
               fontFeatures: [
                 FontFeature.tabularFigures(),
@@ -607,8 +576,8 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                   videoPageController.isPip = !videoPageController.isPip;
                 },
                 tooltip: '画中画',
-                icon:
-                    const Icon(Icons.picture_in_picture, color: Colors.white)),
+                icon: const Icon(Icons.picture_in_picture_outlined,
+                    color: Colors.white)),
             MenuAnchor(
               consumeOutsideTap: true,
               onOpen: () {
@@ -632,7 +601,7 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                   },
                   tooltip: '更多选项',
                   icon: const Icon(
-                    Icons.more_vert,
+                    Icons.more_horiz_rounded,
                     color: Colors.white,
                   ),
                 );
@@ -651,7 +620,9 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                 SubmenuButton(
                   menuChildren: List<MenuItemButton>.generate(
                     3,
-                    (int index) => MenuItemButton(
+                    (int index) => PlayerControlStyle.menuChoice(
+                      context,
+                      selected: index + 1 == playerController.aspectRatioType,
                       onPressed: () =>
                           playerController.setAspectRatioType(index + 1),
                       child: Container(
@@ -665,11 +636,6 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                                 : index + 1 == 2
                                     ? '裁切填充'
                                     : '拉伸填充',
-                            style: TextStyle(
-                                color: index + 1 ==
-                                        playerController.aspectRatioType
-                                    ? Theme.of(context).colorScheme.primary
-                                    : null),
                           ),
                         ),
                       ),
@@ -688,7 +654,9 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                   menuChildren: [
                     for (final double i
                         in defaultPlaySpeedList) ...<MenuItemButton>[
-                      MenuItemButton(
+                      PlayerControlStyle.menuChoice(
+                        context,
+                        selected: i == playerController.playerSpeed,
                         onPressed: () async {
                           await widget.setPlaybackSpeed(i);
                         },
@@ -699,10 +667,6 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                             alignment: Alignment.centerLeft,
                             child: Text(
                               '${i}x',
-                              style: TextStyle(
-                                  color: i == playerController.playerSpeed
-                                      ? Theme.of(context).colorScheme.primary
-                                      : null),
                             ),
                           ),
                         ),
@@ -721,7 +685,10 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                 SubmenuButton(
                   menuChildren: List<MenuItemButton>.generate(
                     3,
-                    (int index) => MenuItemButton(
+                    (int index) => PlayerControlStyle.menuChoice(
+                      context,
+                      selected: playerController.anime4kPreference ==
+                          Anime4kPreference.values[index],
                       onPressed: () async {
                         await widget.handleSuperResolutionChange(
                           Anime4kPreference.values[index],
@@ -738,12 +705,6 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                               Anime4kPreference.efficiency => '效率档',
                               Anime4kPreference.quality => '质量档',
                             },
-                            style: TextStyle(
-                              color: playerController.anime4kPreference ==
-                                      Anime4kPreference.values[index]
-                                  ? Theme.of(context).colorScheme.primary
-                                  : null,
-                            ),
                           ),
                         ),
                       ),
@@ -810,7 +771,9 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                 // 定时关闭
                 SubmenuButton(
                   menuChildren: [
-                    MenuItemButton(
+                    PlayerControlStyle.menuChoice(
+                      context,
+                      selected: !TimedShutdownService().isActive,
                       onPressed: () {
                         TimedShutdownService().cancel();
                       },
@@ -821,17 +784,14 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                           alignment: Alignment.centerLeft,
                           child: Text(
                             "不开启",
-                            style: TextStyle(
-                              color: !TimedShutdownService().isActive
-                                  ? Theme.of(context).colorScheme.primary
-                                  : null,
-                            ),
                           ),
                         ),
                       ),
                     ),
                     for (final int minutes in [15, 30, 60])
-                      MenuItemButton(
+                      PlayerControlStyle.menuChoice(
+                        context,
+                        selected: TimedShutdownService().setMinutes == minutes,
                         onPressed: () {
                           TimedShutdownService().start(minutes,
                               onExpired: widget.pauseForTimedShutdown);
@@ -846,12 +806,6 @@ class _SmallestPlayerItemPanelState extends State<SmallestPlayerItemPanel> {
                             alignment: Alignment.centerLeft,
                             child: Text(
                               "$minutes 分钟",
-                              style: TextStyle(
-                                color:
-                                    TimedShutdownService().setMinutes == minutes
-                                        ? Theme.of(context).colorScheme.primary
-                                        : null,
-                              ),
                             ),
                           ),
                         ),

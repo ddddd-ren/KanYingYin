@@ -4,7 +4,8 @@ export 'package:kanyingyin/services/tmdb/tmdb_prepared_search.dart'
 import 'package:kanyingyin/services/tmdb/tmdb_prepared_search.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_resource_name_cleaner.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
-import 'package:kanyingyin/services/episode_name_parser.dart';
+import 'package:kanyingyin/services/media_name_analyzer.dart';
+import 'package:kanyingyin/modules/media/media_name_analysis.dart';
 
 class CloudMediaNameParser {
   const CloudMediaNameParser({
@@ -12,7 +13,7 @@ class CloudMediaNameParser {
   }) : _cleaner = cleaner;
 
   final TmdbResourceNameCleaner _cleaner;
-  static const _episodeNameParser = EpisodeNameParser();
+  static const _nameAnalyzer = MediaNameAnalyzer();
 
   static final RegExp _seasonEpisodePattern = RegExp(
     r'\bS(\d{1,2})(?:E(\d{1,3}))?\b',
@@ -28,48 +29,26 @@ class CloudMediaNameParser {
     caseSensitive: false,
   );
   static final RegExp _chineseEpisodePattern = RegExp(r'第\s*(\d{1,3})\s*集');
-  static final RegExp _yearPattern = RegExp(
-    r'(?:^|[\s._(（])((?:19|20)\d{2})(?=$|[\s._)）])',
-  );
   TmdbMatchDraft parse({
     required String originalName,
     required bool isDirectory,
     String? preferredTitle,
   }) {
     final source = originalName.trim();
-    final sharedEpisode = _episodeNameParser.parse(
-      source,
-      isDirectory: isDirectory,
-    );
-    final seasonEpisode = _seasonEpisodePattern.firstMatch(source);
-    final chineseSeason = _chineseSeasonPattern.firstMatch(source);
-    final chineseNamedSeason = _chineseNamedSeasonPattern.firstMatch(source);
-    final englishSeason = _englishSeasonPattern.firstMatch(source);
-    final chineseEpisode = _chineseEpisodePattern.firstMatch(source);
     final preferred = preferredTitle?.trim();
-    final titleSource =
-        preferred != null && preferred.isNotEmpty ? preferred : source;
-    final yearMatch =
-        _yearPattern.firstMatch(titleSource) ?? _yearPattern.firstMatch(source);
-    final year = yearMatch == null ? null : int.tryParse(yearMatch.group(1)!);
-    final searchTitle = _removeYearWhenTitleRemains(
-      _cleanTitle(titleSource,
-          episode: preferred == null ? sharedEpisode : null),
-      year,
-    );
-    final seasonNumber = int.tryParse(
-          seasonEpisode?.group(1) ??
-              chineseSeason?.group(1) ??
-              englishSeason?.group(1) ??
-              '',
-        ) ??
-        _parseChineseNumber(chineseNamedSeason?.group(1)) ??
-        sharedEpisode?.seasonNumber;
-    final episodeNumber = int.tryParse(
-          seasonEpisode?.group(2) ?? chineseEpisode?.group(1) ?? '',
-        ) ??
-        sharedEpisode?.episodeNumber;
-
+    final analysis = _nameAnalyzer.analyze(source, isDirectory: isDirectory);
+    // 站点前缀只用于过滤广告资源。用于搜索的目录名仍可从清理后的正文提取季度和年份。
+    final parsed = analysis.role == MediaNodeRole.advertisement
+        ? _nameAnalyzer.analyze(_cleaner.clean(source), isDirectory: isDirectory)
+        : analysis;
+    final episodeNumber = parsed.isCandidate ? null : parsed.episodeNumber;
+    final seasonNumber = parsed.seasonNumber;
+    final custom = preferred != null && preferred.isNotEmpty;
+    final titleSource = custom ? preferred : !isDirectory && episodeNumber != null
+        ? parsed.titleCandidates.firstOrNull ?? source : source;
+    final year = (custom ? _nameAnalyzer.analyze(preferred, isDirectory: true).year : null)
+        ?? parsed.year;
+    final searchTitle = _removeYearWhenTitleRemains(_cleanTitle(titleSource), year);
     return TmdbMatchDraft(
       originalName: originalName,
       searchTitle: searchTitle.isEmpty ? source : searchTitle,
@@ -82,15 +61,8 @@ class CloudMediaNameParser {
     );
   }
 
-  String _cleanTitle(
-    String value, {
-    EpisodeNameMatch? episode,
-  }) {
-    final structuralValue = episode != null && episode.series.trim().isNotEmpty
-        ? episode.series
-        : value;
-    return _cleaner
-        .clean(structuralValue)
+  String _cleanTitle(String value) {
+    return MediaNameAnalyzer.removeEmptyWrappers(_cleaner.clean(value))
         .replaceAll(_seasonEpisodePattern, ' ')
         .replaceAll(_chineseSeasonPattern, ' ')
         .replaceAll(_chineseNamedSeasonPattern, ' ')
@@ -119,32 +91,4 @@ class CloudMediaNameParser {
     return withoutYear.isEmpty ? value : withoutYear;
   }
 
-  static int? _parseChineseNumber(String? value) {
-    if (value == null || value.isEmpty) return null;
-    const digits = <String, int>{
-      '零': 0,
-      '〇': 0,
-      '一': 1,
-      '二': 2,
-      '两': 2,
-      '三': 3,
-      '四': 4,
-      '五': 5,
-      '六': 6,
-      '七': 7,
-      '八': 8,
-      '九': 9,
-    };
-    if (!value.contains('十')) {
-      final result = digits[value];
-      return result == null || result <= 0 ? null : result;
-    }
-    final parts = value.split('十');
-    if (parts.length != 2) return null;
-    final tens = parts.first.isEmpty ? 1 : digits[parts.first];
-    final ones = parts.last.isEmpty ? 0 : digits[parts.last];
-    if (tens == null || ones == null) return null;
-    final result = tens * 10 + ones;
-    return result >= 1 && result <= 99 ? result : null;
-  }
 }

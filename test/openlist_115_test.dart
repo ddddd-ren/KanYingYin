@@ -1,5 +1,5 @@
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/features/cloud/presentation/openlist_playback_dialog.dart';
 import 'package:kanyingyin/features/library/application/media_library_category.dart';
@@ -316,6 +316,7 @@ void main() {
     '115cdn.net',
     'cdnfhnfile.115cdn.net',
     'cdnfhnfdfs.115cdn.net',
+    'cdnfhn302.115cdn.net',
   ]) {
     test('本机和服务器 OpenList 均支持 $host 原画直链与分段读取', () async {
       remote.url = 'https://$host/original.mkv?part=1';

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/features/tv/presentation/tv_focus_surface.dart';
 
 class TvEpisodeTileSurface extends StatelessWidget {
@@ -43,41 +43,47 @@ class TvEpisodeTileSurface extends StatelessWidget {
                 )
               : null,
         ),
-        child: Stack(
-          children: [
-            Padding(
-              padding: EdgeInsets.only(
-                top: current ? 26 : 0,
-                right: current ? 8 : 0,
-              ),
-              child: child,
-            ),
-            if (current)
-              Positioned(
-                top: 4,
-                right: 8,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: colors.primary,
-                    borderRadius: BorderRadius.circular(4),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Material(
+            type: MaterialType.transparency,
+            child: Stack(
+              children: [
+                Padding(
+                  padding: EdgeInsets.only(
+                    top: current ? 26 : 0,
+                    right: current ? 8 : 0,
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    child: Text(
-                      '正在播放',
-                      style: TextStyle(
-                        color: colors.onPrimary,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
+                  child: child,
+                ),
+                if (current)
+                  Positioned(
+                    top: 4,
+                    right: 8,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: colors.primary,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        child: Text(
+                          '正在播放',
+                          style: TextStyle(
+                            color: colors.onPrimary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ),
-          ],
+              ],
+            ),
+          ),
         ),
       ),
     );

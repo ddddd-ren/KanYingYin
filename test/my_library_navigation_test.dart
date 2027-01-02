@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/pages/menu/adaptive_navigation_shell.dart';
 import 'package:kanyingyin/pages/navigation/navigation_config.dart';
@@ -90,12 +90,13 @@ void main() {
     await tester.pumpAndSettle();
     tester.view.physicalSize = const Size(640, 900);
     await tester.pumpAndSettle();
-    expect(
-        tester
-            .widget<NavigationRail>(find.byType(NavigationRail))
-            .selectedIndex,
-        selected);
+    final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
+    expect((rail.destinations[rail.selectedIndex!].label as Text).data, '我的片库');
     expect(appNavigationDestinations[selected].path, '/my-library');
+    rail.onDestinationSelected!(rail.destinations
+        .indexWhere((item) => (item.label as Text).data == '网盘媒体库'));
+    await tester.pumpAndSettle();
+    expect(appNavigationDestinations[selected].path, '/cloud');
     expect(tester.takeException(), isNull);
   });
 }

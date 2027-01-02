@@ -1,8 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/features/library/application/media_library_classification.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
 import 'package:kanyingyin/features/library/application/media_technical_badges.dart';
+import 'package:kanyingyin/features/library/application/media_watch_state.dart';
 import 'package:kanyingyin/features/library/presentation/immersive_media_card.dart';
+import 'package:kanyingyin/features/library/presentation/media_details_widgets.dart';
 import 'package:kanyingyin/features/tv/presentation/tv_episode_tile_surface.dart';
 import 'package:kanyingyin/features/tv/presentation/tv_image_decode_policy.dart';
 import 'package:kanyingyin/modules/cloud/cloud_file_entry.dart';
@@ -17,6 +19,8 @@ import 'package:kanyingyin/platform/app_platform_io.dart';
 import 'package:kanyingyin/services/local_episode_parser.dart';
 import 'package:kanyingyin/widgets/cloud_poster_image.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
+import 'package:kanyingyin/theme/desktop_controls.dart';
+import 'package:kanyingyin/utils/constants.dart';
 
 /// 单盘在选集时选版本，跨盘仅显示之前选定的来源和版本。
 class CloudEpisodeVersionControls {
@@ -53,6 +57,7 @@ Future<CloudFileEntry?> showCloudResourceEpisodeSheet({
   Listenable? groupListenable,
   ValueChanged<CloudFileEntry>? onRematchVideo,
   Set<String> subtitleVideoKeys = const <String>{},
+  Map<String, MediaWatchState> watchStates = const {},
   String sourceName = '',
   AppPlatformCapabilities? capabilities,
   Map<String, MediaLibraryUserState> userStates = const {},
@@ -77,6 +82,7 @@ Future<CloudFileEntry?> showCloudResourceEpisodeSheet({
           versionControls: versionControls,
           onRematchVideo: onRematchVideo,
           subtitleVideoKeys: subtitleVideoKeys,
+          watchStates: watchStates,
           sourceName: sourceName,
           capabilities: capabilities,
           librarySeries: classificationSeriesForGroup?.call(currentGroup),
@@ -106,6 +112,7 @@ class _CloudResourceEpisodeSheet extends StatefulWidget {
     this.versionControls,
     this.onRematchVideo,
     required this.subtitleVideoKeys,
+    required this.watchStates,
     required this.sourceName,
     required this.capabilities,
     required this.librarySeries,
@@ -119,6 +126,7 @@ class _CloudResourceEpisodeSheet extends StatefulWidget {
   final CloudEpisodeVersionControls? versionControls;
   final ValueChanged<CloudFileEntry>? onRematchVideo;
   final Set<String> subtitleVideoKeys;
+  final Map<String, MediaWatchState> watchStates;
   final String sourceName;
   final AppPlatformCapabilities? capabilities;
   final MediaLibrarySeries? librarySeries;
@@ -212,10 +220,10 @@ class _CloudResourceEpisodeSheetState
                       ],
                     ),
                   ),
-                  IconButton(
+                  DesktopIconButton(
                     tooltip: '关闭选集',
                     onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close),
+                    icon: Icons.close,
                   ),
                 ],
               ),
@@ -273,7 +281,8 @@ class _CloudResourceEpisodeSheetState
     required bool autofocusFirstEpisode,
     required CloudResourceCardViewData cardData,
   }) {
-    final seasonNumber = group.episodeSection?.seasonHint ?? season.seasonNumber;
+    final seasonNumber =
+        group.episodeSection?.seasonHint ?? season.seasonNumber;
     final title = !group.isSeries
         ? '可选版本'
         : switch (seasonNumber) {
@@ -296,86 +305,88 @@ class _CloudResourceEpisodeSheetState
           ? '${season.uniqueEpisodeCount} 集'
           : '${season.videos.length} 个版本',
     ].join(' · ');
-    return Container(
-      key: ValueKey<String>('cloud-season-${seasonNumber ?? 'unknown'}'),
-      margin: const EdgeInsets.only(bottom: 18),
-      decoration: BoxDecoration(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 18),
+      child: Material(
+        key: ValueKey<String>('cloud-season-${seasonNumber ?? 'unknown'}'),
         color: Theme.of(context).colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(14),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SizedBox(
-                  key: ValueKey<String>(
-                    'cloud-season-poster-${seasonNumber ?? 'unknown'}',
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    key: ValueKey<String>(
+                      'cloud-season-poster-${seasonNumber ?? 'unknown'}',
+                    ),
+                    width: 92,
+                    height: 138,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(9),
+                      child: _seasonPoster(context, season, decodeSize),
+                    ),
                   ),
-                  width: 92,
-                  height: 138,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(9),
-                    child: _seasonPoster(context, season, decodeSize),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (!hideOnlySeasonTitle) ...[
+                          Text(
+                            title,
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                          const SizedBox(height: 4),
+                        ],
+                        Text(details),
+                        if (metadata?.overview?.trim().isNotEmpty == true) ...[
+                          const SizedBox(height: 10),
+                          Text(
+                            metadata!.overview!.trim(),
+                            maxLines: 4,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                        if (cardData.unifiedDetails.isNotEmpty ||
+                            cardData.details.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          Text(
+                            cardData.unifiedDetails.isNotEmpty
+                                ? cardData.unifiedDetails
+                                : cardData.details,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                        if (cardData.unifiedBadges.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: cardData.unifiedBadges
+                                .map((badge) => _infoBadge(context, badge))
+                                .toList(growable: false),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (!hideOnlySeasonTitle) ...[
-                        Text(
-                          title,
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                        const SizedBox(height: 4),
-                      ],
-                      Text(details),
-                      if (metadata?.overview?.trim().isNotEmpty == true) ...[
-                        const SizedBox(height: 10),
-                        Text(
-                          metadata!.overview!.trim(),
-                          maxLines: 4,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                      if (cardData.unifiedDetails.isNotEmpty ||
-                          cardData.details.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        Text(
-                          cardData.unifiedDetails.isNotEmpty
-                              ? cardData.unifiedDetails
-                              : cardData.details,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                      if (cardData.unifiedBadges.isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: cardData.unifiedBadges
-                              .map((badge) => _infoBadge(context, badge))
-                              .toList(growable: false),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          const Divider(height: 1),
-          _versionEpisodes(context, season,
-              isTv: isTv, autofocusFirstEpisode: autofocusFirstEpisode),
-        ],
+            const Divider(height: 1),
+            _versionEpisodes(context, season,
+                isTv: isTv, autofocusFirstEpisode: autofocusFirstEpisode),
+          ],
+        ),
       ),
     );
   }
@@ -387,8 +398,8 @@ class _CloudResourceEpisodeSheetState
     required bool autofocusFirstEpisode,
   }) {
     final controls = widget.versionControls;
-    final requestedKey = _selectedVersionKeys[season.seasonNumber] ??
-        widget.initialVersionKey;
+    final requestedKey =
+        _selectedVersionKeys[season.seasonNumber] ?? widget.initialVersionKey;
     final versionIndex =
         season.versions.indexWhere((version) => version.key == requestedKey);
     final selectedIndex = versionIndex < 0 ? 0 : versionIndex;
@@ -397,8 +408,8 @@ class _CloudResourceEpisodeSheetState
     final videos = version?.videos ?? season.videos;
     final locked = controls?.onChangeSource != null;
     // 来源刷新时不能在已确认的版本消失后悄悄切换到第一份文件。
-    final missing = locked &&
-        (requestedKey == null ? version != null : versionIndex < 0);
+    final missing =
+        locked && (requestedKey == null ? version != null : versionIndex < 0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -509,7 +520,7 @@ class _CloudResourceEpisodeSheetState
           children: [
             Icon(badge.icon, size: 14),
             const SizedBox(width: 4),
-            Text(badge.label),
+            Flexible(child: Text(badge.label)),
           ],
         ),
       ),
@@ -558,31 +569,65 @@ class _CloudResourceEpisodeSheetState
       names: [video.name, video.remotePath],
       releaseTags: [video.releaseTags],
     );
+    final state = currentWatchState(
+      widget.watchStates[mediaWatchKey(
+        sourceId: sourceId,
+        remoteId: video.id.isEmpty ? video.remotePath : video.id,
+      )],
+      video.modifiedAt,
+    );
+    final inProgress = state != null && !state.watched && state.progress > 0;
+    final compact = MediaQuery.sizeOf(context).width < 440 ||
+        MediaQuery.textScalerOf(context).scale(14) > 19;
     final tile = ListTile(
-      leading: SizedBox(
-        width: 68,
+      selected: inProgress,
+      selectedTileColor:
+          Theme.of(context).colorScheme.primary.withValues(alpha: .09),
+      leading: compact
+          ? null
+          : SizedBox(
+              width: 68,
+              child: Text(
+                label,
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+      title: Tooltip(
+        message: video.name,
         child: Text(
-          label,
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
+          video.name,
+          maxLines: compact ? 2 : 1,
+          overflow: TextOverflow.ellipsis,
         ),
-      ),
-      title: Text(
-        video.name,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
       ),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (compact) Text(label),
           if (technicalBadges.isNotEmpty) ...[
             const SizedBox(height: 5),
             MediaTechnicalBadgeRow(badges: technicalBadges),
             const SizedBox(height: 4),
           ],
-          Text(_formatBytes(video.size)),
+          Wrap(spacing: 12, children: [
+            Text(_formatBytes(video.size)),
+            if (state?.watched == true) const Text('已看完'),
+            if (inProgress)
+              Text(
+                  '已看 ${detailsTime(state.position)} / ${detailsTime(state.duration)}'),
+          ]),
+          if (inProgress)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: LinearProgressIndicator(
+                value: state.progress,
+                semanticsLabel: '观看进度',
+                minHeight: 3,
+              ),
+            ),
           if (video.isShared)
             Text('共享自${video.sharedFromVersionLabel ?? '其他版本'}'),
         ],
@@ -598,6 +643,9 @@ class _CloudResourceEpisodeSheetState
           if (onRematchVideo != null)
             PopupMenuButton<String>(
               tooltip: '单视频操作',
+              style: DesktopControls.iconStyle(context),
+              popUpAnimationStyle: AppMotion.menuAnimation(context),
+              icon: const Icon(Icons.more_horiz, size: 20),
               onSelected: (action) {
                 if (action == 'rematch') onRematchVideo?.call(video);
               },

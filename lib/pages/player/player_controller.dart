@@ -6,7 +6,7 @@ import 'package:kanyingyin/services/cloud/range/openlist_stream_policy.dart';
 import 'package:kanyingyin/features/player/application/player_bookmark.dart';
 import 'package:kanyingyin/features/player/application/player_timeline_segments.dart';
 import 'package:kanyingyin/features/settings/application/typed_settings.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/foundation.dart';
 import 'package:kanyingyin/bean/dialog/dialog_helper.dart';
 import 'package:media_kit/media_kit.dart';
@@ -28,6 +28,7 @@ import 'package:kanyingyin/services/cloud/cloud_video_info.dart';
 import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_transport.dart';
 import 'package:kanyingyin/features/player/application/cloud_playback_cache_policy.dart';
+import 'package:kanyingyin/features/player/application/playback_diagnostics.dart';
 import 'package:kanyingyin/features/player/application/embedded_track_coordinator.dart';
 import 'package:kanyingyin/features/player/application/anime4k_coordinator.dart';
 import 'package:kanyingyin/features/player/application/anime4k_policy.dart';
@@ -213,6 +214,9 @@ abstract class _PlayerController with Store {
   String? _lastColorDiagnostic;
   Timer? _videoInfoTimer;
   Timer? _streamDemandTimer;
+  final playbackDiagnostics = Observable<PlaybackDiagnostics?>(null);
+  final _recentSeek = Stopwatch();
+  final _recentTrackChange = Stopwatch();
   int buttonSkipTime = 80;
   int arrowKeySkipTime = 10;
 

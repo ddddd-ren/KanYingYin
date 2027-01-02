@@ -19,6 +19,9 @@ void main() {
       int download = 1000000,
       double latency = 50,
       bool playing = true,
+      bool buffering = false,
+      bool busy = true,
+      bool seeking = false,
       double? bitrate = 32000000,
       double speed = 1,
       int extra = 0,
@@ -34,16 +37,50 @@ void main() {
             bufferSeconds: buffer,
             speed: speed,
             playing: playing,
-            buffering: false,
+            buffering: buffering,
+            seeking: seeking,
             durationSeconds: 1000,
             bitsPerSecond: bitrate),
         totalBytes: 1000000000,
         extraBytes: extra,
         chunkSize: 16 << 20,
         maxChunks: 128,
-        busy: true);
+        busy: busy);
   }
 
+  test('掉速需连续采样，跳转、暂停、读满与空闲时不误报供流不足', () {
+    sample(1, buffer: 1, rate: 0, buffering: true);
+    expect(policy.supplyLimited, isFalse);
+    sample(2, buffer: 0, rate: 0, buffering: true);
+    expect(policy.supplyLimited, isTrue);
+    expect(policy.latencyMs, 50);
+    sample(3, buffer: 0, rate: 0, seeking: true);
+    expect(policy.supplyLimited, isFalse);
+    for (var t = 4; t <= 6; t++) {
+      sample(t, rate: 0, buffer: 0, busy: false);
+    }
+    expect(policy.supplyLimited, isFalse);
+    sample(7, buffer: 0, rate: 0, playing: false);
+    sample(8, buffer: 0, rate: 0, playing: false);
+    expect(policy.supplyLimited, isFalse);
+    sample(9, buffer: 0, rate: 0, extra: 100000000);
+    sample(10, buffer: 0, rate: 0, extra: 100000000);
+    expect(policy.supplyLimited, isFalse);
+  });
+  test('播放器缺缓存但下载已超过消耗，避免仅凭低水位反复加并发', () {
+    for (var t = 1; t <= 8; t++) {
+      sample(t, rate: 8000000, buffer: 1.0 * t);
+    }
+    expect(policy.reads, 2);
+    expect(policy.background, 1);
+  });
+  test('预读已经暂停时，播放器缓存开始下降且接近耗尽就恢复流水读取', () {
+    sample(1, rate: 8000000, buffer: 100);
+    expect(policy.reads, 1);
+    sample(2, rate: 8000000, buffer: 6);
+    expect(policy.reads, 2);
+    expect(policy.background, 1);
+  });
   test('缓冲低时试探提速，无 15% 收益回退并留出前台通道', () {
     for (var t = 1; t <= 5; t++) {
       sample(t);
@@ -58,6 +95,20 @@ void main() {
     sample(11, buffer: 200);
     expect(policy.ahead, 0);
     expect(policy.reads, 1);
+  });
+  test('跳转中断提速试验时撤回未经验证的并发，反复切轨不会逐次累加', () {
+    for (var t = 1; t <= 5; t++) {
+      sample(t);
+    }
+    expect(policy.reads, 3);
+    policy.seek(const Duration(seconds: 6));
+    expect(policy.reads, 2);
+    for (var t = 7; t <= 11; t++) {
+      sample(t);
+    }
+    expect(policy.reads, 3);
+    policy.seek(const Duration(seconds: 12));
+    expect(policy.reads, 2);
   });
   test('有效吞吐改善后允许继续提速，网卡拥塞增大延迟时降档', () {
     for (var t = 1; t <= 15; t++) {

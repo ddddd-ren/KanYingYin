@@ -75,6 +75,29 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
   Map<String, CloudWorkTmdbRecord> get recordsByWorkKey =>
       UnmodifiableMapView<String, CloudWorkTmdbRecord>(_records);
 
+  CloudWorkTmdbRepository get repository => _repository;
+
+  /// 手动联动已经写好索引和作品，只刷新当前网盘的内存记录，不启动刮削队列。
+  Future<void> refreshStoredRecords(String sourceId) async {
+    final generation = _generation;
+    final revision = _recordsRevision;
+    final stored = await _repository.getBySource(sourceId);
+    if (generation != _generation) return;
+    if (revision != _recordsRevision) {
+      return refreshStoredRecords(sourceId);
+    }
+    _records
+      ..removeWhere((_, record) => record.sourceId == sourceId)
+      ..addEntries(stored.map((record) => MapEntry(record.workKey, record)));
+    _markRecordsChanged();
+    _restoringCache = true;
+    try {
+      notifyListeners();
+    } finally {
+      _restoringCache = false;
+    }
+  }
+
   /// 每个网盘有独立的任务代次、刮削队列和记录缓存。
   CloudWorkTmdbCoordinator forAnotherSource() => CloudWorkTmdbCoordinator(
         repository: _repository,

@@ -38,6 +38,17 @@ class OpenListClient implements CloudDriveClient {
   final CloudSource _source;
   final CloudCredentialStore _credentialStore;
   final Dio _dio;
+  final _pending = <CancelToken>{};
+  bool _closed = false;
+
+  CancelToken _beginRequest() {
+    if (_closed) {
+      throw const CloudDriveException(CloudDriveErrorType.cancelled);
+    }
+    final token = CancelToken();
+    _pending.add(token);
+    return token;
+  }
 
   static const _userAgent = 'KanYingYin/2.1 (Windows)';
   static const _providers115 = {'115 Open', '115 Cloud'};
@@ -68,9 +79,11 @@ class OpenListClient implements CloudDriveClient {
   }
 
   Future<CloudCredential> _login(CloudCredential credential) async {
+    final request = _beginRequest();
     try {
       final response = await _dio.post<Object?>(
         '/api/auth/login',
+        cancelToken: request,
         data: <String, Object?>{
           'username': credential.username ?? '',
           'password': credential.password ?? '',
@@ -96,6 +109,8 @@ class OpenListClient implements CloudDriveClient {
       throw _mapDioError(error, authenticationRequest: true);
     } on FormatException {
       throw const CloudDriveException(CloudDriveErrorType.incompatible);
+    } finally {
+      _pending.remove(request);
     }
   }
 
@@ -205,16 +220,27 @@ class OpenListClient implements CloudDriveClient {
   Future<CloudPlaybackResource> resolvePlayback(Object reference) async {
     final file = await _fetchFile(_pathOf(reference));
     final raw = file.rawUrl;
-    if (raw == null ||
+    if (raw == null) {
+      throw CloudDriveException(CloudDriveErrorType.incompatible,
+          addressIssue: file.hasMalformedUrl
+              ? CloudPlaybackAddressIssue.malformedLink
+              : CloudPlaybackAddressIssue.missingLink);
+    }
+    if (raw.hasScheme && !const {'http', 'https'}.contains(raw.scheme)) {
+      throw const CloudDriveException(CloudDriveErrorType.incompatible,
+          addressIssue: CloudPlaybackAddressIssue.unsupportedProtocol);
+    }
+    if (!raw.hasScheme ||
         !raw.hasAuthority ||
         raw.host.isEmpty ||
-        raw.userInfo.isNotEmpty ||
-        !const {'http', 'https'}.contains(raw.scheme)) {
-      throw const CloudDriveException(CloudDriveErrorType.incompatible);
+        raw.userInfo.isNotEmpty) {
+      throw const CloudDriveException(CloudDriveErrorType.incompatible,
+          addressIssue: CloudPlaybackAddressIssue.malformedLink);
     }
     if (_providers115.contains(file.provider)) {
       if (!OpenListAddress.supports115(_source.baseUrl)) {
-        throw const CloudDriveException(CloudDriveErrorType.invalidAddress);
+        throw const CloudDriveException(CloudDriveErrorType.invalidAddress,
+            addressIssue: CloudPlaybackAddressIssue.unsupported115Source);
       }
       // 只使用当前服务实际给出的同源代理链接，不拼接路径或转发登录信息。
       if (OpenListAddress.isProxyUrl(_source.baseUrl, raw)) {
@@ -228,6 +254,7 @@ class OpenListClient implements CloudDriveClient {
           : raw;
       if (!isTrusted115Download(uri)) {
         throw CloudDriveException(CloudDriveErrorType.incompatible,
+            addressIssue: CloudPlaybackAddressIssue.unsupported115Download,
             downloadHost: uri.host);
       }
       // 115 的下载地址绑定取链请求的 UA，不能把 OpenList 登录头发给下载站。
@@ -267,9 +294,11 @@ class OpenListClient implements CloudDriveClient {
   Future<Map<String, dynamic>> _postOnce(
       String path, Map<String, Object?> body, String? token,
       {required bool get}) async {
+    final request = _beginRequest();
     try {
       final response = await _dio.request<Object?>(
         path,
+        cancelToken: request,
         data: get ? null : body,
         options:
             Options(method: get ? 'GET' : 'POST', headers: <String, Object?>{
@@ -283,6 +312,8 @@ class OpenListClient implements CloudDriveClient {
       throw _mapDioError(error);
     } on FormatException {
       throw const CloudDriveException(CloudDriveErrorType.incompatible);
+    } finally {
+      _pending.remove(request);
     }
   }
 
@@ -299,6 +330,9 @@ class OpenListClient implements CloudDriveClient {
           .hasMatch('${response['message']}')) {
         throw const CloudDriveException(CloudDriveErrorType.rateLimited);
       }
+      if (!authenticationRequest && _expiredLink.hasMatch('${response['message']}')) {
+        throw const CloudDriveException(CloudDriveErrorType.expiredLink);
+      }
       throw CloudDriveException(
         _mapStatus(
           code.toInt(),
@@ -311,10 +345,18 @@ class OpenListClient implements CloudDriveClient {
     return Map<String, dynamic>.from(data);
   }
 
+  static final _expiredLink = RegExp(
+    r'(?:signature|download link|signed url|直链|下载链接|签名)\s*(?:has |is |已)?(?:expired|过期|失效)',
+    caseSensitive: false,
+  );
+
   static CloudDriveException _mapDioError(
     DioException error, {
     bool authenticationRequest = false,
   }) {
+    if (CancelToken.isCancel(error)) {
+      return const CloudDriveException(CloudDriveErrorType.cancelled);
+    }
     final cause = error.error;
     if (error.type == DioExceptionType.connectionTimeout ||
         error.type == DioExceptionType.sendTimeout ||
@@ -330,6 +372,11 @@ class OpenListClient implements CloudDriveClient {
       return const CloudDriveException(CloudDriveErrorType.invalidAddress);
     }
     final status = error.response?.statusCode;
+    final body = error.response?.data;
+    if (!authenticationRequest && body is Map &&
+        _expiredLink.hasMatch('${body['message']}')) {
+      return const CloudDriveException(CloudDriveErrorType.expiredLink);
+    }
     if (status != null) {
       return CloudDriveException(
         _mapStatus(
@@ -350,6 +397,7 @@ class OpenListClient implements CloudDriveClient {
         401 => CloudDriveErrorType.authentication,
         403 => CloudDriveErrorType.permission,
         404 => CloudDriveErrorType.notFound,
+        410 => CloudDriveErrorType.expiredLink,
         408 || 504 => CloudDriveErrorType.timeout,
         429 => CloudDriveErrorType.rateLimited,
         502 || 503 => CloudDriveErrorType.network,
@@ -357,7 +405,15 @@ class OpenListClient implements CloudDriveClient {
       };
 
   @override
-  Future<void> close() async => _dio.close(force: true);
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    for (final token in _pending) {
+      token.cancel();
+    }
+    _pending.clear();
+    _dio.close(force: true);
+  }
 
   @override
   String toString() => 'OpenListClient(sourceId: ${_source.id})';

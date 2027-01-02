@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/modules/cloud/cloud_file_entry.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
@@ -15,6 +17,7 @@ import 'package:kanyingyin/services/cloud/range/cloud_range_relay_service.dart';
 import 'package:kanyingyin/services/cloud/range/cloud_range_relay_protocol.dart';
 import 'package:kanyingyin/services/cloud/range/cloud_range_remote_reader.dart';
 import 'package:kanyingyin/services/cloud/cloud_provider_registry.dart';
+import 'package:kanyingyin/services/cloud/openlist/openlist_client.dart';
 import 'package:kanyingyin/services/cloud/baidu/baidu_range_remote_reader.dart';
 import 'package:kanyingyin/services/cloud/quark/quark_range_remote_reader.dart';
 import 'package:kanyingyin/pages/video/local_video_controller.dart';
@@ -44,7 +47,7 @@ void main() {
 
   test('观看历史从同一播放列表补齐当前集缺失的海报', () async {
     final controller = LocalVideoController(
-      resolveCloudPlayback: (target) async => CloudResolvedPlayback(
+      resolveCloudPlayback: (target, {requestToken}) async => CloudResolvedPlayback(
         target: target,
         videoUrl: 'https://cdn.example.com${target.remotePath}',
         httpHeaders: const <String, String>{},
@@ -135,6 +138,142 @@ void main() {
     expect(result.cloudProviderName, 'OpenList');
     expect(client.closed, isTrue);
     expect(relayCalls, 0);
+  });
+
+  test('OpenList 首帧前不请求，连续换集及退出时实际取消等待中的 /api/fs/get', () async {
+    final adapters = [_WaitingOpenListAdapter(), _WaitingOpenListAdapter()];
+    var clients = 0;
+    final resolver = CloudPlaybackResolver(
+      sourceRepository: repository,
+      credentialStore: MemoryCloudCredentialStore(),
+      clientFactory: (source, credentials, _) => OpenListClient(
+        source: source,
+        credentialStore: credentials,
+        dio: Dio()..httpClientAdapter = adapters[clients++],
+      ),
+    );
+    final controller = LocalVideoController(
+      initializePlayer: (_) async => fail('已取消的取链不能启动播放器'),
+    );
+    await controller.openCloudPlayback(
+      seriesTitle: '剧集',
+      targets: [
+        for (final id in ['1', '2'])
+          CloudPlaybackTarget(
+              sourceId: source.id,
+              remotePath: '/$id.mkv',
+              stableId: id,
+              title: id),
+      ],
+      selectedStableId: '1',
+      resolver: resolver.resolve,
+    );
+    expect(clients, 0);
+    final first = controller.changeEpisode(1);
+    const limit = Duration(seconds: 3);
+    expect(await adapters.first.started.future.timeout(limit), '/api/fs/get');
+    final second = controller.changeEpisode(2);
+    await adapters.first.cancelled.future.timeout(limit);
+    await first.timeout(limit);
+    expect(controller.currentEpisode, 2);
+    expect(controller.loading, isTrue);
+    expect(controller.errorMessage, isNull);
+    expect(await adapters.last.started.future.timeout(limit), '/api/fs/get');
+    controller.invalidatePlaybackOperations();
+    await adapters.last.cancelled.future.timeout(limit);
+    await second.timeout(limit);
+    expect(adapters.map((adapter) => adapter.forceClosed), [true, true]);
+    expect(controller.errorMessage, isNull);
+  });
+
+  test('换集前停止播放器和保存进度乱序完成时只请求最后选择的剧集', () async {
+    final requests = <String>[];
+    final controller = LocalVideoController(
+      initializePlayer: (_) async {},
+      resolveCloudPlayback: (target, {requestToken}) async {
+        requests.add(target.stableId);
+        return CloudResolvedPlayback(
+            target: target, videoUrl: 'https://cdn/file', httpHeaders: const {});
+      },
+    );
+    await controller.openCloudPlayback(
+      seriesTitle: '剧集',
+      targets: [
+        for (final id in ['1', '2'])
+          CloudPlaybackTarget(
+              sourceId: source.id,
+              remotePath: '/$id.mkv',
+              stableId: id,
+              title: id),
+      ],
+      selectedStableId: '1',
+    );
+    final wait = Completer<void>();
+    final first = controller.changeEpisode(1, readyToPlay: wait.future);
+    await controller.changeEpisode(2);
+    wait.complete();
+    await first;
+    expect(requests, ['2']);
+    expect(controller.currentEpisode, 2);
+    expect(controller.loading, isFalse);
+  });
+
+  test('中转探测期间退出立即关闭读取器，迟到的中转服务不交给播放器', () async {
+    final probing = Completer<void>();
+    final relay = Completer<CloudRangeRelayPlayback>();
+    final reader = _FakeRangeReader();
+    final lease = _FakePlaybackLease();
+    final resolver = CloudPlaybackResolver(
+      sourceRepository: repository,
+      credentialStore: MemoryCloudCredentialStore(),
+      providerRegistry: CloudProviderRegistry(
+        clientFactories: {
+          CloudSourceType.openList: (_, __, ___) => _FakeClient(
+              resource: CloudPlaybackResource(
+                  uri: Uri.parse('https://cdn.example.com/file'),
+                  transport: CloudPlaybackTransport.rangeRelay)),
+        },
+        rangeReaderFactories: {
+          CloudSourceType.openList: ({
+            required source,
+            required resource,
+            required refreshResource,
+            required credentialStore,
+          }) =>
+              reader,
+        },
+      ),
+      relayStarter: ({
+        required reader,
+        required providerKey,
+        required providerName,
+        required providerType,
+      }) {
+        probing.complete();
+        return relay.future;
+      },
+    );
+    final coordinator = CloudPlaybackOperationCoordinator();
+    final token = coordinator.beginRequest(coordinator.beginSession());
+    final resolving = resolver.resolve(
+      CloudPlaybackTarget(
+          sourceId: source.id,
+          remotePath: '/video.mkv',
+          stableId: 'v',
+          title: '剧集'),
+      requestToken: token,
+    );
+    await probing.future.timeout(const Duration(seconds: 3));
+    coordinator.cancelRequest();
+    expect(reader.closeCalls, 1);
+    relay.complete(CloudRangeRelayPlayback(
+      uri: Uri.parse('http://127.0.0.1:32100/video'),
+      lease: lease,
+      totalLength: 100,
+    ));
+    await expectLater(resolving, throwsA(isA<CloudPlaybackCancelled>()));
+    expect(lease.closeCalls, 1);
+    expect(reader.closeCalls, 1);
   });
 
   test('夸克原文件转换为本机地址并返回租约', () async {
@@ -615,7 +754,7 @@ void main() {
   test('同来源播放列表切集时重新解析对应远程路径', () async {
     final resolvedPaths = <String>[];
     final controller = LocalVideoController(
-      resolveCloudPlayback: (target) async {
+      resolveCloudPlayback: (target, {requestToken}) async {
         resolvedPaths.add(target.remotePath);
         return CloudResolvedPlayback(
           target: target,
@@ -651,12 +790,12 @@ void main() {
     expect(controller.roadList.single.data, ['/Show/E01.mkv', '/Show/E02.mkv']);
   });
 
-  test('首次打开在返回前解析且首帧消费预解析结果', () async {
+  test('进入播放页前只准备选集，首帧后才取链并传入续播进度', () async {
     var resolveCalls = 0;
     final relayLease = _FakePlaybackLease();
     final initialized = <PlaybackInitParams>[];
     final controller = LocalVideoController(
-      resolveCloudPlayback: (target) async {
+      resolveCloudPlayback: (target, {requestToken}) async {
         resolveCalls++;
         return CloudResolvedPlayback(
           target: target,
@@ -684,12 +823,15 @@ void main() {
       ],
       selectedStableId: 'e1',
     );
-    expect(resolveCalls, 1);
+    expect(resolveCalls, 0);
+    expect(controller.loading, isTrue);
+    expect(controller.currentPlaybackHistoryKey, 'openlist-home|e1');
     expect(initialized, isEmpty);
 
-    await controller.changeEpisode(1);
+    await controller.changeEpisode(1, offset: 37);
     expect(resolveCalls, 1);
-    expect(initialized.single.offset, 0);
+    expect(controller.loading, isFalse);
+    expect(initialized.single.offset, 37);
     expect(initialized.single.httpHeaders, {'X-Token': 'first'});
     expect(initialized.single.networkRoute, PlaybackNetworkRoute.direct);
     expect(initialized.single.cloudProviderName, '夸克');
@@ -706,7 +848,7 @@ void main() {
         r'C:\cache\fcfbab7f75d5bce9db75428927450312e36554be0123456789abcdef01234567.ass';
     final initialized = <PlaybackInitParams>[];
     final controller = LocalVideoController(
-      resolveCloudPlayback: (target) async => CloudResolvedPlayback(
+      resolveCloudPlayback: (target, {requestToken}) async => CloudResolvedPlayback(
         target: target,
         videoUrl: 'https://cdn/episode',
         httpHeaders: const <String, String>{},
@@ -745,45 +887,60 @@ void main() {
     );
   });
 
-  test('首次解析失败时不初始化播放器', () async {
-    var initialized = false;
+  test('换集取链失败留在所选集，重试清除错误并按原进度播放', () async {
+    final attempts = <String>[];
+    final initialized = <PlaybackInitParams>[];
     final controller = LocalVideoController(
-      resolveCloudPlayback: (_) async => throw StateError('解析失败'),
-      initializePlayer: (_) async => initialized = true,
-    );
-
-    await expectLater(
-      controller.openCloudPlayback(
-        seriesTitle: '测试动画',
-        targets: const [
-          CloudPlaybackTarget(
-            sourceId: 'openlist-home',
-            remotePath: '/Show/E01.mkv',
-            stableId: 'e1',
-            title: '第 1 集',
-          )
-        ],
-        selectedStableId: 'e1',
-      ),
-      throwsStateError,
-    );
-    expect(initialized, isFalse);
-  });
-
-  test('未消费的云播放预解析租约在退出时释放', () async {
-    final lease = _FakePlaybackLease();
-    final controller = LocalVideoController(
-      resolveCloudPlayback: (target) async => CloudResolvedPlayback(
-        target: target,
-        videoUrl: 'http://127.0.0.1:32000/token',
-        httpHeaders: const <String, String>{},
-        transport: CloudPlaybackTransport.rangeRelay,
-        lease: lease,
-      ),
-      initializePlayer: (_) async {},
+      resolveCloudPlayback: (target, {requestToken}) async {
+        attempts.add(target.stableId);
+        if (attempts.length == 2) {
+          throw const CloudDriveException(CloudDriveErrorType.timeout);
+        }
+        return CloudResolvedPlayback(
+            target: target,
+            videoUrl: 'https://cdn/${target.stableId}',
+            httpHeaders: const {});
+      },
+      initializePlayer: (params) async => initialized.add(params),
     );
 
     await controller.openCloudPlayback(
+      seriesTitle: '测试动画',
+      targets: const [
+        CloudPlaybackTarget(
+            sourceId: 's', remotePath: '/1.mkv', stableId: '1', title: '1'),
+        CloudPlaybackTarget(
+            sourceId: 's', remotePath: '/2.mkv', stableId: '2', title: '2'),
+      ],
+      selectedStableId: '1',
+    );
+    await controller.changeEpisode(1);
+    await controller.changeEpisode(2, offset: 18);
+    expect(controller.loading, isFalse);
+    expect(controller.errorMessage, contains('超时'));
+    expect(controller.currentEpisode, 2);
+    expect(initialized, hasLength(1));
+    await controller.changeEpisode(controller.currentEpisode, offset: 18);
+    expect(attempts, ['1', '2', '2']);
+    expect(controller.errorMessage, isNull);
+    expect(initialized.last.offset, 18);
+    expect(initialized.last.episode, 2);
+  });
+
+  test('取链期间退出播放页，迟到的中转租约释放且不初始化播放器', () async {
+    final lease = _FakePlaybackLease();
+    final resolved = Completer<CloudResolvedPlayback>();
+    var started = false;
+    var initialized = false;
+    final controller = LocalVideoController(
+      resolveCloudPlayback: (target, {requestToken}) {
+        started = true;
+        return resolved.future;
+      },
+      initializePlayer: (_) async => initialized = true,
+    );
+
+    final opened = controller.openCloudPlayback(
       seriesTitle: '测试动画',
       targets: const <CloudPlaybackTarget>[
         CloudPlaybackTarget(
@@ -795,10 +952,24 @@ void main() {
       ],
       selectedStableId: 'e1',
     );
+    expect(started, isFalse);
+    await opened;
+    final loading = controller.changeEpisode(1);
+    expect(started, isTrue);
+    expect(controller.loading, isTrue);
     controller.invalidatePlaybackOperations();
-    await Future<void>.delayed(Duration.zero);
+    resolved.complete(CloudResolvedPlayback(
+      target: controller.currentCloudPlaybackTarget!,
+      videoUrl: 'http://127.0.0.1:32000/token',
+      httpHeaders: const <String, String>{},
+      transport: CloudPlaybackTransport.rangeRelay,
+      lease: lease,
+    ));
+    await loading;
 
     expect(lease.closeCalls, 1);
+    expect(initialized, isFalse);
+    expect(controller.errorMessage, isNull);
   });
 
   test('刷新链接沿用旧有效字幕并替换地址和请求头', () {
@@ -1141,7 +1312,7 @@ void main() {
           sourceId: 's', remotePath: '/3.mkv', stableId: '3', title: '3'),
     ];
     final controller = LocalVideoController(
-      resolveCloudPlayback: (target) {
+      resolveCloudPlayback: (target, {requestToken}) {
         if (target.stableId == '2') return episode2.future;
         if (target.stableId == '3') return episode3.future;
         return Future.value(CloudResolvedPlayback(
@@ -1178,7 +1349,7 @@ void main() {
     final oldResult = Completer<CloudResolvedPlayback>();
     final newResult = Completer<CloudResolvedPlayback>();
     final controller = LocalVideoController(
-      resolveCloudPlayback: (target) =>
+      resolveCloudPlayback: (target, {requestToken}) =>
           target.sourceId == 'old' ? oldResult.future : newResult.future,
       initializePlayer: (_) async {},
     );
@@ -1186,14 +1357,16 @@ void main() {
         sourceId: 'old', remotePath: '/old.mkv', stableId: 'old', title: '旧');
     const newTarget = CloudPlaybackTarget(
         sourceId: 'new', remotePath: '/new.mkv', stableId: 'new', title: '新');
-    final oldOpen = controller.openCloudPlayback(
+    await controller.openCloudPlayback(
         seriesTitle: '旧系列',
         targets: const [oldTarget],
         selectedStableId: 'old');
-    final newOpen = controller.openCloudPlayback(
+    final oldOpen = controller.changeEpisode(1);
+    await controller.openCloudPlayback(
         seriesTitle: '新系列',
         targets: const [newTarget],
         selectedStableId: 'new');
+    final newOpen = controller.changeEpisode(1);
     newResult.complete(const CloudResolvedPlayback(
         target: newTarget, videoUrl: 'https://new', httpHeaders: {}));
     await newOpen;
@@ -1248,6 +1421,30 @@ void main() {
     expect(videoPage, contains('await changeEpisode('));
     expect(videoPage, contains("'VideoPage: failed to initialize playback'"));
   });
+}
+
+class _WaitingOpenListAdapter implements HttpClientAdapter {
+  final started = Completer<String>();
+  final cancelled = Completer<void>();
+  bool forceClosed = false;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    started.complete(options.path);
+    // 只有 Dio 的取消信号能结束等待，单纯丢弃返回值不会通过测试。
+    if (cancelFuture == null) fail('取链请求未绑定取消信号');
+    await cancelFuture;
+    cancelled.complete();
+    throw DioException.requestCancelled(
+        requestOptions: options, reason: 'cancelled');
+  }
+
+  @override
+  void close({bool force = false}) => forceClosed = force;
 }
 
 class _FakeClient implements CloudDriveClient {

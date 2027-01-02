@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/widgets/cloud_poster_image.dart';
@@ -181,7 +181,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: GridView.builder(
-          cacheExtent: 0,
+          scrollCacheExtent: ScrollCacheExtent.pixels(0),
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 1,
             mainAxisExtent: 500,

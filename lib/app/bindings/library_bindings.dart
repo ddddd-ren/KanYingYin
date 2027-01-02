@@ -35,14 +35,12 @@ import 'package:kanyingyin/services/android_document_cache.dart';
 import 'package:kanyingyin/services/file_system_media_entry_provider.dart';
 import 'package:kanyingyin/services/local_media_entry_provider.dart';
 import 'package:kanyingyin/services/media_recognition_settings.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_ai_search_assist.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_api_key_provider.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_engine.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_frame_extractor.dart';
-import 'package:kanyingyin/services/tmdb/tmdb_vision_model_client.dart';
-import 'package:kanyingyin/services/tmdb/tmdb_vision_model_credentials.dart';
-import 'package:path/path.dart' as p;
 import 'package:kanyingyin/services/cloud/cloud_playback_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
 import 'package:kanyingyin/services/local_playback_request_builder.dart';
@@ -177,38 +175,12 @@ void registerLibraryBindings(Injector i) {
         'tmdbAutoScrape',
         defaultValue: true,
       ),
-      tmdbVisionSearchAssist: (seriesName, items) async {
-        final config = TmdbVisionModelConfig.fromMap(
-          Modular.get<TypedSettings>().get('tmdbVisionModel'),
-        );
-        if (!config.enabled || !config.isConfigured) {
-          throw StateError('请先在我页配置 AI 识别与分类模型');
-        }
-        final key = await Modular.get<TmdbVisionModelCredentials>().read();
-        if (key.isEmpty) throw StateError('请先在我页配置 AI 识别与分类模型 API Key');
-        final item = items.where((value) => value.location.isFile).firstOrNull;
-        if (item == null) return null;
-        final frames = await TmdbVisionFrameExtractor().extract(item);
-        return Modular.get<TmdbVisionModelClient>().identify(
-          config: config,
-          apiKey: key,
-          fileName: item.name,
-          directoryName: p.basename(item.parentPath),
-          seasonEpisodeInfo: <String>[
-            if (item.seasonNumber != null) 'S${item.seasonNumber}',
-            if (item.episodeNumber != null) 'E${item.episodeNumber}',
-          ].join(' '),
-          existingTmdbInfo: <String, Object?>{
-            if (item.tmdb != null) ...<String, Object?>{
-              'title': item.tmdb!.title,
-              'overview': item.tmdb!.overview,
-              'genres': item.tmdb!.genres,
-            },
-            'seriesName': seriesName,
-          },
-          frames: frames,
-        );
-      },
+      tmdbVisionSearchAssist: (seriesName, items) =>
+          Modular.get<TmdbAiSearchAssist>().identifyLocal(
+        seriesName,
+        items,
+        extractFrames: TmdbVisionFrameExtractor().extract,
+      ),
       tmdbVisionClassificationApply: (seriesName, items, metadata) async {
         unawaited(Modular.get<MediaAiClassifier>().process(
           () => Modular.get<LocalController>().localMediaLibrary,
@@ -243,6 +215,10 @@ class _LocalControllerLibraryPort implements LocalLibraryPort {
   @override
   Future<void> ensureLibrary({bool refresh = false}) =>
       _controller.ensureCategoryIndex(refresh: refresh);
+
+  @override
+  Future<bool> updateSeriesTitle(Iterable<String> videoPaths, String title) =>
+      _controller.updateLocalSeriesTitle(videoPaths, title);
 }
 
 class _CloudResourcesLibraryPort implements CloudLibraryPort {

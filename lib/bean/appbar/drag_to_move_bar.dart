@@ -1,5 +1,5 @@
 import 'package:kanyingyin/utils/utils.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:window_manager/window_manager.dart';
 
 /// A widget for drag to move window.

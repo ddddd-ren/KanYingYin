@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/modules/cloud/cloud_file_entry.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
@@ -110,6 +110,15 @@ void main() {
     expect(find.text('添加网盘来源'), findsOneWidget);
     expect(find.text('配置迁移'), findsNothing);
     expect(find.text('还没有添加网盘数据源'), findsOneWidget);
+  });
+
+  testWidgets('网盘来源选择页显示「添加 OpenList」', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: CloudSourceTypePickerPage()),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('添加 OpenList'), findsOneWidget);
   });
 
   testWidgets('添加菜单分开提供本机和服务器 OpenList', (tester) async {

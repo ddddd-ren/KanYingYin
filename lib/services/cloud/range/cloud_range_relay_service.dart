@@ -124,8 +124,9 @@ class CloudRangeRelayService {
         directory: directory,
         providerName: normalizedProviderName,
         tuning: tuning,
-        adaptiveOpenList:
-            _capabilities.isWindows && providerType == CloudSourceType.openList,
+        adaptiveOpenList: _capabilities.isWindows &&
+            (providerType == CloudSourceType.openList ||
+                providerType == CloudSourceType.p115),
       );
       late final _TrackedPlaybackLease lease;
       lease = _TrackedPlaybackLease(

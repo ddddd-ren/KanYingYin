@@ -3,8 +3,7 @@ import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_resolver.dart';
 import 'package:kanyingyin/services/local_playback_request_builder.dart';
 
-typedef MediaCategoryCloudPlaybackResolver = Future<CloudResolvedPlayback>
-    Function(CloudPlaybackTarget target);
+typedef MediaCategoryCloudPlaybackResolver = CloudPlaybackInitializer;
 
 /// 媒体库功能访问本地媒体的最小端口。
 abstract interface class LocalLibraryPort {
@@ -13,6 +12,8 @@ abstract interface class LocalLibraryPort {
   CloudMediaLibrary get cachedLibrary;
 
   Future<void> ensureLibrary({bool refresh = false});
+
+  Future<bool> updateSeriesTitle(Iterable<String> videoPaths, String title);
 }
 
 /// 媒体库功能访问网盘媒体的最小端口。

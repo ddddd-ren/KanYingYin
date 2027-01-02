@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/features/episode_matching/application/manual_episode_match_controller.dart';
 import 'package:kanyingyin/features/episode_matching/domain/manual_episode_match.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_episode_section.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_error.dart';
 
 typedef ManualEpisodeSaveCallback = Future<void> Function(
   TmdbMetadata metadata,
@@ -95,18 +96,16 @@ final class _ManualEpisodeMatchDialogState<TResult>
         _saving = true;
         _saveError = null;
       });
+      // 先让保存状态绘制出来，再执行较大的索引更新。
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
       await widget.onSave(metadata, seasonNumber, assignments);
       if (mounted) Navigator.of(context).pop<TResult>();
     } on Object catch (error) {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _saveError = error is StateError
-            ? error.message
-            : error.toString().replaceFirst(
-                  RegExp(r'^\w+(?:Error|Exception):\s*'),
-                  '',
-                );
+        _saveError = tmdbErrorMessage(error, fallback: '保存匹配失败，请重试');
       });
     }
   }
@@ -235,10 +234,7 @@ final class _ManualEpisodeMatchDialogState<TResult>
             const SizedBox(width: 12),
             Flexible(
               child: DropdownButtonFormField<int>(
-                key: ValueKey((
-                  selected,
-                  controller.operationError
-                )),
+                key: ValueKey((selected, controller.operationError)),
                 initialValue: selected < 0 ? null : selected,
                 isExpanded: true,
                 decoration: const InputDecoration(
@@ -309,9 +305,8 @@ final class _ManualEpisodeMatchDialogState<TResult>
   }
 
   String _sectionLabel(TmdbEpisodeSection section) {
-    final name = section.name.trim().isEmpty
-        ? '分组 ${section.groupOrder}'
-        : section.name;
+    final name =
+        section.name.trim().isEmpty ? '分组 ${section.groupOrder}' : section.name;
     final group = section.group.name.trim();
     return '分组 · $name（${section.items.length} 集）'
         ' · 标准第 ${section.seasonNumber} 季'
@@ -330,24 +325,49 @@ final class _ManualEpisodeMatchDialogState<TResult>
     if (controller.episodes.isEmpty) {
       return _message(error ?? '当前季度没有可匹配的剧集');
     }
+    final visible = controller.onlyCurrent
+        ? controller.items
+            .where((item) => item.resourceId == controller.focusId)
+            .toList()
+        : controller.items;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         if (error != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
-            child: Text(
-              error,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            child: _message(error),
+          ),
+        if (controller.hasLinkPreview)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              children: [
+                Text(
+                    '匹配预览 · 已选 ${controller.assignments.length} / ${controller.items.length} 个文件'),
+                if (controller.hasUnselectedProposals)
+                  TextButton(
+                    onPressed: _saving ? null : controller.includeProposals,
+                    child: const Text('勾选本组建议'),
+                  ),
+                if (controller.focusId != null)
+                  FilterChip(
+                    label: const Text('仅匹配当前文件'),
+                    selected: controller.onlyCurrent,
+                    onSelected: _saving ? null : controller.setOnlyCurrent,
+                  ),
+              ],
             ),
           ),
         Expanded(
           child: ListView.separated(
             padding: const EdgeInsets.all(20),
-            itemCount: controller.items.length,
+            itemCount: visible.length,
             separatorBuilder: (_, __) => const SizedBox(height: 10),
             itemBuilder: (context, index) =>
-                _resourceRow(context, controller.items[index]),
+                _resourceRow(context, visible[index]),
           ),
         ),
       ],
@@ -359,10 +379,31 @@ final class _ManualEpisodeMatchDialogState<TResult>
     ManualEpisodeMatchItem item,
   ) {
     final controller = widget.controller;
-    final title = Column(
+    final id = item.resourceId;
+    final checked = controller.isSelected(id);
+    final label = item.manualOverride && !checked
+        ? '已人工匹配，保留原结果'
+        : !checked
+            ? controller.isProposal(id)
+                ? '待确认 · 勾选后应用建议'
+                : controller.isPending(id)
+                    ? '待确认 · 请选择对应集号'
+                    : '未选择'
+            : controller.isConfirmedProposal(id)
+                ? '已确认建议'
+                : controller.isEdited(id)
+                    ? '人工确认'
+                    : '自动匹配';
+    final details = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(item.originalName, maxLines: 2, overflow: TextOverflow.ellipsis),
+        if (controller.hasLinkPreview)
+          Text(label,
+              style: Theme.of(context)
+                  .textTheme
+                  .labelMedium
+                  ?.copyWith(color: Theme.of(context).colorScheme.primary)),
         if (item.parentName case final directory? when directory.isNotEmpty)
           Text(directory,
               maxLines: 1,
@@ -370,6 +411,18 @@ final class _ManualEpisodeMatchDialogState<TResult>
               style: Theme.of(context).textTheme.bodySmall),
       ],
     );
+    final title = controller.hasLinkPreview
+        ? Row(children: [
+            Checkbox(
+              key: ValueKey('episode-include-$id'),
+              value: checked,
+              onChanged: !_saving && controller.canToggle(id)
+                  ? (value) => controller.setIncluded(id, value == true)
+                  : null,
+            ),
+            Expanded(child: details),
+          ])
+        : details;
     final dropdown = _episodeDropdown(controller, item);
     return LayoutBuilder(builder: (context, constraints) {
       if (constraints.maxWidth < 500) {
@@ -453,7 +506,8 @@ final class _ManualEpisodeMatchDialogState<TResult>
     );
   }
 
-  String _episodeLabel(TmdbEpisodeSection? section, TmdbEpisodeMetadata episode) {
+  String _episodeLabel(
+      TmdbEpisodeSection? section, TmdbEpisodeMetadata episode) {
     if (section == null) return '第 ${episode.episodeNumber} 集 ${episode.name}';
     final ordinal = section.byEpisode[episode.episodeNumber]!.ordinal;
     final s = section.seasonNumber.toString().padLeft(2, '0');
@@ -461,7 +515,21 @@ final class _ManualEpisodeMatchDialogState<TResult>
     return '第 $ordinal 集 · S${s}E$e ${episode.name}';
   }
 
-  Widget _message(String message) => Center(child: Text(message));
+  Widget _message(String message) => Center(
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          children: [
+            Text(message),
+            if (widget.controller.canRetry && _saveError == null)
+              TextButton(
+                onPressed: () => unawaited(widget.controller.retry()),
+                child: const Text('重试'),
+              ),
+          ],
+        ),
+      );
 
   Widget _actions(BuildContext context) {
     return Padding(

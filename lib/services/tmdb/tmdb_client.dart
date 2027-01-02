@@ -260,6 +260,10 @@ class TmdbClient
         _seasonCacheKey(id, seasonNumber, language),
         () => seasonCatalog(id, seasonNumber, language: language),
         kind: TmdbScrapeCacheKind.details,
+        cacheIf: (season) =>
+            !season.needsRetry &&
+            season.episodes.isNotEmpty &&
+            season.episodes.length >= season.episodeCount,
       );
     }
     return seasonCatalog(id, seasonNumber, language: language);

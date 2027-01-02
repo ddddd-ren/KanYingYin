@@ -1,10 +1,12 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/modules/local/local_media_index_item.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/pages/local/local_controller.dart';
+import 'package:kanyingyin/pages/local/manual_episode_match_flow.dart';
 import 'package:kanyingyin/pages/local/tmdb_scrape_options_sheet.dart';
 import 'package:kanyingyin/pages/tmdb_match_dialog.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_prepared_search.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_error.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scraper.dart';
 
@@ -56,7 +58,8 @@ Future<void> scrapeLocalEpisode({
     ));
     return;
   }
-  messenger.showSnackBar(const SnackBar(content: Text('此集 TMDB 刮削失败')));
+  messenger.showSnackBar(SnackBar(content: Text(result.error == null
+      ? '此集 TMDB 刮削失败' : tmdbErrorMessage(result.error!))));
 }
 
 Future<void> openLocalEpisodeTmdbDialog({
@@ -71,6 +74,7 @@ Future<void> openLocalEpisodeTmdbDialog({
       originalName: episode.name,
       paths: <String>[episode.path],
     );
+    TmdbMetadata? seriesToReview;
     final selected = await showDialog<TmdbScrapeResult>(
       context: context,
       builder: (_) => TmdbMatchDialog<TmdbScrapeResult>(
@@ -88,8 +92,8 @@ Future<void> openLocalEpisodeTmdbDialog({
             options: request.options,
           ),
         ),
-        onApply: (candidate, options) =>
-            controller.selectTmdbCandidateForEpisode(
+        onReviewSeries: (series) => seriesToReview = series,
+        onApply: (candidate, options) => controller.selectTmdbCandidateForEpisode(
           episode.id,
           candidate.metadata,
           seriesNameOverride:
@@ -98,7 +102,18 @@ Future<void> openLocalEpisodeTmdbDialog({
         ),
       ),
     );
-    if (!context.mounted || selected == null) return;
+    if (!context.mounted) return;
+    if (seriesToReview case final series?) {
+      await confirmLocalEpisodeMatch(
+        context: context,
+        controller: controller,
+        paths: [episode.path],
+        selected: series,
+        seriesNameOverride: reassignSeriesName ? series.title : null,
+      );
+      return;
+    }
+    if (selected == null) return;
     if (selected.status != TmdbScrapeStatus.matched) {
       throw selected.error ?? StateError('此集资料已变化，请重新匹配');
     }
@@ -116,14 +131,6 @@ Future<void> openLocalEpisodeTmdbDialog({
     ));
   } on Object catch (error) {
     if (!context.mounted) return;
-    messenger.showSnackBar(SnackBar(content: Text(_episodeScrapeError(error))));
+    messenger.showSnackBar(SnackBar(content: Text(tmdbErrorMessage(error, fallback: '此集 TMDB 操作失败'))));
   }
-}
-
-String _episodeScrapeError(Object error) {
-  final message = error
-      .toString()
-      .replaceFirst(RegExp(r'^\w+(?:Error|Exception):\s*'), '')
-      .trim();
-  return message.isEmpty ? '此集 TMDB 操作失败' : message;
 }

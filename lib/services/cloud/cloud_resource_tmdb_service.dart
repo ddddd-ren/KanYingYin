@@ -133,6 +133,9 @@ class CloudResourceTmdbService {
     final search = await _engine.search(subject, options);
     checkCurrent(await _repository.get(target.stableKey));
     if (search.ranked.candidates.isEmpty) {
+      if (search.assistFailed) {
+        return const CloudResourceTmdbOutcome(candidates: []);
+      }
       final record = CloudResourceTmdbRecord.unmatched(
         sourceId: target.sourceId,
         remoteId: target.remote.id,

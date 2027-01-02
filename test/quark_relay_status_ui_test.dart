@@ -1,15 +1,19 @@
+import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show SemanticsAction;
+import 'dart:ui' show PointerDeviceKind, SemanticsAction;
 
 import 'package:audio_video_progress_bar/audio_video_progress_bar.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
+import 'package:flutter/services.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:kanyingyin/features/history/application/playback_history_controller.dart';
+import 'package:kanyingyin/features/history/application/playback_history_repository.dart';
 import 'package:kanyingyin/features/player/application/anime4k_policy.dart';
 import 'package:kanyingyin/features/player/application/player_runtime_preferences.dart';
 import 'package:kanyingyin/features/settings/application/typed_settings.dart';
+import 'package:kanyingyin/pages/cloud/resources/cloud_resources_controller.dart';
 import 'package:kanyingyin/pages/player/models/embedded_track_info.dart';
 import 'package:kanyingyin/pages/player/player_controller.dart';
 import 'package:kanyingyin/pages/player/player_item_panel.dart';
@@ -20,9 +24,15 @@ import 'package:kanyingyin/pages/video/video_page.dart';
 import 'package:kanyingyin/pages/video/video_page_controller_interface.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
+import 'package:kanyingyin/repositories/cloud_source_repository.dart';
+import 'package:kanyingyin/services/cloud/cloud_credential_store.dart';
+import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
+import 'package:kanyingyin/services/cloud/cloud_playback_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_playback_transport.dart';
 import 'package:kanyingyin/shaders/shaders_controller.dart';
+import 'package:kanyingyin/theme/app_theme.dart';
 import 'package:kanyingyin/utils/storage.dart';
+import 'package:media_kit/media_kit.dart' show AudioTrack, SubtitleTrack;
 import 'package:mobx/mobx.dart';
 
 void main() {
@@ -123,6 +133,72 @@ void main() {
       ));
     });
 
+    testWidgets('网盘取链期间已显示播放页，超时后可点击重试并保留续播位置', (tester) async {
+      installAppPlatformCapabilities(AppPlatformCapabilities.windows);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(600, 900);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      cleanModular();
+      final credentials = MemoryCloudCredentialStore();
+      final cloud = CloudResourcesController(
+        repository: CloudSourceRepository(
+            credentialStore: credentials, storage: MemoryCloudSourceStorage()),
+        credentialStore: credentials,
+      );
+      addTearDown(cloud.dispose);
+      final first = Completer<CloudResolvedPlayback>();
+      final initialized = <PlaybackInitParams>[];
+      var attempts = 0;
+      final controller = LocalVideoController(
+        initializePlayer: (params) async => initialized.add(params),
+        resolveCloudPlayback: (target, {requestToken}) async {
+          if (++attempts == 1) return first.future;
+          return CloudResolvedPlayback(
+              target: target, videoUrl: 'https://cdn/file', httpHeaders: const {});
+        },
+      );
+      await controller.openCloudPlayback(
+        seriesTitle: '剧集',
+        targets: const [
+          CloudPlaybackTarget(
+              sourceId: 's', remotePath: '/1.mkv', stableId: '1', title: '1'),
+        ],
+        selectedStableId: '1',
+      );
+      final entry = controller.buildPlaybackHistoryEntry(
+          position: const Duration(seconds: 48),
+          duration: const Duration(minutes: 25))!;
+      Modular.init(_PlayerUiTestModule(
+        settings: settings,
+        playerController: playerController,
+        videoController: controller,
+        cloud: cloud,
+        history: PlaybackHistoryController(
+          repository: PlaybackHistoryRepository(
+            storage: MemoryPlaybackHistoryStorage([entry.toJson()]),
+          ),
+        ),
+      ));
+      expect(attempts, 0);
+      await tester.pumpWidget(const MaterialApp(home: VideoPage()));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('正在获取网盘播放地址…'), findsOneWidget);
+      expect(find.byTooltip('返回'), findsOneWidget);
+      expect(attempts, 1);
+      first.completeError(const CloudDriveException(CloudDriveErrorType.timeout));
+      await tester.pump();
+      expect(find.textContaining('网盘连接超时'), findsOneWidget);
+      expect(initialized, isEmpty);
+      await tester.tap(find.text('重试播放'));
+      await tester.pump();
+      expect(attempts, 2);
+      expect(initialized.single.offset, 48);
+      expect(find.text('重试播放'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('选集面板快速反向和卸载时不执行过期关闭', (tester) async {
       installAppPlatformCapabilities(AppPlatformCapabilities.windows);
       tester.view.devicePixelRatio = 1;
@@ -176,6 +252,96 @@ void main() {
     });
 
     for (final compact in <bool>[false, true]) {
+      testWidgets('${compact ? '紧凑' : '完整'}播放栏标记当前字幕和音轨，菜单关闭后恢复自动隐藏',
+          (tester) async {
+        installAppPlatformCapabilities(AppPlatformCapabilities.windows);
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize =
+            compact ? const Size(480, 320) : const Size(1280, 720);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        final animationController =
+            AnimationController(vsync: tester, value: 1);
+        final keyboardFocus = FocusNode();
+        addTearDown(animationController.dispose);
+        addTearDown(keyboardFocus.dispose);
+        final subtitle = EmbeddedTrackInfo.fromSubtitle(
+          const SubtitleTrack('sub', '简中', 'chi', codec: 'srt'),
+        );
+        final audio = EmbeddedTrackInfo.fromAudio(
+          AudioTrack('audio', '导演评论音轨的详细说明' * 18, 'ja', codec: 'aac'),
+        );
+        playerController.loading = false;
+        playerController.availableEmbeddedSubtitleTracks.add(subtitle);
+        playerController.availableAudioTracks.add(audio);
+        playerController.selectedEmbeddedSubtitleTrackId = subtitle.id;
+        playerController.selectedAudioTrackId = audio.id;
+        await tester.pumpWidget(MaterialApp(
+          theme: compact ? AppTheme.dark() : AppTheme.light(),
+          home: Scaffold(
+            body: compact
+                ? _compactPanel(animationController, keyboardFocus)
+                : _fullPanel(animationController, keyboardFocus),
+          ),
+        ));
+        await tester.pump();
+        final progress = tester.widget<ProgressBar>(find.byType(ProgressBar));
+        expect(progress.progressBarColor, const Color(0xFF74CBFF));
+        expect(progress.thumbColor, progress.progressBarColor);
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer();
+        addTearDown(mouse.removePointer);
+        for (final (label, track) in [('字幕', subtitle), ('配音/音轨', audio)]) {
+          await tester.tap(find.text(label));
+          await tester.pumpAndSettle();
+          expect(playerController.canHidePlayerPanel, isFalse);
+          final trigger = find.widgetWithText(TextButton, label);
+          Color? triggerColor() => tester
+              .widget<TextButton>(trigger)
+              .style
+              ?.backgroundColor
+              ?.resolve({});
+          expect(triggerColor(), isNot(Colors.transparent));
+          final selected =
+              find.widgetWithText(MenuItemButton, track.primaryLabel);
+          expect(selected, findsOneWidget);
+          expect(
+              find.descendant(
+                  of: selected, matching: find.byIcon(Icons.check_rounded)),
+              findsOneWidget);
+          expect(
+              tester
+                  .widget<MenuItemButton>(selected)
+                  .style
+                  ?.backgroundColor
+                  ?.resolve({}),
+              isNotNull);
+          expect(find.byTooltip('${track.primaryLabel}\n${track.detailLabel}'),
+              findsOneWidget);
+          await mouse.moveTo(tester.getCenter(selected));
+          await tester.pump();
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+          expect(selected, findsNothing);
+          expect(playerController.canHidePlayerPanel, isTrue);
+          expect(triggerColor(), Colors.transparent);
+          await mouse.moveTo(Offset.zero);
+          final focus = Focus.of(tester.element(find.text(label)));
+          focus.requestFocus();
+          await tester.pumpAndSettle();
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pumpAndSettle();
+          expect(selected, findsOneWidget);
+          expect(playerController.canHidePlayerPanel, isFalse);
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+          expect(selected, findsNothing);
+          expect(focus.hasFocus, isTrue);
+          expect(playerController.canHidePlayerPanel, isTrue);
+          expect(tester.takeException(), isNull);
+        }
+      });
+
       testWidgets(
         '${compact ? '紧凑' : '完整'}控制栏在窄宽度中将网速放在进度条下方',
         (tester) async {
@@ -356,11 +522,15 @@ class _PlayerUiTestModule extends Module {
     required this.settings,
     required this.playerController,
     required this.videoController,
+    this.cloud,
+    this.history,
   });
 
   final TypedSettings settings;
   final PlayerController playerController;
-  final _RelayVideoController videoController;
+  final LocalVideoController videoController;
+  final CloudResourcesController? cloud;
+  final PlaybackHistoryController? history;
 
   @override
   void binds(Injector i) {
@@ -368,7 +538,8 @@ class _PlayerUiTestModule extends Module {
     i.addInstance<PlayerController>(playerController);
     i.addInstance<LocalVideoController>(videoController);
     i.addInstance<IVideoPageController>(videoController);
-    i.addInstance<PlaybackHistoryController>(PlaybackHistoryController());
+    i.addInstance<PlaybackHistoryController>(history ?? PlaybackHistoryController());
+    if (cloud != null) i.addInstance<CloudResourcesController>(cloud!);
   }
 }
 
@@ -410,7 +581,9 @@ class _RelayVideoController extends LocalVideoController {
     int episode, {
     int currentRoad = 0,
     int offset = 0,
+    Future<void>? readyToPlay,
   }) async {
+    if (readyToPlay != null) await readyToPlay;
     currentEpisode = episode;
     this.currentRoad = currentRoad;
     loading = false;

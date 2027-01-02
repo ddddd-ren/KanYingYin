@@ -271,6 +271,21 @@ class MediaCategoryRuntime extends ChangeNotifier {
     await _cloudLibrary.hideEpisodes(episodes);
   }
 
+  Future<bool> renameLocalSeries(
+    MediaLibrarySeries series,
+    String title,
+  ) {
+    if (series.sourceKind != MediaSourceKind.local) {
+      throw ArgumentError.value(series.sourceKind, 'series', '只能修改本地剧名');
+    }
+    return _localLibrary.updateSeriesTitle(
+      series.episodes
+          .map((episode) => episode.localItem?.path)
+          .whereType<String>(),
+      title,
+    );
+  }
+
   Future<void> playEpisode(
     MediaLibrarySeries series,
     MediaLibraryEpisode episode,
@@ -331,6 +346,7 @@ class MediaCategoryRuntime extends ChangeNotifier {
               name: item.name,
               title: p.basenameWithoutExtension(entry.name),
               subtitlePath: item.subtitlePath,
+              sourcePath: item.sourcePath,
             ),
       ],
       playlistAlreadyIsolated: true,

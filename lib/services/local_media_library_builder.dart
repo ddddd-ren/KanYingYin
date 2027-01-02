@@ -1,3 +1,4 @@
+import 'package:kanyingyin/modules/local/local_file_item.dart';
 import 'package:kanyingyin/modules/local/local_media_index_item.dart';
 import 'package:kanyingyin/modules/local/local_media_series_key.dart';
 import 'package:kanyingyin/services/local_series_grouper.dart';
@@ -12,21 +13,19 @@ class LocalMediaLibraryBuilder {
     Map<String, List<String>> legacyTitlesByMediaId =
         const <String, List<String>>{},
   }) {
-    final sourceItems = items.toList(growable: false);
-    final indexedByPath = {
-      for (final item in sourceItems) item.path: item,
-    };
-    final bySource = <String, List<LocalMediaIndexItem>>{};
-    for (final item in sourceItems) {
-      bySource.putIfAbsent(item.sourceLocation.stableId, () => []).add(item);
+    // 重叠来源可收录同一路径。用本次投影对象取回对应索引，避免后一个来源覆盖前一个。
+    final indexed = Map<LocalFileItem, LocalMediaIndexItem>.identity();
+    final bySource = <String, List<LocalFileItem>>{};
+    for (final item in items) {
+      final file = item.toFileItem();
+      indexed[file] = item;
+      (bySource[item.sourceLocation.stableId] ??= []).add(file);
     }
-    final grouped = bySource.values.expand((items) => const LocalSeriesGrouper()
-        .group(items.map((item) => item.toFileItem())));
+    final grouped = bySource.values.expand(const LocalSeriesGrouper().group);
 
     final series = grouped.expand((group) {
       final episodes = group.episodes
-          .map((item) => indexedByPath[item.path])
-          .whereType<LocalMediaIndexItem>()
+          .map((item) => indexed[item]!)
           .toList(growable: false)
         ..sort(_compareEpisodes);
       final title = group.title.trim();

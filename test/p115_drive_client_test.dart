@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/pages/cloud/p115/p115_source_editor.dart';
@@ -236,6 +236,9 @@ void main() {
     queue('https://cdnfhnfdfs.115cdn.net/movie.mkv');
     expect(
         (await client.resolvePlayback(file)).uri.host, 'cdnfhnfdfs.115cdn.net');
+    queue('https://cdnfhn302.115cdn.net/movie.mkv');
+    expect(
+        (await client.resolvePlayback(file)).uri.host, 'cdnfhn302.115cdn.net');
     for (final url in [
       'https://cdnfhnfile.115cdn.net.example.org/a',
       'https://edge.cdnfhnfile.115cdn.net/a',
@@ -247,6 +250,11 @@ void main() {
       'https://cdnfhnfdfs.115cdn.net:8443/a',
       'https://user@cdnfhnfdfs.115cdn.net/a',
       'https://cdnfhnfdfs.115cdn.net/a#fragment',
+      'https://cdnfhn302.115cdn.net.example.org/a',
+      'https://edge.cdnfhn302.115cdn.net/a',
+      'https://cdnfhn302.115cdn.net:8443/a',
+      'https://user@cdnfhn302.115cdn.net/a',
+      'https://cdnfhn302.115cdn.net/a#fragment',
       'https://edge.115cdn.net/a',
       'https://115cdn.net.example.org/a',
       'https://fake115cdn.net/a',

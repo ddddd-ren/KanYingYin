@@ -1,9 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/features/library/application/media_library_classification.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
 import 'package:kanyingyin/features/library/application/media_technical_badges.dart';
 import 'package:kanyingyin/features/library/presentation/immersive_media_card.dart';
 import 'package:kanyingyin/features/library/application/media_card_info.dart';
+import 'package:kanyingyin/features/library/application/media_poster_summary.dart';
 import 'package:kanyingyin/modules/cloud/cloud_file_entry.dart';
 import 'package:kanyingyin/modules/cloud/cloud_resource_tmdb_record.dart';
 import 'package:kanyingyin/modules/cloud/cloud_work_tmdb_record.dart';
@@ -24,6 +25,7 @@ class CloudResourceCardViewData {
     required this.isScraping,
     this.unifiedSubtitle = '',
     this.unifiedDetails = '',
+    this.posterSummary,
     this.unifiedBadges = const <ImmersiveMediaCardBadge>[],
     this.technicalBadges = const <MediaTechnicalBadge>[],
     this.posterCachePath,
@@ -160,6 +162,7 @@ class CloudResourceCardViewData {
       isScraping: scraping,
       unifiedSubtitle: unified?.subtitle ?? '',
       unifiedDetails: unified?.details ?? '',
+      posterSummary: unified?.posterSummary,
       unifiedBadges: unified?.badges ?? const <ImmersiveMediaCardBadge>[],
       technicalBadges:
           unified?.technicalBadges ?? const <MediaTechnicalBadge>[],
@@ -258,6 +261,7 @@ class CloudResourceCardViewData {
       isScraping: scraping,
       unifiedSubtitle: unified.subtitle,
       unifiedDetails: unified.details,
+      posterSummary: unified.posterSummary,
       unifiedBadges: unified.badges,
       technicalBadges: unified.technicalBadges,
       posterCachePath: matched ? poster.cachePath : null,
@@ -273,6 +277,7 @@ class CloudResourceCardViewData {
   final bool isScraping;
   final String unifiedSubtitle;
   final String unifiedDetails;
+  final MediaPosterSummary? posterSummary;
   final List<ImmersiveMediaCardBadge> unifiedBadges;
   final List<MediaTechnicalBadge> technicalBadges;
   final String? posterCachePath;

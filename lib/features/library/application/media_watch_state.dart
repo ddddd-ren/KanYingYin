@@ -136,19 +136,44 @@ class MediaWatchStateRepository {
   }
 }
 
+/// 同一个路径或网盘标识对应的文件被替换时，旧进度和手动标记都不再适用。
+MediaWatchState? currentWatchState(
+        MediaWatchState? state, DateTime? modified) =>
+    state == null || modified?.isAfter(state.updatedAt) == true ? null : state;
+
+MediaWatchState? mediaWatchStateForEpisode(
+        MediaLibraryEpisode episode, Map<String, MediaWatchState> states) =>
+    currentWatchState(
+        states[mediaWatchKeyForEpisode(episode)], episode.modifiedAt);
+
 bool mediaSeriesWatched(
         MediaLibrarySeries series, Map<String, MediaWatchState> states) =>
     series.episodes.isNotEmpty &&
-    series.episodes.every(
-        (episode) => states[mediaWatchKeyForEpisode(episode)]?.watched == true);
+    series.episodes.every((episode) =>
+        mediaWatchStateForEpisode(episode, states)?.watched == true);
+
+/// 只统计卡片实际包含的文件。文件被替换后，旧进度不能显示在新视频上。
+double? posterWatchProgress(
+  Map<String, MediaWatchState> states,
+  Iterable<({String key, DateTime? modified})> files,
+) {
+  if (states.isEmpty) return null;
+  var sum = 0.0;
+  var count = 0;
+  for (final file in files) {
+    count++;
+    sum += currentWatchState(states[file.key], file.modified)?.progress ?? 0;
+  }
+  return count == 0 || sum <= 0 ? null : sum / count;
+}
 
 double mediaSeriesProgress(
         MediaLibrarySeries series, Map<String, MediaWatchState> states) =>
-    series.episodes.isEmpty
-        ? 0
-        : series.episodes.fold<double>(
-                0,
-                (sum, episode) =>
-                    sum +
-                    (states[mediaWatchKeyForEpisode(episode)]?.progress ?? 0)) /
-            series.episodes.length;
+    posterWatchProgress(
+      states,
+      series.episodes.map((episode) => (
+            key: mediaWatchKeyForEpisode(episode),
+            modified: episode.modifiedAt,
+          )),
+    ) ??
+    0;

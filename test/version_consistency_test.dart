@@ -45,7 +45,8 @@ void main() {
       contains('| 支持平台 | Windows 10/11 x64；Android 7.0+（API 24+） |'),
     );
     expect(readme, contains('| 安装格式 | EXE / APK |'));
-    expect(readme, contains('OpenList 功能仍在调试，当前不建议使用'));
+    expect(readme, contains('OpenList'));
+    expect(readme, isNot(matches(RegExp(r'OpenList[^\n]*(调试|不建议使用)'))));
     expect(versionHistory, contains("version: '$expectedVersion'"));
     final versionHistoryListStart = versionHistory.indexOf(
       'const List<VersionHistory> versionHistoryList',

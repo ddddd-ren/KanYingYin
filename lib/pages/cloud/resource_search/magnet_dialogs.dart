@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/services.dart';
 import 'package:kanyingyin/features/resource_search/magnet_transfers.dart';
 import 'package:kanyingyin/features/resource_search/seedhub.dart';

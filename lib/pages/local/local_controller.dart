@@ -11,6 +11,8 @@ import 'package:kanyingyin/features/library/application/local_library_source_coo
 import 'package:kanyingyin/features/library/application/local_library_tmdb_coordinator.dart';
 import 'package:kanyingyin/features/library/application/library_genre_backfill_service.dart';
 import 'package:kanyingyin/features/episode_matching/application/local_episode_match_service.dart';
+import 'package:kanyingyin/features/episode_matching/application/local_episode_recognition.dart';
+import 'package:kanyingyin/features/episode_matching/domain/episode_link_plan.dart';
 import 'package:kanyingyin/features/episode_matching/application/manual_episode_match_controller.dart';
 import 'package:kanyingyin/features/episode_matching/domain/manual_episode_match.dart';
 import 'package:kanyingyin/features/episode_matching/domain/manual_episode_pre_matcher.dart';

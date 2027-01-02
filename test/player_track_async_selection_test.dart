@@ -23,6 +23,24 @@ void main() {
     await Hive.close();
     await root.delete(recursive: true);
   });
+  test('轨道列表刷新时不重复切换已生效的音轨和字幕', () async {
+    final controller = PlayerController(
+        runtimePreferences: PlayerRuntimePreferences(TypedSettings(box)),
+        subtitlePreferences: SubtitlePreferences(storage: box),
+        trackLanguagePreferences:
+            EmbeddedTrackLanguagePreferences(storage: box),
+        shadersController: ShadersController(),
+        capabilities: AppPlatformCapabilities.windows);
+    final player = _Player();
+    controller.mediaPlayer = player;
+    for (var i = 0; i < 2; i++) {
+      expect(await controller.selectAudioTrack('2', manual: false), isTrue);
+      expect(await controller.selectEmbeddedSubtitleTrack('2', manual: false),
+          isTrue);
+    }
+    expect(player.appliedAudio, ['2']);
+    expect(player.appliedSubtitle, ['no', '2']);
+  });
   test('关闭字幕失败时保留原选择和外置字幕路径', () async {
     final controller = PlayerController(
         runtimePreferences: PlayerRuntimePreferences(TypedSettings(box)),
@@ -158,6 +176,8 @@ class _Player extends Fake implements Player {
   _Player({this.failDisable = false, this.blockFirstDisable = false});
   final bool failDisable;
   final bool blockFirstDisable;
+  final appliedAudio = <String>[];
+  final appliedSubtitle = <String>[];
   final disableStarted = Completer<void>();
   final disableGate = Completer<void>();
   final started = Completer<void>();
@@ -175,6 +195,7 @@ class _Player extends Fake implements Player {
       ]));
   @override
   Future<void> setAudioTrack(AudioTrack track) {
+    appliedAudio.add(track.id);
     if (track.id == '2') return Future.value();
     started.complete();
     return gate.future;
@@ -182,6 +203,7 @@ class _Player extends Fake implements Player {
 
   @override
   Future<void> setSubtitleTrack(SubtitleTrack track) {
+    appliedSubtitle.add(track.id);
     if (track.id == 'no') {
       if (blockFirstDisable && !disableStarted.isCompleted) {
         disableStarted.complete();

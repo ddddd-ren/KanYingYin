@@ -14,7 +14,7 @@ import 'dart:convert';
 import 'package:kanyingyin/features/library/application/media_ai_classifier.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 import 'package:kanyingyin/pages/about/about_module.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kanyingyin/features/settings/application/typed_settings.dart';
 import 'package:kanyingyin/features/configuration_transfer/application/configuration_transfer_service.dart';
@@ -59,6 +59,12 @@ import 'package:kanyingyin/features/tv_pairing/application/tv_pairing_file_impor
 import 'package:kanyingyin/features/tv_pairing/presentation/tv_pairing_page.dart';
 import 'package:kanyingyin/features/configuration_transfer/application/configuration_importer.dart';
 
+final _settingsTransition = CustomTransition(
+  transitionBuilder: SettingsMotion.pageTransition,
+  transitionDuration: SettingsMotion.pageDuration,
+  reverseTransitionDuration: SettingsMotion.pageDuration,
+);
+
 void _child(
   RouteManager r,
   String path, {
@@ -67,8 +73,8 @@ void _child(
   r.child(
     path,
     child: child,
-    transition: TransitionType.rightToLeftWithFade,
-    duration: SettingsMotion.pageDuration,
+    transition: TransitionType.custom,
+    customTransition: _settingsTransition,
   );
 }
 
@@ -151,8 +157,8 @@ class SettingsModule extends Module {
     r.module(
       "/about",
       module: AboutModule(),
-      transition: TransitionType.rightToLeftWithFade,
-      duration: SettingsMotion.pageDuration,
+      transition: TransitionType.custom,
+      customTransition: _settingsTransition,
     );
     _child(
       r,
@@ -172,7 +178,8 @@ class SettingsModule extends Module {
           if (result.cloud > 0) {
             await Future.wait([
               local.reloadCloudLibraryIndex(throwOnFailure: true),
-              Modular.get<CloudResourcesController>().reloadSourcesAndSnapshot(),
+              Modular.get<CloudResourcesController>()
+                  .reloadSourcesAndSnapshot(),
             ]);
           }
         },
@@ -187,7 +194,8 @@ class SettingsModule extends Module {
         apiKeyProvider: Modular.get<TmdbApiKeyProvider>(),
         visionCredentials: Modular.get<TmdbVisionModelCredentials>(),
         onVisionSettingsSaved: _refreshAiMatching,
-        onOpenEpisodeRepair: () => Modular.to.pushNamed('/settings/tmdb/episode-repair'),
+        onOpenEpisodeRepair: () =>
+            Modular.to.pushNamed('/settings/tmdb/episode-repair'),
         clientRegistry: Modular.get<TmdbClientContextRegistry>(),
       ),
     );

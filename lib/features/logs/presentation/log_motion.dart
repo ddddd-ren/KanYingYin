@@ -1,11 +1,12 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
+import 'package:kanyingyin/utils/constants.dart';
 
 abstract final class LogMotion {
-  static const expandDuration = Duration(milliseconds: 180);
-  static const stateDuration = Duration(milliseconds: 160);
-  static const reducedDuration = Duration(milliseconds: 80);
-  static const curve = Curves.easeOutCubic;
+  static const expandDuration = AppMotion.change;
+  static const stateDuration = AppMotion.menu;
+  static const reducedDuration = AppMotion.press;
+  static const curve = AppMotion.curve;
 
   static Duration duration(BuildContext context, Duration normal) =>
-      MediaQuery.disableAnimationsOf(context) ? reducedDuration : normal;
+      AppMotion.duration(context, normal);
 }

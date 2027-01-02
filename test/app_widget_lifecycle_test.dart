@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/app_widget.dart';
 import 'package:kanyingyin/platform/windows/windows_app_shell_host.dart';
@@ -433,7 +433,7 @@ void main() {
   });
 
   group('parseStoredThemeColor', () {
-    const fallback = Color(0xFF78A9D4);
+    const fallback = Color(0xFF9DCEFF);
 
     test('兼容默认值、十六进制字符串和整数', () {
       expect(parseStoredThemeColor(null), fallback);

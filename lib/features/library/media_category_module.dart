@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:kanyingyin/features/cloud/presentation/openlist_playback_dialog.dart';
+import 'package:kanyingyin/features/history/application/playback_history_reader.dart';
 import 'package:kanyingyin/features/library/application/media_ai_classifier.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:flutter/foundation.dart';
@@ -44,6 +45,7 @@ class MediaCategoryModule extends Module {
         refresh: runtime.refresh,
         libraryProvider: () => runtime.library,
         onPlayEpisode: runtime.playEpisode,
+        onRenameSeriesTitle: runtime.renameLocalSeries,
         onHideEpisodes: runtime.hideEpisodes,
         userStatesProvider: () => runtime.userStates,
         managementStore: runtime.libraryManagement,
@@ -51,6 +53,7 @@ class MediaCategoryModule extends Module {
         reconcileUserStates: runtime.reconcileUserStates,
         onRelinkUserState: runtime.relinkUserState,
         watchStatesProvider: () => runtime.watchStates,
+        playbackHistory: Modular.get<PlaybackHistoryReader>(),
         onWatchedChanged: runtime.setWatched,
         classificationModeProvider: () => runtime.classificationMode,
         onDispose: runtime.dispose,

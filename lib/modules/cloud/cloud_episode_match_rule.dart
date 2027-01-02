@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/services/cloud/cloud_series_identity_resolver.dart';
 
@@ -23,6 +24,9 @@ final class CloudEpisodeMatchRule {
     required this.updatedAt,
     this.seasonNumber,
     this.episodeNumber,
+    this.linkSiblings = true,
+    this.excludedSiblingKeys = const [],
+    this.workKey,
   });
 
   factory CloudEpisodeMatchRule.mapped({
@@ -34,6 +38,9 @@ final class CloudEpisodeMatchRule {
     required int episodeNumber,
     required DateTime updatedAt,
     TmdbMediaType mediaType = TmdbMediaType.tv,
+    bool linkSiblings = true,
+    Iterable<String> excludedSiblingKeys = const [],
+    String? workKey,
   }) {
     if (seasonNumber < 0 || episodeNumber <= 0) {
       throw ArgumentError('网盘剧集映射的季号不能为负，集号必须为正整数');
@@ -47,6 +54,9 @@ final class CloudEpisodeMatchRule {
       tmdbId: _positiveTmdbId(tmdbId),
       seasonNumber: seasonNumber,
       episodeNumber: episodeNumber,
+      linkSiblings: linkSiblings,
+      excludedSiblingKeys: List.unmodifiable(excludedSiblingKeys.toSet()),
+      workKey: workKey,
       updatedAt: updatedAt.toUtc(),
     );
   }
@@ -92,6 +102,11 @@ final class CloudEpisodeMatchRule {
         tmdbId: tmdbId,
         seasonNumber: seasonNumber ?? -1,
         episodeNumber: episodeNumber ?? 0,
+        linkSiblings: json['linkSiblings'] != false,
+        excludedSiblingKeys: json['excludedSiblingKeys'] is List
+            ? (json['excludedSiblingKeys'] as List).whereType<String>()
+            : const [],
+        workKey: json['workKey'] as String?,
         updatedAt: DateTime.fromMillisecondsSinceEpoch(
           updatedAtMillis,
           isUtc: true,
@@ -120,6 +135,10 @@ final class CloudEpisodeMatchRule {
   final int? seasonNumber;
   final int? episodeNumber;
   final DateTime updatedAt;
+  // 旧规则视为可联动。仅当前文件和撤销需要跨重启、重新扫描保留选择。
+  final bool linkSiblings;
+  final List<String> excludedSiblingKeys;
+  final String? workKey;
 
   String get stableKey => cloudEpisodeMatchRuleKey(
         sourceId: sourceId,
@@ -149,6 +168,10 @@ final class CloudEpisodeMatchRule {
         'tmdbId': tmdbId,
         if (seasonNumber != null) 'seasonNumber': seasonNumber,
         if (episodeNumber != null) 'episodeNumber': episodeNumber,
+        if (!linkSiblings) 'linkSiblings': false,
+        if (excludedSiblingKeys.isNotEmpty)
+          'excludedSiblingKeys': excludedSiblingKeys,
+        if (workKey != null) 'workKey': workKey,
         'updatedAtMillis': updatedAt.millisecondsSinceEpoch,
       };
 
@@ -163,6 +186,9 @@ final class CloudEpisodeMatchRule {
         other.tmdbId == tmdbId &&
         other.seasonNumber == seasonNumber &&
         other.episodeNumber == episodeNumber &&
+        other.linkSiblings == linkSiblings &&
+        listEquals(other.excludedSiblingKeys, excludedSiblingKeys) &&
+        other.workKey == workKey &&
         other.updatedAt == updatedAt;
   }
 
@@ -176,6 +202,9 @@ final class CloudEpisodeMatchRule {
         tmdbId,
         seasonNumber,
         episodeNumber,
+        linkSiblings,
+        Object.hashAll(excludedSiblingKeys),
+        workKey,
         updatedAt,
       );
 }

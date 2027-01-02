@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:kanyingyin/features/player/presentation/player_exit_coordinator.dart';
 import 'package:kanyingyin/features/player/application/player_runtime_preferences.dart';
 import 'package:kanyingyin/features/settings/application/typed_settings.dart';
@@ -86,6 +88,27 @@ void main() {
     expect(cleanupCount, 1);
   });
 
+  test('停止操作完成前释放播放器会等待停止结束', () async {
+    final controller = PlayerController(
+      shadersController: ShadersController(),
+      runtimePreferences:
+          PlayerRuntimePreferences(TypedSettings(GStorage.setting)),
+    );
+    final player = _BlockingStopPlayer();
+    controller.mediaPlayer = player;
+
+    final stopping = controller.stop();
+    await player.stopStarted.future;
+    final disposing = controller.dispose();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(player.disposeStarted, isFalse);
+    player.stopGate.complete();
+    await stopping;
+    await disposing;
+    expect(player.disposeStarted, isTrue);
+  });
+
   test('播放器初始化异常终止替换会话且不重复释放候选租约', () {
     final source = File('lib/pages/player/player_controller.dart')
             .readAsStringSync() +
@@ -119,4 +142,21 @@ void main() {
     expect(source, contains('_acceptingInput = false'));
     expect(source, contains('readRuntimeSnapshot()'));
   });
+}
+
+class _BlockingStopPlayer extends Fake implements Player {
+  final stopStarted = Completer<void>();
+  final stopGate = Completer<void>();
+  bool disposeStarted = false;
+
+  @override
+  Future<void> stop() {
+    stopStarted.complete();
+    return stopGate.future;
+  }
+
+  @override
+  Future<void> dispose() async {
+    disposeStarted = true;
+  }
 }

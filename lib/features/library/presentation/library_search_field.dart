@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
+import 'package:kanyingyin/theme/desktop_controls.dart';
 
 /// 媒体库的本地筛选框。输入草稿只更新本控件，提交后再刷新作品列表。
 class LibrarySearchField extends StatefulWidget {
@@ -93,20 +94,32 @@ class _LibrarySearchFieldState extends State<LibrarySearchField> {
   }
 
   @override
-  Widget build(BuildContext context) => TextField(
-        key: widget.fieldKey,
-        controller: widget.controller,
-        onChanged: _changed,
-        onSubmitted: _submit,
-        textInputAction: TextInputAction.search,
-        decoration: widget.decoration.copyWith(
-          suffixIcon: widget.controller.text.isEmpty || widget.onClear == null
-              ? null
-              : IconButton(
-                  tooltip: '清空搜索',
-                  icon: const Icon(Icons.close, size: 18),
-                  onPressed: widget.onClear,
-                ),
-        ),
-      );
+  Widget build(BuildContext context) {
+    final extent = DesktopControls.extent(context);
+    final iconBox = BoxConstraints.tightFor(width: extent, height: extent);
+    return TextField(
+      key: widget.fieldKey,
+      controller: widget.controller,
+      onChanged: _changed,
+      onSubmitted: _submit,
+      textInputAction: TextInputAction.search,
+      style: Theme.of(context).textTheme.bodyMedium,
+      textAlignVertical: TextAlignVertical.center,
+      decoration: widget.decoration.copyWith(
+        isDense: true,
+        prefixIcon:
+            widget.decoration.prefixIcon ?? const Icon(Icons.search, size: 20),
+        prefixIconConstraints: iconBox,
+        suffixIconConstraints: iconBox,
+        contentPadding: const EdgeInsets.symmetric(vertical: 6, horizontal: 12),
+        suffixIcon: widget.controller.text.isEmpty || widget.onClear == null
+            ? null
+            : DesktopIconButton(
+                tooltip: '清空搜索',
+                icon: Icons.close,
+                onPressed: widget.onClear,
+              ),
+      ),
+    );
+  }
 }

@@ -1,25 +1,27 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/theme/app_theme.dart';
 
 void main() {
-  test('默认深色主题使用银幕档案馆配色', () {
+  test('默认深色主题使用石墨灰底色、冰蓝主色与不透明菜单', () {
     final theme = AppTheme.dark(fontFamily: 'MiSans');
 
-    expect(theme.scaffoldBackgroundColor, const Color(0xFF0D1117));
-    expect(theme.colorScheme.primary, const Color(0xFF78A9D4));
-    expect(theme.colorScheme.surface, const Color(0xFF151B24));
+    expect(theme.scaffoldBackgroundColor, const Color(0xFF101216));
+    expect(theme.colorScheme.primary, const Color(0xFF9DCEFF));
+    expect(theme.colorScheme.surface, const Color(0xFF191D23));
+    expect(theme.popupMenuTheme.color, const Color(0xFF222932));
     expect(theme.textTheme.bodyMedium?.fontFamily, 'MiSans');
   });
 
   test('默认浅色主题保留品牌色并使用中性内容表面', () {
     final theme = AppTheme.light(fontFamily: 'MiSans');
 
-    expect(theme.scaffoldBackgroundColor, const Color(0xFFF4F6F8));
-    expect(theme.colorScheme.primary, const Color(0xFF416F98));
-    expect(theme.colorScheme.surface, const Color(0xFFF4F6F8));
+    expect(theme.scaffoldBackgroundColor, const Color(0xFFF5F6F8));
+    expect(theme.colorScheme.primary, const Color(0xFF356DA5));
+    expect(theme.colorScheme.surface, const Color(0xFFF5F6F8));
+    expect(theme.popupMenuTheme.color, Colors.white);
   });
 
   test('品牌主题统一卡片和对话框圆角', () {

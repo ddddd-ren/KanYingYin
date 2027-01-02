@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:audio_video_progress_bar/audio_video_progress_bar.dart';
 import 'package:kanyingyin/features/player/application/player_timeline_segments.dart';

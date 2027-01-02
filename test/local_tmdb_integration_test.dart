@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/modules/local/local_media_index_item.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/repositories/local_media_index_repository.dart';
 import 'package:kanyingyin/repositories/tmdb_metadata_repository.dart';
+import 'package:kanyingyin/services/local_episode_parser.dart';
 import 'package:kanyingyin/services/tmdb/local_tmdb_episode_binding.dart';
 import 'package:kanyingyin/services/tmdb/local_tmdb_scrape_service.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_ai_search_assist.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client_capabilities.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_prepared_search.dart';
@@ -13,7 +17,7 @@ import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_vision_model_client.dart';
 
 void main() {
-  test('低置信度本地结果由画面识别标题后重新查询 TMDB', () async {
+  test('本地画面识别只能扩大搜索，未知文件不能凭 AI 片名自动写入', () async {
     final item = _item(
       'unknown S01E01.mkv',
       seasonNumber: 1,
@@ -50,8 +54,141 @@ void main() {
     );
 
     expect(assistCalls, 1);
+    expect(result.status, TmdbScrapeStatus.pending);
+    expect(result.candidates.single.title, '流浪地球');
+    expect(index.getByPath(item.path)?.tmdb, isNull);
+  });
+
+  test('本地 47 集带 BD 尾缀只查询一次电视剧，按英文别名匹配全部文件', () async {
+    const title = 'Kamen Rider Black RX';
+    final parser = LocalEpisodeParser();
+    final entries = parser.directoryAnalyzer.analyze([
+      for (var number = 1; number <= 47; number++)
+        'D:/Video/$title ${number.toString().padLeft(2, '0')} (BD).mkv',
+    ]);
+    final items = [
+      for (final entry in entries.values)
+        _item(entry.analysis.originalName,
+                seriesName: parser.fromEntry(entry)!.seriesName)
+            .copyWith(episodeNumber: parser.fromEntry(entry)!.episodeNumber),
+    ];
+    expect(items.map((item) => item.seriesName).toSet(), {title});
+    final index = _MemoryIndexRepository(items);
+    final client = _RiderClient();
+    var aiCalls = 0;
+    final service = LocalTmdbScrapeService(
+      indexRepository: index,
+      metadataRepository: _MemoryMetadataRepository(),
+      clientFactory: (_) => client,
+      visionSearchAssist: (_, __) async {
+        aiCalls++;
+        return null;
+      },
+    );
+    final result =
+        await service.scrapeSeries(apiKey: 'configured-key', seriesName: title);
+    expect(client.queries, [(title, TmdbMediaType.tv)]);
+    expect(client.detailCalls, 1);
+    expect(aiCalls, 0);
     expect(result.status, TmdbScrapeStatus.matched);
-    expect(result.metadata?.title, '流浪地球');
+    expect(index.items.map((item) => item.effectiveTmdbIdentity).toSet(),
+        {'tv:42'});
+    expect(index.items.map((item) => (item.seasonNumber, item.episodeNumber)),
+        [for (var i = 1; i <= 47; i++) (1, i)]);
+  });
+
+  test('本地并发识别复用同一请求，AI 片名经原始文件别名和季度验证后可采用', () async {
+    final item = _item('Kamen Rider Black RX 01 (BD).mkv', seriesName: '旧索引')
+        .copyWith(episodeNumber: 1);
+    final index = _MemoryIndexRepository([item]);
+    final client = _RiderClient(onlyChineseQuery: true);
+    var calls = 0;
+    final started = Completer<void>();
+    final pending = Completer<TmdbVisionSuggestion?>();
+    final service = LocalTmdbScrapeService(
+      indexRepository: index,
+      metadataRepository: _MemoryMetadataRepository(),
+      clientFactory: (_) => client,
+      visionSearchAssist: (_, __) {
+        calls++;
+        if (!started.isCompleted) started.complete();
+        return pending.future;
+      },
+    );
+    final requests = Future.wait([
+      for (var i = 0; i < 2; i++)
+        service.scrapeItem(apiKey: 'configured-key', itemId: item.id),
+    ]);
+    await started.future;
+    await Future<void>.delayed(Duration.zero);
+    pending.complete(const TmdbVisionSuggestion(
+        title: '假面骑士 BLACK RX', mediaType: 'tv', confidence: .99));
+    final results = await requests;
+    expect(calls, 1);
+    expect(client.detailCalls, 1);
+    expect(results.any((result) => result.status == TmdbScrapeStatus.matched),
+        isTrue);
+    expect(index.items.single.effectiveTmdbIdentity, 'tv:42');
+  });
+
+  test('单集和整剧强制重刮遇到 AI 超时，保留原有匹配状态和版本', () async {
+    for (final wholeSeries in [false, true]) {
+      final target = _item('a.mkv').copyWith(
+        tmdb: TmdbMetadata(
+          id: 9,
+          mediaType: TmdbMediaType.tv,
+          title: '原有作品',
+          language: 'zh-CN',
+          matchedAt: DateTime(2026),
+          matchConfidence: .95,
+        ),
+        tmdbIdentity: 'tv:9',
+        scrapeStatus: TmdbScrapeStatus.matched,
+        tmdbMatchOrigin: TmdbMatchOrigin.automatic,
+        tmdbRuleVersion: currentTmdbRuleVersion - 1,
+      );
+      final index = _MemoryIndexRepository([target]);
+      final service = LocalTmdbScrapeService(
+        indexRepository: index,
+        metadataRepository: _MemoryMetadataRepository(),
+        clientFactory: (_) => _EmptyClient(),
+        visionSearchAssist: (_, __) async => throw TimeoutException('超时'),
+      );
+      final result = wholeSeries
+          ? await service.scrapeSeries(
+              apiKey: 'key', seriesName: target.seriesName, force: true)
+          : await service.scrapeItem(
+              apiKey: 'key', itemId: target.id, force: true);
+      expect(result.status, TmdbScrapeStatus.pending);
+      expect(index.items.single, same(target));
+    }
+  });
+
+  test('本地 AI 关闭时自动检索静默跳过，手动识别仍提示配置', () async {
+    final target = _item('未知文件.mkv');
+    final assist = TmdbAiSearchAssist(
+      config: () => TmdbVisionModelConfig.fromMap(null),
+      readKey: () async => throw StateError('不应读取密钥'),
+      client: TmdbVisionModelClient(),
+    );
+    final service = LocalTmdbScrapeService(
+      indexRepository: _MemoryIndexRepository([target]),
+      metadataRepository: _MemoryMetadataRepository(),
+      clientFactory: (_) => _EmptyClient(),
+      visionSearchAssist: (title, items) => assist.identifyLocal(
+        title,
+        items,
+        extractFrames: (_) async => throw StateError('不应提取画面'),
+      ),
+    );
+    final before = TmdbVisionModelClient.activity.value;
+    final result = await service.scrapeItem(apiKey: 'key', itemId: target.id);
+    expect(result.status, TmdbScrapeStatus.pending);
+    expect(TmdbVisionModelClient.activity.value, before);
+    await expectLater(
+        service.identifySeries(target.seriesName),
+        throwsA(isA<TmdbVisionException>()
+            .having((error) => error.message, 'message', contains('配置 AI'))));
   });
 
   test('画面识别不可用时保留原 TMDB 待确认结果', () async {
@@ -543,6 +680,12 @@ void main() {
     expect(matched.path, target.path);
     expect(index.getByPath(unmatched.path), same(unmatched));
     expect(index.getByPath(locked.path), same(locked));
+    expect(
+        LocalTmdbEpisodeBinding.specialCandidates([
+          target,
+          anchor.copyWith(episodeLinkDisabled: true),
+        ]),
+        isEmpty);
     expect(
         LocalTmdbEpisodeBinding.specialCandidates([
           target,
@@ -1332,6 +1475,57 @@ void main() {
     expect(updated.titleLocked, isTrue);
   });
 
+  test('仅匹配当前或撤销后不作为离线继承的依据，也不被其他剧集覆盖', () async {
+    final anchor = _item('Show S01E01.mkv', seasonNumber: 1).copyWith(
+      tmdb: await _FakeClient().details(42, TmdbMediaType.tv),
+      tmdbIdentity: 'tv:42',
+      scrapeStatus: TmdbScrapeStatus.matched,
+      tmdbMatchOrigin: TmdbMatchOrigin.manual,
+      episodeNumber: 1,
+    );
+    final target =
+        _item('Show S01E02.mkv', seasonNumber: 1).copyWith(episodeNumber: 2);
+    for (final disableAnchor in [true, false]) {
+      final original = [
+        anchor.copyWith(episodeLinkDisabled: disableAnchor),
+        target.copyWith(episodeLinkDisabled: !disableAnchor),
+      ];
+      final index = _MemoryIndexRepository([...original]);
+      final service = LocalTmdbScrapeService(
+        indexRepository: index,
+        metadataRepository: _MemoryMetadataRepository(),
+        clientFactory: (_) => _NeverCalledClient(),
+      );
+      expect(await service.inheritMatchedSeriesMetadata(), 0);
+      expect(index.items, original);
+    }
+  });
+
+  test('单集与整剧检索期间撤销联动，晚到的检索结果不能重新绑定', () async {
+    for (final wholeSeries in [false, true]) {
+      final item = _item('Kamen Rider Black RX 01 (BD).mkv', seriesName: '旧索引')
+          .copyWith(episodeNumber: 1);
+      final index = _MemoryIndexRepository([item]);
+      final cancelled = item.copyWith(episodeLinkDisabled: true);
+      final service = LocalTmdbScrapeService(
+        indexRepository: index,
+        metadataRepository: _MemoryMetadataRepository(),
+        clientFactory: (_) => _RiderClient(onlyChineseQuery: true),
+        visionSearchAssist: (_, __) async {
+          index.items[0] = cancelled;
+          return const TmdbVisionSuggestion(
+              title: '假面骑士 BLACK RX', mediaType: 'tv', confidence: .99);
+        },
+      );
+      final result = wholeSeries
+          ? await service.scrapeSeries(
+              apiKey: 'key', seriesName: item.seriesName)
+          : await service.scrapeItem(apiKey: 'key', itemId: item.id);
+      expect(result.status, TmdbScrapeStatus.pending);
+      expect(index.items.single, same(cancelled));
+    }
+  });
+
   test('同系列存在多个 TMDB 身份时不执行离线继承', () async {
     LocalMediaIndexItem matched(String name, int id) =>
         _item(name, seasonNumber: 1).copyWith(
@@ -1602,6 +1796,53 @@ class _FakeClient implements ITmdbClient {
     String language = 'zh-CN',
   }) async {
     return [await details(1, mediaType, language: language)];
+  }
+}
+
+class _RiderClient implements ITmdbClient {
+  _RiderClient({this.onlyChineseQuery = false});
+  final bool onlyChineseQuery;
+  final queries = <(String, TmdbMediaType)>[];
+  var detailCalls = 0;
+
+  final _show = TmdbMetadata(
+    id: 42,
+    mediaType: TmdbMediaType.tv,
+    title: '假面骑士 BLACK RX',
+    aliases: const ['Kamen Rider Black RX'],
+    releaseDate: '1988-10-23',
+    language: 'zh-CN',
+    matchedAt: DateTime(2026),
+    matchConfidence: 0,
+  );
+
+  @override
+  Future<List<TmdbMetadata>> search(String query, TmdbMediaType mediaType,
+      {String language = 'zh-CN'}) async {
+    queries.add((query, mediaType));
+    if (query == _show.title ||
+        !onlyChineseQuery && _show.aliases.contains(query)) {
+      return [_show];
+    }
+    return [];
+  }
+
+  @override
+  Future<TmdbMetadata> details(int id, TmdbMediaType mediaType,
+      {String language = 'zh-CN'}) async {
+    detailCalls++;
+    return _show.copyWith(seasons: [
+      TmdbSeasonMetadata(
+        id: 421,
+        seasonNumber: 1,
+        name: '第一季',
+        episodeCount: 47,
+        episodes: [
+          for (var i = 1; i <= 47; i++)
+            TmdbEpisodeMetadata(id: 1000 + i, episodeNumber: i, name: '剧集 $i'),
+        ],
+      ),
+    ]);
   }
 }
 

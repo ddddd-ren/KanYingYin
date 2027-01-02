@@ -1,11 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:kanyingyin/features/history/application/playback_history_reader.dart';
 import 'package:kanyingyin/features/history/application/playback_history_repository.dart';
 import 'package:kanyingyin/features/history/domain/playback_history_entry.dart';
 
 /// 为页面提供观看历史状态，并将高频播放进度合并后写入磁盘。
-class PlaybackHistoryController extends ChangeNotifier {
+class PlaybackHistoryController extends ChangeNotifier
+    implements PlaybackHistoryReader {
   PlaybackHistoryController({PlaybackHistoryRepository? repository})
       : _repository = repository ?? PlaybackHistoryRepository();
 
@@ -22,11 +24,13 @@ class PlaybackHistoryController extends ChangeNotifier {
   bool _persistPending = false;
   Future<void> _operationQueue = Future<void>.value();
 
+  @override
   List<PlaybackHistoryEntry> get entries =>
       List<PlaybackHistoryEntry>.unmodifiable(_entries);
 
   bool get isLoaded => _loaded;
 
+  @override
   Future<void> ensureLoaded() {
     if (_loaded) return Future<void>.value();
     _loadFuture = _loadFuture.then((_) async {

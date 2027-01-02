@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:hive_ce/hive.dart';
@@ -106,7 +106,7 @@ class _AppWidgetState extends State<AppWidget> {
         : defaultDarkTheme;
     final app = MaterialApp.router(
       title: AppIdentity.displayName,
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      localizationsDelegates: GlobalMaterialLocalizations.delegates, // ignore: deprecated_member_use
       supportedLocales: const [
         Locale.fromSubtags(
           languageCode: 'zh',

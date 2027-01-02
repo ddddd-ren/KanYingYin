@@ -61,7 +61,8 @@ class TmdbCatalogCache {
     required T Function(Map<String, dynamic>) decode,
     required Map<String, Object?> Function(T) encode,
     bool Function(T)? cacheIf,
-    T? Function(T)? onFailure,
+    T? Function(T, Object)? onFailure,
+    bool Function(Object)? invalidateOnFailure,
   }) async {
     // 清理时批次可能还有未开始的季度或分组。允许本轮完成，但不再回填缓存。
     if (batchGeneration != null && batchGeneration != _generation) {
@@ -85,8 +86,19 @@ class TmdbCatalogCache {
           T result;
           try {
             result = await _loadLimited(load);
-          } on Object {
-            final fallback = saved == null ? null : onFailure?.call(saved.data);
+          } on Object catch (error) {
+            if (saved != null && (invalidateOnFailure?.call(error) ?? false)) {
+              // 服务端已确认撤销的季度，之后断网也不能用过期数据重新补回。
+              try {
+                final box = await _box();
+                if (_pendingWrites[key] == ticket) await box.delete(key);
+              } on Object {
+                // 缓存不可写时仍将原始请求结果交给调用方处理。
+              }
+              rethrow;
+            }
+            final fallback =
+                saved == null ? null : onFailure?.call(saved.data, error);
             if (fallback != null) return (data: fallback, expiresAt: _now());
             rethrow;
           }

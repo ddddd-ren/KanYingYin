@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kanyingyin/bean/dialog/async_confirmation_dialog.dart';
@@ -25,6 +25,8 @@ import 'package:kanyingyin/widgets/poster_cover.dart';
 import 'package:kanyingyin/widgets/tmdb_network_image.dart';
 import 'package:kanyingyin/utils/time_utils.dart';
 import 'package:kanyingyin/utils/logger.dart';
+import 'package:kanyingyin/theme/desktop_controls.dart';
+import 'package:kanyingyin/utils/constants.dart';
 import 'package:path/path.dart' as p;
 
 final _historyEpisodeParser = LocalEpisodeParser();
@@ -140,7 +142,12 @@ String formatPlaybackHistoryMeta(
   final progress = entry.durationSeconds <= 0
       ? 0.0
       : (entry.positionSeconds / entry.durationSeconds).clamp(0.0, 1.0);
-  final status = entry.isCompleted ? '已看完' : '已看 ${(progress * 100).round()}%';
+  final remaining = entry.duration - entry.position;
+  final status = entry.isCompleted
+      ? '已看完'
+      : entry.durationSeconds <= 0
+          ? '已看 ${TimeUtils.durationToString(entry.position)}'
+          : '剩余 ${TimeUtils.durationToString(remaining)} · 已看 ${(progress * 100).round()}%';
   return '${entry.isCloud ? '网盘' : '本地'} · $status · $watchedAt';
 }
 
@@ -179,7 +186,7 @@ class _HistoryPageState extends State<HistoryPage> {
   final CloudResourcesController _cloud =
       Modular.get<CloudResourcesController>();
   final LocalVideoController _video = Modular.get<LocalVideoController>();
-  bool _opening = false;
+  String? _openingKey;
   bool _showAllHistory = false;
 
   @override
@@ -212,10 +219,12 @@ class _HistoryPageState extends State<HistoryPage> {
       builder: (context, _) => KSettingsScaffold(
         title: '观看历史',
         actions: [
-          IconButton(
+          DesktopIconButton(
             tooltip: '清空历史',
-            onPressed: _history.entries.isEmpty ? null : _clearHistory,
-            icon: const Icon(Icons.delete_sweep_outlined),
+            onPressed: _history.entries.isEmpty || _openingKey != null
+                ? null
+                : _clearHistory,
+            icon: Icons.delete_sweep_outlined,
           ),
         ],
         body: Observer(builder: (_) => _historyBody()),
@@ -254,12 +263,18 @@ class _HistoryPageState extends State<HistoryPage> {
       rows.add(entry);
     }
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-          child: Row(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 8,
             children: [
               SegmentedButton<bool>(
+                style: DesktopControls.buttonStyle(context),
                 segments: const [
                   ButtonSegment<bool>(
                     value: false,
@@ -276,7 +291,6 @@ class _HistoryPageState extends State<HistoryPage> {
                   setState(() => _showAllHistory = selection.single);
                 },
               ),
-              const Spacer(),
               Text(
                 '${entries.length} 条',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -332,12 +346,13 @@ class _HistoryPageState extends State<HistoryPage> {
                       localItemsById,
                       _local.tmdbPosterUrlForPaths,
                     );
-                    return _HistoryTile(
+                    return PlaybackHistoryTile(
                       key: ValueKey<String>(
                         'history-entry-${entry.stableKey}',
                       ),
                       entry: entry,
-                      enabled: !_opening,
+                      enabled: _openingKey == null,
+                      opening: _openingKey == entry.stableKey,
                       onTap: () => _open(original),
                       onDelete: () => _delete(entry),
                     );
@@ -359,8 +374,8 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   Future<void> _open(PlaybackHistoryEntry entry) async {
-    if (_opening) return;
-    setState(() => _opening = true);
+    if (_openingKey != null) return;
+    setState(() => _openingKey = entry.stableKey);
     try {
       if (entry.source == PlaybackHistorySource.local) {
         await _openLocal(entry);
@@ -381,7 +396,7 @@ class _HistoryPageState extends State<HistoryPage> {
         );
       }
     } finally {
-      if (mounted) setState(() => _opening = false);
+      if (mounted) setState(() => _openingKey = null);
     }
   }
 
@@ -415,6 +430,7 @@ class _HistoryPageState extends State<HistoryPage> {
       await _video.openFilePlayback(
         filePath: indexed.path,
         seriesTitle: resolved.seriesTitle,
+        playbackEntries: [LocalPlaybackEntry.fromIndexItem(indexed)],
         legacySeriesTitles: [entry.seriesTitle],
       );
       return;
@@ -433,6 +449,7 @@ class _HistoryPageState extends State<HistoryPage> {
               name: episode.name,
               title: episode.playbackTitleFor(resolved.seriesTitle),
               subtitlePath: episode.subtitlePath,
+              sourcePath: episode.sourcePath,
             ))
         .toList(growable: false);
     await _video.openFilePlayback(
@@ -551,7 +568,14 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   Future<void> _delete(PlaybackHistoryEntry entry) async {
-    await _history.delete(entry.stableKey);
+    try {
+      await _history.delete(entry.stableKey);
+    } on Object {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('未能删除观看记录，请重试。')),
+      );
+    }
   }
 
   Future<void> _clearHistory() async {
@@ -560,7 +584,7 @@ class _HistoryPageState extends State<HistoryPage> {
       barrierDismissible: false,
       builder: (context) => AsyncConfirmationDialog(
         title: '清空观看历史',
-        content: const Text('确定删除全部观看记录吗？'),
+        content: const Text('确定清空全部观看记录吗？原始视频和字幕会保留。'),
         confirmLabel: '清空',
         errorMessage: '清空观看历史失败，请重试',
         onConfirm: _history.clear,
@@ -571,17 +595,19 @@ class _HistoryPageState extends State<HistoryPage> {
 
 enum _HistoryMenuAction { delete }
 
-class _HistoryTile extends StatelessWidget {
-  const _HistoryTile({
+class PlaybackHistoryTile extends StatelessWidget {
+  const PlaybackHistoryTile({
     super.key,
     required this.entry,
     required this.enabled,
+    required this.opening,
     required this.onTap,
     required this.onDelete,
   });
 
   final PlaybackHistoryEntry entry;
   final bool enabled;
+  final bool opening;
   final VoidCallback onTap;
   final VoidCallback onDelete;
 
@@ -596,66 +622,124 @@ class _HistoryTile extends StatelessWidget {
       entry.updatedAt.millisecondsSinceEpoch ~/ 1000,
     );
     final theme = Theme.of(context);
-    return ListTile(
-      enabled: enabled,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-      leading: SizedBox(
-        width: 44,
-        height: 66,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(4),
-          child: _Poster(entry: entry),
-        ),
-      ),
-      title: Text(
-        formatPlaybackHistoryTitle(entry),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      subtitle: Padding(
-        padding: const EdgeInsets.only(top: 5),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              formatPlaybackHistoryMeta(entry, watchedAt),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+    final title = formatPlaybackHistoryTitle(entry);
+    final metadata = formatPlaybackHistoryMeta(entry, watchedAt);
+    final action = entry.isCompleted
+        ? '重新播放'
+        : entry.resumePosition > Duration.zero
+            ? '继续播放'
+            : '播放';
+    final icon =
+        entry.isCompleted ? Icons.replay_rounded : Icons.play_arrow_rounded;
+    final play = enabled && !opening ? onTap : null;
+    return LayoutBuilder(builder: (context, constraints) {
+      final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+      final compact = constraints.maxWidth < 490 * scale;
+      return Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: DesktopControls.radius,
+          onTap: play,
+          splashFactory: NoSplash.splashFactory,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(6, 10, 0, 10),
+            child: Row(children: [
+              SizedBox(
+                width: 44,
+                height: 66,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: _Poster(entry: entry),
+                ),
               ),
-            ),
-            const SizedBox(height: 7),
-            LinearProgressIndicator(
-              value: progress,
-              minHeight: 3,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ],
-        ),
-      ),
-      trailing: PopupMenuButton<_HistoryMenuAction>(
-        enabled: enabled,
-        tooltip: '更多操作',
-        onSelected: (action) {
-          if (action == _HistoryMenuAction.delete) onDelete();
-        },
-        itemBuilder: (_) => const [
-          PopupMenuItem<_HistoryMenuAction>(
-            value: _HistoryMenuAction.delete,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.delete_outline),
-                SizedBox(width: 10),
-                Text('删除记录'),
-              ],
-            ),
+              const SizedBox(width: 12),
+              Expanded(
+                  child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Tooltip(
+                      message: title,
+                      child: Text(
+                        title,
+                        maxLines: compact ? 2 : 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w600),
+                      )),
+                  const SizedBox(height: 4),
+                  Tooltip(
+                      message: metadata,
+                      child: Text(
+                        metadata,
+                        maxLines: compact ? 2 : 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant),
+                      )),
+                  if (entry.durationSeconds > 0) ...[
+                    const SizedBox(height: 8),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 320),
+                      child: LinearProgressIndicator(
+                        value: progress,
+                        minHeight: 3,
+                        borderRadius: BorderRadius.circular(2),
+                        trackGap: 0,
+                        stopIndicatorRadius: 0,
+                        color: entry.isCompleted
+                            ? theme.colorScheme.outline
+                            : theme.colorScheme.primary,
+                      ),
+                    ),
+                  ],
+                ],
+              )),
+              const SizedBox(width: 8),
+              if (opening)
+                SizedBox.square(
+                  dimension: DesktopControls.extent(context),
+                  child: const Center(
+                      child: SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, semanticsLabel: '正在打开'),
+                  )),
+                )
+              else if (compact)
+                DesktopIconButton(icon: icon, tooltip: action, onPressed: play)
+              else
+                TextButton.icon(
+                  style: DesktopControls.buttonStyle(context,
+                      active: !entry.isCompleted),
+                  icon: Icon(icon),
+                  label: Text(action),
+                  onPressed: play,
+                ),
+              PopupMenuButton<_HistoryMenuAction>(
+                enabled: enabled && !opening,
+                tooltip: '更多操作',
+                icon: const Icon(Icons.more_horiz),
+                style: DesktopControls.iconStyle(context),
+                popUpAnimationStyle: AppMotion.menuAnimation(context),
+                onSelected: (action) {
+                  if (action == _HistoryMenuAction.delete) onDelete();
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem<_HistoryMenuAction>(
+                    value: _HistoryMenuAction.delete,
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(Icons.delete_outline, size: 20),
+                      SizedBox(width: 10),
+                      Text('删除记录'),
+                    ]),
+                  ),
+                ],
+              ),
+            ]),
           ),
-        ],
-      ),
-      onTap: onTap,
-    );
+        ),
+      );
+    });
   }
 }
 

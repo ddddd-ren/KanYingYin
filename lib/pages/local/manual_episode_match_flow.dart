@@ -1,10 +1,13 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
+import 'package:kanyingyin/features/episode_matching/application/local_episode_match_service.dart';
+import 'package:kanyingyin/features/episode_matching/presentation/episode_match_result.dart';
 import 'package:kanyingyin/features/episode_matching/presentation/manual_episode_match_dialog.dart';
 import 'package:kanyingyin/modules/local/local_media_index_item.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/pages/local/local_controller.dart';
 import 'package:kanyingyin/pages/tmdb_match_dialog.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_prepared_search.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_error.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 
 Future<void> openLocalManualEpisodeMatch({
@@ -67,40 +70,56 @@ Future<void> openLocalManualEpisodeMatch({
       ),
     );
     if (!context.mounted || selected == null) return;
-    final matchController = controller.manualEpisodeMatchControllerForPaths(
+    await confirmLocalEpisodeMatch(context: context, controller: controller,
+        paths: paths, selected: selected, seriesNameOverride:
+            reassignSeriesName ? selected.title : seriesNameOverride);
+  } on Object catch (error) {
+    if (!context.mounted) return;
+    messenger.showSnackBar(SnackBar(content: Text(tmdbErrorMessage(error))));
+  }
+}
+
+Future<void> confirmLocalEpisodeMatch({
+  required BuildContext context,
+  required LocalController controller,
+  required List<String> paths,
+  required TmdbMetadata selected,
+  String? seriesNameOverride,
+}) async {
+  try {
+    final session = controller.manualEpisodeMatchSessionForPaths(
       paths: paths,
       selectedSeries: selected,
     );
-    var saved = false;
+    final matchController = session.controller;
+    LocalEpisodeMatchOutcome? saved;
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (_) => ManualEpisodeMatchDialog<void>(
         controller: matchController,
         onSave: (metadata, seasonNumber, assignments) async {
-          await controller.saveManualEpisodeAssignments(
+          saved = await controller.saveManualEpisodeAssignments(
             paths: paths,
+            snapshot: session.snapshot,
+            automaticIds: matchController.automaticIds,
+            excludedIds: matchController.excludedIds,
+            onlyCurrent: matchController.onlyCurrent,
             assignments: assignments,
             metadata: metadata,
             selectedSeasonNumber: seasonNumber,
-            seriesNameOverride:
-                reassignSeriesName ? metadata.title : seriesNameOverride,
+            seriesNameOverride: seriesNameOverride,
           );
-          saved = true;
         },
       ),
     );
-    if (!context.mounted || !saved) return;
-    messenger.showSnackBar(const SnackBar(content: Text('剧集匹配已保存')));
+    if (context.mounted && saved != null) {
+      showEpisodeMatchResult(context, matchController, undoAutomatic: saved?.undoAutomatic);
+    }
+    matchController.dispose();
   } on Object catch (error) {
     if (!context.mounted) return;
-    messenger.showSnackBar(SnackBar(content: Text(_matchError(error))));
+    ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(tmdbErrorMessage(error, fallback: '剧集匹配失败，请重试'))));
   }
-}
-
-String _matchError(Object error) {
-  return error
-      .toString()
-      .replaceFirst(RegExp(r'^\w+(?:Error|Exception):\s*'), '')
-      .trim();
 }

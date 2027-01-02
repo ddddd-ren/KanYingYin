@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:kanyingyin/app_module.dart';
 import 'package:kanyingyin/app_widget.dart';
 import 'package:kanyingyin/core/app_version.dart';
@@ -21,7 +22,6 @@ import 'package:kanyingyin/pages/init_page.dart';
 import 'package:kanyingyin/features/settings/application/typed_settings.dart'
     show TypedSettings;
 import 'package:provider/provider.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:kanyingyin/utils/logger.dart';
 import 'package:kanyingyin/utils/windows_startup_trace.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_credential_manager.dart';
@@ -138,7 +138,7 @@ Future<void> _startApplication() async {
     await bootstrap.prepareStorageFailureWindow();
     runApp(MaterialApp(
         title: '初始化失败',
-        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        localizationsDelegates: GlobalMaterialLocalizations.delegates, // ignore: deprecated_member_use
         supportedLocales: const [
           Locale.fromSubtags(
               languageCode: 'zh', scriptCode: 'Hans', countryCode: "CN")

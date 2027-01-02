@@ -14,7 +14,7 @@ mixin _CloudScanMixin on _CloudResourcesControllerBase {
       });
       if (!_isCurrent(generation)) return null;
     }
-    final snapshot = await _mediaIndexRepository.snapshot(source.id);
+    var snapshot = await _mediaIndexRepository.snapshot(source.id);
     bool current() => _isCurrent(generation) && selectedSource?.id == source.id;
     if (!current()) return null;
     Map<String, List<String>> customTags;
@@ -25,48 +25,62 @@ mixin _CloudScanMixin on _CloudResourcesControllerBase {
     }
     if (!current()) return null;
     final inScope = CloudSourcePathScope.matcherFor(source);
-    final scopedItems = snapshot.items
+    var scopedItems = snapshot.items
         .where((item) => inScope(item.remotePath))
         .toList(growable: false);
     _customTagsByResourceKey
       ..clear()
       ..addAll(customTags);
-    final tree = _treeFor(
-        source,
-        snapshot,
-        _SourceTrees.effectiveThreshold(
-            snapshot, _minRecognizedVideoSizeBytesProvider()));
-    _mediaTree = tree;
-    _works = tree.works;
-    final repairs = {...CloudNumberedEpisodes.repairs(scopedItems, _works)};
-    final legacy = {
-      for (final item in scopedItems)
-        if (!item.hasSavedMatch &&
-            item.recognitionVersion < CloudMediaIndexItem.currentRecognitionVersion)
-          item.remotePath: item,
-    };
-    if (legacy.isNotEmpty || repairs.isNotEmpty) {
+    final threshold = _SourceTrees.effectiveThreshold(
+        snapshot, _minRecognizedVideoSizeBytesProvider());
+    var tree = _treeFor(source, snapshot, threshold);
+    if (scopedItems.any((item) => !item.hasSavedMatch)) {
       try {
-        final candidates = {...legacy, ...repairs};
-        await _episodeMatchService.applySavedAssignments(source.id, candidates);
-        for (final item in candidates.values.where((item) => item.manualEpisodeOverride)) {
-          repairs[item.remotePath] = item;
-        }
-      } on Object {
-        // 无法确认人工规则时，只处理原本没有季集的独立电影。
-        for (final item in scopedItems) {
-          if (item.mediaType == CloudMediaType.episode) {
-            repairs.remove(item.remotePath);
+        final repair = await CloudEpisodeIndexRepair.load(
+          sourceId: source.id,
+          items: scopedItems,
+          ruleRepository: _episodeMatchService.ruleRepository,
+          workRepository: _workTmdbRepository ?? _workTmdbCoordinator?.repository,
+        );
+        if (!current()) return null;
+        final repairs = repair.repairs(scopedItems, works: tree.works);
+        if (repairs.isNotEmpty) {
+          var useRepairs = true;
+          try {
+            useRepairs = await repair.save(
+                _mediaIndexRepository, scopedItems, repairs, isCurrent: current);
+          } on Object {
+            // 写入失败时本次仍显示正确分组，下次加载重新核对并尝试保存。
+            AppLogger().w('网盘剧集索引未能保存，将在下次加载时重试');
+          }
+          if (!current()) return null;
+          if (useRepairs) {
+            scopedItems = [
+              for (final item in scopedItems) repairs[item.remotePath] ?? item,
+            ];
+            tree = CloudWorkSelection.applyToTree(tree, scopedItems, threshold);
+          } else {
+            // 其他窗口在此期间修改过文件或匹配资料，不发布修复前的旧快照。
+            snapshot = await _mediaIndexRepository.snapshot(source.id);
+            if (!current()) return null;
+            scopedItems = snapshot.items
+                .where((item) => inScope(item.remotePath))
+                .toList(growable: false);
+            tree = _treeFor(source, snapshot, threshold);
           }
         }
+      } on Object {
+        // 不能核对人工规则或缓存目录时，保留所有旧索引，稍后再试。
+        AppLogger().w('网盘剧集规则或季度缓存暂不可用，已保留原索引');
       }
       if (!current()) return null;
     }
+    _mediaTree = tree;
+    _works = tree.works;
     _indexedItems
       ..clear()
       ..addEntries(
-        scopedItems.map((item) => MapEntry(
-            _resourceKeyForItem(item), repairs[item.remotePath] ?? item)),
+        scopedItems.map((item) => MapEntry(_resourceKeyForItem(item), item)),
       );
     entries = scopedItems
         .map(
@@ -83,36 +97,6 @@ mixin _CloudScanMixin on _CloudResourcesControllerBase {
     _invalidateDirectoryScopeTree();
     _reconcileDirectoryScope();
     _reconcileSelectedGenres();
-    if (repairs.isNotEmpty) {
-      _notify();
-      if (WindowsStartupTrace.nextPaint() case final paint?) await paint;
-      if (!current()) return null;
-      final originals = {for (final item in scopedItems) item.remotePath: item};
-      try {
-        await _mediaIndexRepository.updateMatching(source.id, (current) {
-          final old = originals[current.remotePath];
-          return _isCurrent(generation) &&
-              repairs.containsKey(current.remotePath) &&
-              old != null &&
-              old.remoteId == current.remoteId &&
-              old.workKey == current.workKey &&
-              old.tmdbId == current.tmdbId &&
-              old.modifiedAt == current.modifiedAt &&
-              old.size == current.size &&
-              old.mediaType == current.mediaType &&
-              old.displayName == current.displayName &&
-              old.seasonNumber == current.seasonNumber &&
-              old.episodeNumber == current.episodeNumber &&
-              old.manualEpisodeOverride == current.manualEpisodeOverride &&
-              old.episodeMatchPending == current.episodeMatchPending &&
-              old.absoluteEpisodeNumber == current.absoluteEpisodeNumber;
-        }, (current) => repairs[current.remotePath]!);
-      } on Object {
-        // 磁盘写入失败时保留本次内存中的正确分组，下次加载再试。
-        AppLogger().w('网盘连号剧集索引未能保存，将在下次加载时重试');
-      }
-      if (!current()) return null;
-    }
     // 首次恢复分盘缓存时，主控制器已经负责汇总全库。
     if (publish && (_parent == null || !loading)) {
       if (loading && _unified && entries.isNotEmpty) {

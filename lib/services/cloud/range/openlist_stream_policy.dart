@@ -3,7 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/services.dart';
 
-/// 仅在 Windows 的 OpenList 115 会话内采集。地址只交给本机路由表，不写日志。
+/// 仅在 Windows 的 115 会话内采集。地址只交给本机路由表，不写日志。
 class InterfaceCounters {
   const InterfaceCounters(this.id, this.received, this.sent);
   final int id;
@@ -31,11 +31,13 @@ class PlaybackDemand {
       required this.playing,
       required this.buffering,
       required this.durationSeconds,
+      this.seeking = false,
       this.bitsPerSecond});
   final double bufferSeconds;
   final double speed;
   final bool playing;
   final bool buffering;
+  final bool seeking;
   final double durationSeconds;
   final double? bitsPerSecond;
 }
@@ -56,10 +58,14 @@ class StreamDiagnostics {
       required this.buffer,
       required this.target,
       required this.strategy,
+      this.responseMs,
+      this.supplyLimited = false,
       required this.refreshes,
       required this.reconnects});
   final double? download, upload, bitrate;
   final bool estimated;
+  final double? responseMs;
+  final bool supplyLimited;
   final int reads, active, buffer, target, refreshes, reconnects;
   final String strategy;
 }
@@ -82,6 +88,9 @@ class OpenListStreamPolicy {
   Duration _nextChange = const Duration(seconds: 5);
   double? _trialBaseline;
   double? _previousBuffer;
+  int _slowSamples = 0;
+  bool get supplyLimited => _slowSamples >= 2;
+  double? latencyMs;
   Duration? _stableSince;
   int _ceiling = 5;
   int _timeouts = 0;
@@ -123,6 +132,11 @@ class OpenListStreamPolicy {
   }
 
   void seek(Duration now) {
+    // 定位会打断吞吐比较，先撤回尚未验证收益的并发，避免每次切轨都累加。
+    if (_trialBaseline != null) reads = max(1, reads - 1);
+    _samples.clear();
+    _slowSamples = 0;
+    latencyMs = null;
     _trialBaseline = null;
     _filled = false;
     _previousBuffer = null;
@@ -185,6 +199,7 @@ class OpenListStreamPolicy {
     final long = rate(_samples);
     final baseMs = mean(_samples.map((s) => s.latency).where((ms) => ms > 0));
     final recentMs = mean(recent.map((s) => s.latency).where((ms) => ms > 0));
+    latencyMs = recentMs > 0 ? recentMs : null;
     final upBusy = mean(recent.map((s) => s.up)) >
             max(128 * 1024, mean(_samples.map((s) => s.up)) * 1.3) ||
         (up ?? 0) > 1024 * 1024;
@@ -207,9 +222,19 @@ class OpenListStreamPolicy {
         : 1.0;
     final need = (bitrate ?? 0) * speed / 8;
     final buffered = demand?.bufferSeconds ?? 0;
-    final buffer = (buffered.isFinite ? max(0.0, buffered) : 0.0) / speed +
-        (need > 0 ? extraBytes / need : 0.0);
+    final playerBuffer = (buffered.isFinite ? max(0.0, buffered) : 0.0) / speed;
+    final buffer = playerBuffer + (need > 0 ? extraBytes / need : 0.0);
     final falling = _previousBuffer != null && buffer < _previousBuffer! - .3;
+    // 跳转、暂停或播放器停止向上游要数据时，零网速不能证明带宽不足。
+    final lowSupply = demand != null &&
+        !demand.seeking &&
+        (demand.playing || demand.buffering) &&
+        busy &&
+        need > 0 &&
+        buffer < 5 &&
+        (falling || demand.buffering || buffer < 1) &&
+        short < need;
+    _slowSamples = lowSupply ? _slowSamples + 1 : 0;
     _previousBuffer = buffer;
     available = buffer.floor();
     final high = need >= 4000000;
@@ -255,10 +280,21 @@ class OpenListStreamPolicy {
     if (buffer >= target) _filled = true;
     if (buffer < target * .8) _filled = false;
     final urgent = buffer < 10 || demand.buffering;
-    final slow = short < need * 1.15 || (falling && buffer < target * .55);
+    final slow = short < need * 1.15 && (urgent || falling);
+    // 恢复一条相邻段流水线，避免一整段的等待吞掉剩余缓冲。
+    final refillAt = (chunkSize / max(need, short) +
+            recentMs / 1000 + 5)
+        .clamp(10.0, target * .6);
     if (_filled || congested) {
       reads = 1;
       _trialBaseline = null;
+      _nextChange = now + const Duration(seconds: 5);
+    } else if (reads == 1 &&
+        _ceiling > 1 &&
+        !downBusy &&
+        (falling || demand.buffering) &&
+        buffer <= refillAt) {
+      reads = 2;
       _nextChange = now + const Duration(seconds: 5);
     } else if (now >= _nextChange && _samples.length >= 5) {
       if (_trialBaseline != null) {
@@ -267,13 +303,15 @@ class OpenListStreamPolicy {
           _nextChange = now + const Duration(seconds: 15);
         }
         _trialBaseline = null;
-      } else if ((urgent || slow) &&
-          (busy || short > 0) &&
+      } else if (slow &&
+          !demand.seeking &&
+          busy && short > 0 &&
           reads < _ceiling &&
           !(downBusy && lag)) {
         _trialBaseline = max(1.0, short);
         reads++;
-      } else if (!urgent && (short >= need * 1.6 || downBusy) && reads > 1) {
+      } else if (!urgent && (short >= need * 1.6 || downBusy) &&
+          reads > (downBusy ? 1 : 2)) {
         reads--;
       } else if (reads == 1 &&
           buffer < target * .6 &&

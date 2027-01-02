@@ -1,10 +1,11 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/bean/widget/glass_surface.dart';
 import 'package:kanyingyin/features/library/application/media_library_category.dart';
 import 'package:kanyingyin/features/library/application/media_library_classification.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
 import 'package:kanyingyin/modules/media/media_custom_tags.dart';
 import 'package:kanyingyin/features/library/application/media_category_runtime.dart';
+import 'package:kanyingyin/features/library/presentation/library_toolbar_controls.dart';
 
 Future<bool?> showMediaClassificationDialog(
   BuildContext context, {
@@ -389,8 +390,8 @@ class MediaClassificationReviewMenu extends StatelessWidget {
             )
             .needsConfirmation)
         .length;
-    return PopupMenuButton<bool>(
-      key: const ValueKey('media-classification-menu'),
+    return LibraryMenuButton<bool>(
+      menuKey: const ValueKey('media-classification-menu'),
       tooltip: '分类确认',
       onSelected: (needsConfirmation) async =>
           onReview?.call(needsConfirmation),
@@ -406,8 +407,8 @@ class MediaClassificationReviewMenu extends StatelessWidget {
           child: Text('已确认（${series.length - pending}）'),
         ),
       ],
-      icon: compact ? const Icon(Icons.fact_check_outlined) : null,
-      child: compact ? null : const Chip(label: Text('分类确认')),
+      icon: const Icon(Icons.fact_check_outlined),
+      label: compact ? null : '分类确认',
     );
   }
 }

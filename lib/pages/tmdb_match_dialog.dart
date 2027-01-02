@@ -1,10 +1,11 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/services.dart';
 import 'package:kanyingyin/bean/widget/glass_surface.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/pages/local/tmdb_match_sheet.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_error.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_prepared_search.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_matcher.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
@@ -31,6 +32,7 @@ class TmdbMatchDialog<TResult> extends StatefulWidget {
     required this.onSearch,
     required this.onApply,
     this.fixedMediaTypeMode,
+    this.onReviewSeries,
     this.onIdentify,
     this.errorMessageBuilder,
   });
@@ -41,6 +43,9 @@ class TmdbMatchDialog<TResult> extends StatefulWidget {
   final TmdbScrapeOptions initialOptions;
   final TmdbMatchSearchCallback onSearch;
   final TmdbMatchApplyCallback<TResult> onApply;
+
+  /// 选集流程在本对话框关闭后继续。只有真正保存的作品才通过 onApply 返回。
+  final ValueChanged<TmdbMetadata>? onReviewSeries;
   final TmdbMediaTypeMode? fixedMediaTypeMode;
   final TmdbMatchIdentifyCallback? onIdentify;
   final String Function(Object error)? errorMessageBuilder;
@@ -130,6 +135,9 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
       _selected = null;
     });
     try {
+      // 先绘制搜索中的状态，再构造候选请求并访问索引。
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || generation != _requestGeneration) return;
       final effectiveOptions = _options.copyWith(
         mediaTypeMode: mediaTypeMode,
       );
@@ -147,8 +155,7 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
       setState(() => _outcome = outcome);
     } on Object catch (error) {
       if (!mounted || generation != _requestGeneration) return;
-      setState(() => _operationError =
-          widget.errorMessageBuilder?.call(error) ?? _errorMessage(error));
+      setState(() => _operationError = _errorMessage(error));
     } finally {
       if (mounted && generation == _requestGeneration) {
         setState(() => _searching = false);
@@ -201,12 +208,13 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
       await _search();
     } on Object catch (error) {
       if (!mounted) return;
+      const fallback = 'AI 识别失败，已保留当前搜索资料';
       final message = error is TmdbVisionException
-          ? error.message
+          ? tmdbErrorMessage(StateError(error.message), fallback: fallback)
           : error is StateError &&
-                  error.message.toString().startsWith('请先在我页配置 AI 识别与分类模型')
-              ? error.message.toString()
-              : 'AI 识别失败，已保留当前搜索资料';
+                  error.message.startsWith('请先在我页配置 AI 识别与分类模型')
+              ? '请先在我页配置 AI 识别与分类模型和 API Key'
+              : fallback;
       setState(() => _operationError = message);
     } finally {
       if (mounted) setState(() => _identifying = false);
@@ -221,6 +229,15 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
       _operationError = null;
     });
     try {
+      final review = widget.onReviewSeries;
+      if (review != null && candidate.metadata.mediaType == TmdbMediaType.tv) {
+        review(candidate.metadata);
+        Navigator.of(context).pop();
+        return;
+      }
+      // 先显示保存状态，避免大量剧集资料更新挤掉当前帧。
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
       final outcome = await widget.onApply(
         candidate,
         _options.copyWith(mediaTypeMode: _mediaTypeMode),
@@ -231,8 +248,7 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _operationError =
-            widget.errorMessageBuilder?.call(error) ?? _errorMessage(error);
+        _operationError = _errorMessage(error);
       });
     }
   }
@@ -735,11 +751,6 @@ class _TmdbMatchDialogState<TResult> extends State<TmdbMatchDialog<TResult>> {
         TmdbMediaTypeMode.auto => '自动判断',
       };
 
-  static String _errorMessage(Object error) {
-    final text = error.toString();
-    if (text.contains('请先在设置中填写 TMDB API Key')) {
-      return '请先在设置中填写 TMDB API Key';
-    }
-    return 'TMDB 请求失败，请检查网络后重试';
-  }
+  String _errorMessage(Object error) =>
+      widget.errorMessageBuilder?.call(error) ?? tmdbErrorMessage(error);
 }

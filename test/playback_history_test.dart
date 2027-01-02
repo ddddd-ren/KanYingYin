@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/features/history/application/playback_history_controller.dart';
 import 'package:kanyingyin/features/history/application/playback_history_repository.dart';
@@ -95,6 +96,76 @@ MediaLibrarySeries _cloudSeries({
     );
 
 void main() {
+  testWidgets('历史条目显示剩余时间，支持续播、重播和单独删除', (tester) async {
+    var plays = 0;
+    var deletions = 0;
+    Widget row(int position) => MaterialApp(
+          home: Scaffold(
+            body: PlaybackHistoryTile(
+              entry: _entry(position: position),
+              enabled: true,
+              opening: false,
+              onTap: () => plays++,
+              onDelete: () => deletions++,
+            ),
+          ),
+        );
+    await tester.pumpWidget(row(30));
+    expect(find.textContaining('剩余 01:10 · 已看 30%'), findsOneWidget);
+    expect(
+        tester
+            .widget<LinearProgressIndicator>(
+                find.byType(LinearProgressIndicator))
+            .value,
+        0.3);
+    await tester.tap(find.text('继续播放'));
+    expect(plays, 1);
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除记录'));
+    await tester.pumpAndSettle();
+    expect(deletions, 1);
+    expect(plays, 1);
+    await tester.pumpWidget(row(100));
+    await tester.tap(find.text('重新播放'));
+    expect(plays, 2);
+  });
+
+  testWidgets('窄窗大字历史行保持可用，正在打开时禁止重复点击和删除', (tester) async {
+    var taps = 0;
+    final entry = _entry(seriesTitle: '很长的剧集标题' * 10);
+    Widget row({required bool opening}) => MaterialApp(
+          home: Scaffold(
+            body: MediaQuery(
+              data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+              child: SizedBox(
+                width: 320,
+                child: PlaybackHistoryTile(
+                  entry: entry,
+                  enabled: true,
+                  opening: opening,
+                  onTap: () => taps++,
+                  onDelete: () => taps++,
+                ),
+              ),
+            ),
+          ),
+        );
+    await tester.pumpWidget(row(opening: false));
+    expect(tester.takeException(), isNull);
+    expect(find.byTooltip(formatPlaybackHistoryTitle(entry)), findsOneWidget);
+    await tester.tap(find.byTooltip('继续播放'));
+    expect(taps, 1);
+    await tester.pumpWidget(row(opening: true));
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.tap(find.byType(PlaybackHistoryTile));
+    await tester.tap(find.byTooltip('更多操作'), warnIfMissed: false);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('删除记录'), findsNothing);
+    expect(taps, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   test('来源与媒体库入口切换时按真实网盘文件恢复旧稳定键进度', () async {
     final old = _entry(
         key: 'cloud|source-a:remote-a:/anime/a.mp4',
@@ -688,7 +759,8 @@ void main() {
     expect(source, contains("return '昨天';"));
     expect(source, contains("return '更早';"));
     expect(source, contains('TimeUtils.formatTimestampToRelativeTime'));
-    expect(source, contains("entry.isCompleted ? '已看完'"));
+    expect(formatPlaybackHistoryMeta(_entry(position: 100), '今天'),
+        '本地 · 已看完 · 今天');
   });
 
   test('观看历史紧凑显示来源进度和观看时间', () {
@@ -696,8 +768,10 @@ void main() {
 
     expect(
       formatPlaybackHistoryMeta(entry, '1 天前'),
-      '本地 · 已看 27% · 1 天前',
+      '本地 · 剩余 01:13 · 已看 27% · 1 天前',
     );
+    expect(formatPlaybackHistoryMeta(_entry(position: 12, duration: 0), '刚刚'),
+        '本地 · 已看 00:12 · 刚刚');
     expect(
       formatPlaybackHistoryMeta(
         _entry(position: 100, duration: 100),

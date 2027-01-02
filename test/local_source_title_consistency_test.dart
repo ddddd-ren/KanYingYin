@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state_repository.dart';
@@ -47,10 +47,15 @@ void main() {
     expect(aliases[second.id], isNot(contains('TMDB 另一个剧名')));
     expect(aliases[first.id], isNot(contains('索引中的剧名 S01')));
     expect(aliases[second.id], isNot(contains('索引中的剧名 S01')));
-    expect(
-        controller.localMediaLibrary.series.single.legacySeriesTitles, isEmpty);
-    expect(aliases[first.id], isEmpty);
-    expect(aliases[second.id], contains('作品乙 S01'));
+    final series = controller.localMediaLibrary.series;
+    expect(series.map((item) => item.key).toSet(), hasLength(2));
+    expect(series.map((item) => item.title), unorderedEquals(['作品甲 S01', '作品乙 S01']));
+    for (final item in series) {
+      final id = item.episodes.single.stableId;
+      expect(item.title, id == first.id ? '作品甲 S01' : '作品乙 S01');
+      expect(aliases[id], [item.title]);
+      expect(item.legacySeriesTitles, [item.title]);
+    }
   });
 
   test('不同目录中的相同旧剧名仍可分别兼容各自偏好', () {

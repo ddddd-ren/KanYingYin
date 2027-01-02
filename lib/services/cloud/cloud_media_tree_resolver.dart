@@ -7,11 +7,10 @@ import 'package:kanyingyin/modules/media/media_name_analysis.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_path_parser.dart';
 import 'package:kanyingyin/services/cloud/cloud_series_identity_resolver.dart';
 import 'package:kanyingyin/services/episode_name_parser.dart';
-import 'package:kanyingyin/services/local_episode_parser.dart';
+import 'package:kanyingyin/services/media_directory_analyzer.dart';
 import 'package:kanyingyin/services/local_video_file_types.dart';
 import 'package:kanyingyin/services/media_name_analyzer.dart';
 import 'package:kanyingyin/services/numbered_episode_name.dart';
-import 'package:kanyingyin/services/tmdb/tmdb_episode_matcher.dart';
 import 'package:path/path.dart' as p;
 
 class CloudMediaTreeResolver {
@@ -40,7 +39,6 @@ class CloudMediaTreeResolver {
       },
       minSizeBytes: minSizeBytes,
       nameAnalyzer: nameAnalyzer,
-      episodeParser: LocalEpisodeParser(nameAnalyzer: nameAnalyzer),
     );
     final roots = configuredRoots
         .map(CloudSeriesIdentityResolver.normalizeRemotePath)
@@ -68,14 +66,27 @@ class _ResolutionContext {
     required this.directoryEntries,
     required this.minSizeBytes,
     required this.nameAnalyzer,
-    required this.episodeParser,
   });
 
   final String sourceId;
   final Map<String, List<CloudFileEntry>> directoryEntries;
   final int minSizeBytes;
   final MediaNameAnalyzer nameAnalyzer;
-  final LocalEpisodeParser episodeParser;
+  // 每次扫描只分析实际访问的目录。目录内共享候选集号证据，不跨来源缓存。
+  final _directoryAnalysis = <String, Map<String, MediaDirectoryEntry>>{};
+  late final _directoryAnalyzer = MediaDirectoryAnalyzer(nameAnalyzer: nameAnalyzer);
+
+  MediaDirectoryEntry _entry(CloudFileEntry file) {
+    final folder = p.posix.dirname(_pathOf(file));
+    final entries = _directoryAnalysis.putIfAbsent(folder, () =>
+        _directoryAnalyzer.analyze([
+          for (final entry in directoryEntries[folder] ?? const <CloudFileEntry>[])
+            if (!entry.isDirectory && _isRecognizedVideo(entry)) entry.remotePath,
+        ]));
+    return entries.putIfAbsent(file.remotePath, () =>
+        _directoryAnalyzer.analyze([file.remotePath])[file.remotePath]!);
+  }
+
   final List<CloudWorkIdentity> _works = <CloudWorkIdentity>[];
   final List<CloudFileEntry> _ignored = <CloudFileEntry>[];
   final List<CloudMediaTreeConflict> _conflicts = <CloudMediaTreeConflict>[];
@@ -83,10 +94,6 @@ class _ResolutionContext {
   final Set<String> _resolvedWorkRoots = <String>{};
   final Set<String> _ignoredKeys = <String>{};
 
-  static final RegExp _trailingEpisodePattern = RegExp(
-    r'^(.*?)[\s._-]+(\d{1,3})$',
-    unicode: true,
-  );
   static final RegExp _leadingEpisodePattern = RegExp(
     r'^(\d{1,3})[\s._-]+\S',
     unicode: true,
@@ -98,6 +105,10 @@ class _ResolutionContext {
   );
 
   void discoverConfiguredRoot(String directoryPath) {
+    if (_hasIndependentSeasonFolders(directoryPath)) {
+      discover(directoryPath);
+      return;
+    }
     final directoryName = p.posix.basename(directoryPath);
     final directoryAnalysis = nameAnalyzer.analyze(
       directoryName,
@@ -118,9 +129,12 @@ class _ResolutionContext {
             containsOnlyEpisodeVideos ||
             containsOnlyStructuralDirectories) &&
         _containsRecognizedVideo(directoryPath, <String>{})) {
-      final workName = isStructuralRoot
-          ? _nearestWorkName(directoryPath)
-          : directoryName.trim();
+      final workName = !isStructuralRoot
+          ? directoryName.trim()
+          : specialRoot
+              ? _nearestWorkName(directoryPath)
+              : directoryAnalysis.titleCandidates.firstOrNull ??
+                  _nearestWorkName(directoryPath);
       if (workName != null && workName.isNotEmpty) {
         _resolveDirectoryWork(
           CloudFileEntry(
@@ -149,12 +163,32 @@ class _ResolutionContext {
         .toList(growable: false);
     if (videos.isEmpty || !videos.every(_hasEpisodeEvidence)) return false;
     final series = videos
-        .map((entry) => _episodeCandidate(entry)?.seriesName)
-        .nonNulls
-        .map(CloudSeriesIdentityResolver.normalizeSeriesName)
+        .map((entry) => _entry(entry).identity)
         .where((name) => name.isNotEmpty)
         .toSet();
     return series.length <= 1;
+  }
+
+  // “剧集/甲剧 第一季”和“剧集/乙剧 第一季”各自属于独立作品。
+  // 纯季号目录仍继承父作品，不能按不同语言的分集文件名拆开。
+  bool _hasIndependentSeasonFolders(String directoryPath) {
+    final generic = CloudMediaPathParser.isGenericDirectory(
+      p.posix.basename(directoryPath),
+    );
+    final names = <String>{};
+    for (final entry in directoryEntries[directoryPath] ?? const <CloudFileEntry>[]) {
+      if (!entry.isDirectory ||
+          !MediaNameAnalyzer.directorySeasonPattern.hasMatch(entry.name)) {
+        continue;
+      }
+      final child = nameAnalyzer.analyze(entry.name, isDirectory: true);
+      if (child.role != MediaNodeRole.season || child.titleCandidates.isEmpty) {
+        continue;
+      }
+      names.add(MediaDirectoryAnalyzer.normalizeTitle(child.titleCandidates.first));
+      if (generic || names.length > 1) return true;
+    }
+    return false;
   }
 
   bool _containsOnlyStructuralDirectories(String directoryPath) {
@@ -262,32 +296,40 @@ class _ResolutionContext {
     }
   }
 
-  /// 只在同一个目录、同一个规范剧名内归并。重复集保留原文件，缺集不递补。
-  void _resolveNumberedSeries(List<CloudFileEntry> videos) {
-    if (videos.isEmpty) return;
-    final batches =
-        <(String, String), List<(CloudFileEntry, NumberedEpisodeName)>>{};
+  /// 只有没有明确季号且采用连续编号的作品才进入总集号映射。
+  /// 同一作品的方括号、短横线和带规格尾号共享一个键，不按文件顺序补号。
+  void _resolveNumberedSeries(List<CloudFileEntry> videos, {String? workRoot}) {
+    final batches = <(String, String), List<CloudFileEntry>>{};
     for (final file in videos) {
-      if (TmdbEpisodeMatcher.isSpecial(file.remotePath)) continue;
-      final parsed = NumberedEpisodeName.parse(file.name);
-      if (parsed == null) continue;
-      final folder = p.posix.dirname(_pathOf(file));
-      final title = parsed.title.toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
-      (batches[(folder, title)] ??= []).add((file, parsed));
+      final entry = _entry(file);
+      if (!entry.isEpisode) continue;
+      var folder = p.posix.dirname(_pathOf(file));
+      // 只合并同一作品下已确认的画质版本。弱尾号仍需在原目录内独立取得佐证。
+      while (workRoot != null &&
+          p.posix.isWithin(workRoot, folder) &&
+          nameAnalyzer.isTransparentDirectoryName(p.posix.basename(folder))) {
+        folder = p.posix.dirname(folder);
+      }
+      (batches[(folder, entry.identity)] ??= []).add(file);
     }
     final promoted = <String>{};
     for (final batch in batches.entries) {
-      final (folder, name) = batch.key;
-      final numbers = batch.value.map((pair) => pair.$2.number).toSet();
-      if (!batch.value.any((pair) => pair.$2.explicit) &&
-          !numbers.any((number) => numbers.contains(number + 1))) {
+      final files = batch.value;
+      if (!files.any((f) => _entry(f).isAbsoluteNumber) ||
+          files.any((f) => _entry(f).seasonNumber != null)) {
         continue;
       }
+      final folder = batch.key.$1;
+      final firstEntry = _entry(files.first);
+      final normalized = MediaDirectoryAnalyzer.normalizeTitle(firstEntry.title);
+      final name = firstEntry.year == null ? normalized : '$normalized|${firstEntry.year}';
       final parts = <int, List<_FlatEpisodeCandidate>>{};
-      for (final (file, parsed) in batch.value) {
+      for (final file in files) {
+        final entry = _entry(file);
+        final parsed = NumberedEpisodeName(entry.title, entry.episodeNumber!, true);
         final offset = parsed.seriesOffset;
         final titles = !parsed.isNarutoCollection
-            ? [parsed.title]
+            ? [entry.title, ...entry.aliases]
             : offset == 0
                 ? ['火影忍者', 'Naruto']
                 : ['火影忍者疾风传', 'Naruto Shippuden'];
@@ -297,9 +339,7 @@ class _ResolutionContext {
           titleCandidates: titles,
           seasonNumber: null,
           episodeNumber: parsed.seriesEpisode,
-          releaseTags:
-              nameAnalyzer.analyze(file.name, isDirectory: false).releaseTags,
-          strongEvidence: true,
+          releaseTags: entry.releaseTags,
         ));
         promoted.add(_pathOf(file));
       }
@@ -322,7 +362,7 @@ class _ResolutionContext {
               isDirectory: true),
           remoteName: first.seriesName,
           displayTitle: first.seriesName,
-          titleCandidates: first.titleCandidates,
+          titleCandidates: candidates.expand((item) => item.titleCandidates).toSet().toList(),
           seasons: [
             _flatSeason(
                 workKey: key,
@@ -333,52 +373,43 @@ class _ResolutionContext {
         ));
       }
     }
-    if (promoted.isEmpty) return;
     _resolvedWorkRoots.addAll(promoted);
     videos.removeWhere((file) => promoted.contains(_pathOf(file)));
   }
 
-  _FlatEpisodeCandidate? _episodeCandidate(CloudFileEntry entry) {
-    final analysis = nameAnalyzer.analyze(entry.name, isDirectory: false);
-    final parsed = episodeParser.parse(entry.name);
-    if (TmdbEpisodeMatcher.isSpecial(entry.remotePath)) {
-      final title = _specialTitle(entry);
-      return _FlatEpisodeCandidate(
-        entry: entry,
-        seriesName: title,
-        titleCandidates: [title],
-        seasonNumber: 0,
-        episodeNumber: _explicitSpecialNumber(entry.name),
-        releaseTags: analysis.releaseTags,
-        strongEvidence: true,
-      );
+  _FlatEpisodeCandidate? _episodeCandidate(CloudFileEntry file) {
+    final entry = _entry(file);
+    if (entry.contentHint == MediaContentHint.extra ||
+        entry.contentHint == MediaContentHint.movie ||
+        !entry.isSpecial && !entry.isEpisode) {
+      return null;
     }
-    final episodeNumber = analysis.episodeNumber ?? parsed?.episodeNumber;
-    if (episodeNumber == null || episodeNumber <= 0) return null;
-    final titles = <String>[];
-    final parsedTitle = parsed?.seriesName.trim();
-    if (parsedTitle != null && parsedTitle.isNotEmpty) {
-      _addUnique(titles, parsedTitle);
-    }
-    for (final candidate in analysis.titleCandidates) {
-      _addUnique(titles, candidate);
-    }
-    if (titles.isEmpty) return null;
+    final title = entry.title.isNotEmpty ? entry.title : _specialTitle(file);
+    if (title.isEmpty) return null;
     return _FlatEpisodeCandidate(
-      entry: entry,
-      seriesName: titles.first,
-      titleCandidates: titles,
-      seasonNumber: analysis.seasonNumber ?? parsed?.seasonNumber,
-      episodeNumber: episodeNumber,
-      releaseTags: analysis.releaseTags,
-      strongEvidence: analysis.episodeNumber != null,
+      entry: file,
+      seriesName: title,
+      titleCandidates: [title, if (!entry.isSpecial) ...entry.aliases],
+      seasonNumber: entry.seasonNumber,
+      episodeNumber: entry.isSpecial ? _explicitSpecialNumber(file.name) : entry.episodeNumber,
+      releaseTags: entry.releaseTags,
     );
   }
 
-  bool _hasEpisodeEvidence(CloudFileEntry entry) {
-    final analysis = nameAnalyzer.analyze(entry.name, isDirectory: false);
-    return analysis.episodeNumber != null ||
-        episodeParser.parse(entry.name)?.episodeNumber != null;
+  bool _hasEpisodeEvidence(CloudFileEntry file) {
+    final entry = _entry(file);
+    return entry.isEpisode || entry.isSpecial && entry.contentHint != MediaContentHint.extra;
+  }
+
+  // 只有文件明确给出多部作品时才拆分。纯编号章节仍交给上级作品和季度目录。
+  Set<String> _splitMixedEpisodes(String directory, List<CloudFileEntry> videos) {
+    final identities = <String>{
+      for (final file in videos)
+        if (_entry(file).isEpisode && _entry(file).analysis.titleCandidates.isNotEmpty)
+          _entry(file).identity,
+    };
+    if (identities.length < 2) return const {};
+    return _resolveFlatEpisodeWorks(directory, videos);
   }
 
   Set<String> _resolveFlatEpisodeWorks(
@@ -387,13 +418,12 @@ class _ResolutionContext {
   ) {
     final groups = <String, List<_FlatEpisodeCandidate>>{};
     for (final video in videos) {
-      final candidate =
-          _episodeCandidate(video) ?? _trailingEpisodeCandidate(video);
+      final candidate = _episodeCandidate(video);
       if (candidate == null) continue;
-      final identity = CloudSeriesIdentityResolver.normalizeSeriesName(
-        candidate.seriesName,
-      );
-      if (identity.isEmpty) continue;
+      final normalized = MediaDirectoryAnalyzer.normalizeTitle(candidate.seriesName);
+      if (normalized.isEmpty) continue;
+      final year = _entry(video).year;
+      final identity = year == null ? normalized : '$normalized|$year';
       groups.putIfAbsent(identity, () => <_FlatEpisodeCandidate>[]).add(
             candidate,
           );
@@ -401,13 +431,6 @@ class _ResolutionContext {
     final promoted = <String>{};
     for (final groupEntry in groups.entries) {
       final candidates = groupEntry.value;
-      final distinctEpisodes =
-          candidates.map((candidate) => candidate.episodeNumber).toSet().length;
-      final hasStrongEvidence = candidates.any(
-        (candidate) => candidate.strongEvidence,
-      );
-      if (!hasStrongEvidence && distinctEpisodes < 2) continue;
-
       final digest = sha256
           .convert(
             utf8.encode('$sourceId|$directoryPath|${groupEntry.key}'),
@@ -466,31 +489,6 @@ class _ResolutionContext {
     return promoted;
   }
 
-  _FlatEpisodeCandidate? _trailingEpisodeCandidate(CloudFileEntry entry) {
-    final baseName = p.basenameWithoutExtension(entry.name).trim();
-    final match = _trailingEpisodePattern.firstMatch(baseName);
-    if (match == null) return null;
-    final episodeNumber = int.tryParse(match.group(2)!);
-    if (episodeNumber == null || episodeNumber <= 0) return null;
-    final prefix = match.group(1)!.trim();
-    final analysis = nameAnalyzer.analyze('$prefix.mkv', isDirectory: false);
-    final tags = analysis.releaseTags;
-    final hasReleaseEvidence = tags.releaseGroup != null ||
-        tags.resolution != null ||
-        tags.source != null ||
-        tags.codec != null;
-    if (!hasReleaseEvidence || analysis.titleCandidates.isEmpty) return null;
-    return _FlatEpisodeCandidate(
-      entry: entry,
-      seriesName: analysis.titleCandidates.first,
-      titleCandidates: List<String>.from(analysis.titleCandidates),
-      seasonNumber: null,
-      episodeNumber: episodeNumber,
-      releaseTags: tags,
-      strongEvidence: false,
-    );
-  }
-
   CloudSeasonIdentity _flatSeason({
     required String workKey,
     required String displayTitle,
@@ -508,6 +506,7 @@ class _ResolutionContext {
       seasonNumber: seasonNumber,
       displayName: _seasonDisplayName(displayTitle, seasonNumber),
       remoteDirectories: const <CloudFileEntry>[],
+      year: _entry(candidates.first.entry).year,
       episodes: <CloudEpisodeIdentity>[
         for (final candidate in candidates)
           CloudEpisodeIdentity(
@@ -541,6 +540,7 @@ class _ResolutionContext {
   }
 
   bool _isWorkRoot(String directoryPath) {
+    if (_hasIndependentSeasonFolders(directoryPath)) return false;
     final entries = directoryEntries[directoryPath] ?? const <CloudFileEntry>[];
     for (final entry in entries) {
       final analysis = nameAnalyzer.analyze(
@@ -604,6 +604,11 @@ class _ResolutionContext {
     final transparentDirectories = <CloudFileEntry>[];
     final aliases = <String>[];
     final entries = directoryEntries[rootPath] ?? const <CloudFileEntry>[];
+    if (configuredSeasonNumber == null && rootAnalysis.role == MediaNodeRole.season) {
+      configuredSeasonNumber = rootAnalysis.seasonNumber;
+      configuredYear = rootAnalysis.year;
+      configuredReleaseTags = rootAnalysis.releaseTags;
+    }
     if (configuredSeasonNumber != null) {
       final builder = builders.putIfAbsent(
         configuredSeasonNumber,
@@ -656,7 +661,7 @@ class _ResolutionContext {
           _collectSeasonEpisodes(
             directoryPath: _pathOf(entry),
             folderSeasonNumber: seasonNumber,
-            inheritedReleaseTags: analysis.releaseTags,
+            inheritedReleaseTags: analysis.releaseTags.inherit(rootAnalysis.releaseTags),
             episodes: builder.episodes,
             builders: builders,
             aliases: aliases,
@@ -664,7 +669,7 @@ class _ResolutionContext {
           );
         } else if (!entry.isDirectory && _isRecognizedVideo(entry)) {
           standaloneVideos.add(entry);
-          standaloneReleaseTags[_pathOf(entry)] = analysis.releaseTags;
+          standaloneReleaseTags[_pathOf(entry)] = _entry(entry).releaseTags;
         } else if (entry.isDirectory) {
           if (nameAnalyzer.isTransparentDirectoryName(entry.name)) {
             transparentDirectories.add(entry);
@@ -672,7 +677,7 @@ class _ResolutionContext {
           _collectStandaloneVideos(
             directoryPath: _pathOf(entry),
             videos: standaloneVideos,
-            inheritedReleaseTags: analysis.releaseTags,
+            inheritedReleaseTags: analysis.releaseTags.inherit(rootAnalysis.releaseTags),
             releaseTagsByEntry: standaloneReleaseTags,
             visited: <String>{},
           );
@@ -681,8 +686,10 @@ class _ResolutionContext {
         }
       }
       if (rootAnalysis.seasonNumber == null) {
-        _resolveNumberedSeries(standaloneVideos);
+        _resolveNumberedSeries(standaloneVideos, workRoot: rootPath);
       }
+      final split = _splitMixedEpisodes(rootPath, standaloneVideos);
+      standaloneVideos.removeWhere((file) => split.contains(_pathOf(file)));
       _promoteImplicitEpisodes(
         root: root,
         builders: builders,
@@ -698,8 +705,9 @@ class _ResolutionContext {
     for (final builder in builders.values) {
       builder.episodes.removeWhere((episode) {
         final video = episode.entry;
-        if (episode.episodeNumber != null ||
-            !_standaloneFeature.hasMatch(video.name)) {
+        final hint = _entry(video).contentHint;
+        if (hint != MediaContentHint.extra && hint != MediaContentHint.movie &&
+            (episode.episodeNumber != null || !_standaloneFeature.hasMatch(video.name))) {
           return false;
         }
         standaloneVideos.add(video);
@@ -785,10 +793,11 @@ class _ResolutionContext {
   }) {
     final groups = <String, _MovieBuilder>{};
     for (final video in videos) {
-      final analysis = nameAnalyzer.analyze(video.name, isDirectory: false);
-      final candidates = analysis.titleCandidates.isEmpty
+      final analysis = _entry(video).analysis;
+      final titles = nameAnalyzer.standaloneTitles(analysis);
+      final candidates = titles.isEmpty
           ? <String>[p.basenameWithoutExtension(video.name).trim()]
-          : List<String>.from(analysis.titleCandidates);
+          : titles;
       final displayTitle = candidates.first;
       final identityKey = _movieIdentityKey(analysis, video, displayTitle);
       final builder = groups.putIfAbsent(
@@ -884,7 +893,8 @@ class _ResolutionContext {
     int? defaultSeasonNumber,
   }) {
     standaloneVideos.removeWhere((video) {
-      if (!TmdbEpisodeMatcher.isSpecial(video.remotePath)) return false;
+      final entry = _entry(video);
+      if (!entry.isSpecial || entry.contentHint == MediaContentHint.extra) return false;
       final builder = builders.putIfAbsent(0, _SeasonBuilder.new);
       builder.episodes.add(_ParsedEpisode(
         entry: video,
@@ -901,40 +911,19 @@ class _ResolutionContext {
       MediaReleaseTags releaseTags,
     })>[];
     for (final video in standaloneVideos) {
-      final analysis = nameAnalyzer.analyze(video.name, isDirectory: false);
-      final parsedEpisode = episodeParser.parse(video.name);
-      final fallback =
-          analysis.episodeNumber == null && parsedEpisode?.episodeNumber == null
-              ? _trailingEpisodeCandidate(video)
-              : null;
-      final episodeNumber = analysis.episodeNumber ??
-          parsedEpisode?.episodeNumber ??
-          fallback?.episodeNumber;
-      if (episodeNumber == null || episodeNumber <= 0) continue;
-      final parsedTitle = parsedEpisode?.seriesName.trim();
-      if (parsedTitle != null && parsedTitle.isNotEmpty) {
-        _addUnique(aliases, parsedTitle);
-      }
-      for (final title
-          in fallback?.titleCandidates ?? analysis.titleCandidates) {
+      final entry = _entry(video);
+      if (!entry.isEpisode) continue;
+      for (final title in entry.analysis.titleCandidates) {
         _addUnique(aliases, title);
       }
       parsed.add((
         entry: video,
-        seasonNumber: analysis.seasonNumber ??
-            parsedEpisode?.seasonNumber ??
-            defaultSeasonNumber ??
-            fallback?.seasonNumber,
-        episodeNumber: episodeNumber,
-        releaseTags: releaseTagsByEntry[_pathOf(video)] ??
-            fallback?.releaseTags ??
-            analysis.releaseTags,
+        seasonNumber: entry.seasonNumber ?? defaultSeasonNumber,
+        episodeNumber: entry.episodeNumber!,
+        releaseTags: releaseTagsByEntry[_pathOf(video)] ?? entry.releaseTags,
       ));
     }
-    if (parsed.length < 2 && parsed.singleOrNull?.seasonNumber == null &&
-        builders.isEmpty && !_singleEpisodeInSeries(root, parsed.singleOrNull?.entry)) {
-      return;
-    }
+    if (parsed.isEmpty && builders.isEmpty) return;
     final episodePaths = parsed.map((item) => _pathOf(item.entry)).toSet();
     standaloneVideos.removeWhere(
       (video) => episodePaths.contains(_pathOf(video)),
@@ -972,8 +961,8 @@ class _ResolutionContext {
       final related = title.length >= 2 && stem.contains(title) ||
           prefix.length >= 6 && directoryNames.any((name) =>
               name.replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim().startsWith('$prefix '));
-      if (!related ||
-          _standaloneFeature.hasMatch(stem) ||
+      if (!related || _entry(video).contentHint != MediaContentHint.unknown ||
+          _entry(video).isCandidate || _standaloneFeature.hasMatch(stem) ||
           RegExp(r'最终话|最終話|剪辑|director.?s cut',
               caseSensitive: false).hasMatch(stem)) {
         return false;
@@ -998,7 +987,12 @@ class _ResolutionContext {
   }) {
     if (!visited.add(directoryPath)) return;
     final entries = directoryEntries[directoryPath] ?? const <CloudFileEntry>[];
+    final split = _splitMixedEpisodes(directoryPath, [
+      for (final file in entries)
+        if (!file.isDirectory && _isRecognizedVideo(file)) file,
+    ]);
     for (final entry in entries) {
+      if (split.contains(_pathOf(entry))) continue;
       final analysis = nameAnalyzer.analyze(
         entry.name,
         isDirectory: entry.isDirectory,
@@ -1026,10 +1020,9 @@ class _ResolutionContext {
         _ignore(entry);
         continue;
       }
-      final parsed = episodeParser.parse(entry.name);
-      final detectedSeason = analysis.seasonNumber ?? parsed?.seasonNumber;
-      final special = folderSeasonNumber == 0 ||
-          TmdbEpisodeMatcher.isSpecial(entry.remotePath);
+      final parsed = _entry(entry);
+      final detectedSeason = analysis.seasonNumber;
+      final special = folderSeasonNumber == 0 || parsed.isSpecial;
       if (special) {
         builders.putIfAbsent(0, _SeasonBuilder.new).episodes.add(
           _ParsedEpisode(
@@ -1050,9 +1043,7 @@ class _ResolutionContext {
         );
         continue;
       }
-      final episodeNumber = analysis.episodeNumber ??
-          parsed?.episodeNumber ??
-          NumberedEpisodeName.parse(entry.name)?.number;
+      final episodeNumber = parsed.isEpisode ? parsed.episodeNumber : null;
       final leadingEpisodeNumber =
           episodeNumber == null ? _leadingEpisodeNumber(entry.name) : null;
       final resolvedEpisodeNumber = episodeNumber ?? leadingEpisodeNumber;
@@ -1068,10 +1059,6 @@ class _ResolutionContext {
         for (final candidate in analysis.titleCandidates) {
           _addUnique(aliases, candidate);
         }
-      }
-      final parsedTitle = parsed?.seriesName.trim();
-      if (parsedTitle != null && parsedTitle.isNotEmpty) {
-        _addUnique(aliases, parsedTitle);
       }
       episodes.add(
         _ParsedEpisode(
@@ -1095,10 +1082,11 @@ class _ResolutionContext {
   void _resolveStandaloneFile(CloudFileEntry entry) {
     final path = _pathOf(entry);
     if (!_resolvedWorkRoots.add(path)) return;
-    final analysis = nameAnalyzer.analyze(entry.name, isDirectory: false);
-    final candidates = analysis.titleCandidates.isEmpty
+    final analysis = _entry(entry).analysis;
+    final titles = nameAnalyzer.standaloneTitles(analysis);
+    final candidates = titles.isEmpty
         ? <String>[p.basenameWithoutExtension(entry.name).trim()]
-        : List<String>.from(analysis.titleCandidates);
+        : titles;
     _works.add(
       CloudWorkIdentity(
         sourceId: sourceId,
@@ -1114,7 +1102,7 @@ class _ResolutionContext {
         seasons: const <CloudSeasonIdentity>[],
         standaloneVideos: <CloudFileEntry>[entry],
         standaloneReleaseTags: <String, MediaReleaseTags>{
-          _pathOf(entry): analysis.releaseTags,
+          _pathOf(entry): _entry(entry).releaseTags,
         },
       ),
     );
@@ -1216,17 +1204,6 @@ class _ResolutionContext {
     return parsed?.seasonNumber == 0 ? parsed?.episodeNumber : null;
   }
 
-  static bool _singleEpisodeInSeries(CloudFileEntry root, CloudFileEntry? video) {
-    if (video == null ||
-        CloudMediaPathParser.isGenericDirectory(root.name) ||
-        RegExp(r'剧场版|劇場版|电影|電影|movies?', caseSensitive: false)
-            .hasMatch(video.remotePath)) {
-      return false;
-    }
-    return RegExp(r'^\d{1,3}$').hasMatch(p.posix.basenameWithoutExtension(video.name)) ||
-        const EpisodeNameParser().parse(video.name) != null;
-  }
-
   String _specialTitle(CloudFileEntry entry) {
     final stem = p.posix.basenameWithoutExtension(entry.name);
     final marker = RegExp(
@@ -1245,24 +1222,7 @@ class _ResolutionContext {
     MediaReleaseTags primary,
     MediaReleaseTags fallback,
   ) {
-    List<String> merged(List<String> first, List<String> second) {
-      final result = <String>[];
-      for (final value in <String>[...first, ...second]) {
-        if (!result.contains(value)) result.add(value);
-      }
-      return result;
-    }
-
-    return MediaReleaseTags(
-      resolution: primary.resolution ?? fallback.resolution,
-      bitrate: primary.bitrate ?? fallback.bitrate,
-      source: primary.source ?? fallback.source,
-      codec: primary.codec ?? fallback.codec,
-      dynamicRange: merged(primary.dynamicRange, fallback.dynamicRange),
-      audio: merged(primary.audio, fallback.audio),
-      subtitles: merged(primary.subtitles, fallback.subtitles),
-      releaseGroup: primary.releaseGroup ?? fallback.releaseGroup,
-    );
+    return primary.inherit(fallback);
   }
 
   bool _isRecognizedVideo(CloudFileEntry entry) {
@@ -1376,7 +1336,6 @@ class _FlatEpisodeCandidate {
     required this.seasonNumber,
     required this.episodeNumber,
     required this.releaseTags,
-    required this.strongEvidence,
   });
 
   final CloudFileEntry entry;
@@ -1385,5 +1344,4 @@ class _FlatEpisodeCandidate {
   final int? seasonNumber;
   final int? episodeNumber;
   final MediaReleaseTags releaseTags;
-  final bool strongEvidence;
 }

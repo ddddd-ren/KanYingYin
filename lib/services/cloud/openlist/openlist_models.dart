@@ -4,12 +4,14 @@ class OpenListFile {
   const OpenListFile({
     required this.entry,
     this.rawUrl,
+    this.hasMalformedUrl = false,
     this.provider = '',
     this.headers = const <String, String>{},
   });
 
   final CloudFileEntry entry;
   final Uri? rawUrl;
+  final bool hasMalformedUrl;
   final String provider;
   final Map<String, String> headers;
 
@@ -19,7 +21,8 @@ class OpenListFile {
   }) {
     final name = _string(json['name']);
     final path = remotePath ?? _string(json['path']);
-    final rawUrl = _string(json['raw_url']);
+    final rawUrl = _string(json['raw_url']).trim();
+    final uri = rawUrl.isEmpty ? null : Uri.tryParse(rawUrl);
     final headerValue = json['header'] ?? json['headers'];
     return OpenListFile(
       entry: CloudFileEntry(
@@ -30,7 +33,8 @@ class OpenListFile {
         modifiedAt: DateTime.tryParse(_string(json['modified'])),
         isDirectory: json['is_dir'] == true,
       ),
-      rawUrl: rawUrl.isEmpty ? null : Uri.tryParse(rawUrl),
+      rawUrl: uri,
+      hasMalformedUrl: rawUrl.isNotEmpty && uri == null,
       provider: _string(json['provider']),
       headers: headerValue is Map
           ? <String, String>{

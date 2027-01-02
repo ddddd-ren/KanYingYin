@@ -2,7 +2,7 @@ import 'dart:io';
 import 'package:kanyingyin/utils/safe_export_file.dart';
 import 'package:kanyingyin/features/scraped_metadata_transfer/application/scraped_metadata_importer.dart';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/features/scraped_metadata_transfer/application/scraped_metadata_archive_codec.dart';
 import 'package:kanyingyin/features/scraped_metadata_transfer/application/scraped_metadata_transfer_service.dart';

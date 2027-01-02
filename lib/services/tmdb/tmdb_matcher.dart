@@ -134,15 +134,22 @@ class TmdbMatcher {
         ranked.any(
           (candidate) => candidate.metadata.mediaType == TmdbMediaType.tv,
         );
-    final hasTitleEvidence =
-        (best.titleMatched || best.titleSimilarity >= 0.78) &&
-            !(seasonEvidence && TmdbScrapeSubject.isEpisodeLabel(queryTitle));
+    // 连号剧的短后缀可能区分前作和续作，不能仅凭主体相似就绑定整批文件。
+    final hasTitleEvidence = seasonEvidence
+        ? best.titleMatched &&
+            !TmdbScrapeSubject.isEpisodeLabel(queryTitle) &&
+            !RegExp(r'^\d{1,3}$').hasMatch(queryTitle.trim())
+        : best.titleMatched || best.titleSimilarity >= 0.78;
+    final yearConflict = queryYear != null &&
+        _year(best.metadata.releaseDate) != null &&
+        !best.yearMatched;
     final conservativeTypeBoundary = mixedTypes && !seasonEvidence;
     final requiredLead = best.aliasMatched ? minimumLead * 0.75 : minimumLead;
     return TmdbRankedResult(
       candidates: ranked,
       shouldAutoMatch: best.typeMatched &&
           hasTitleEvidence &&
+          !yearConflict &&
           best.score >= minimumScore &&
           best.score - secondScore >= requiredLead &&
           !conservativeTypeBoundary,

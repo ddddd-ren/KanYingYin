@@ -5,6 +5,7 @@ class LocalEpisode {
   final int? seasonNumber;
   final int? episodeNumber;
   final String? subtitlePath;
+  final String? subtitleSearchRoot;
   final Duration? duration;
 
   const LocalEpisode({
@@ -14,6 +15,7 @@ class LocalEpisode {
     this.seasonNumber,
     this.episodeNumber,
     this.subtitlePath,
+    this.subtitleSearchRoot,
     this.duration,
   });
 }

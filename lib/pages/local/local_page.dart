@@ -1,13 +1,19 @@
+import 'dart:io';
+
 import 'package:mobx/mobx.dart'
     show Computed, Observable, ReactionDisposer, reaction, runInAction;
 import 'package:file_picker/file_picker.dart';
 import 'package:kanyingyin/pages/menu/adaptive_navigation_shell.dart';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:flutter/services.dart';
 import 'package:kanyingyin/bean/dialog/async_confirmation_dialog.dart';
+import 'package:kanyingyin/features/history/application/playback_history_reader.dart';
+import 'package:kanyingyin/features/library/application/library_versions.dart';
+import 'package:kanyingyin/features/library/application/media_details_progress.dart';
+import 'package:kanyingyin/features/library/application/media_watch_state.dart';
 import 'package:kanyingyin/features/library/application/library_media_view_data_builder.dart';
 import 'package:kanyingyin/features/library/application/media_library_classification.dart';
 import 'package:kanyingyin/features/library/application/media_library_query.dart';
@@ -26,6 +32,7 @@ import 'package:kanyingyin/services/media_recognition_settings.dart';
 import 'package:kanyingyin/pages/tmdb_match_dialog.dart';
 import 'package:kanyingyin/modules/local/local_media_index_item.dart';
 import 'package:kanyingyin/modules/local/local_media_source.dart';
+import 'package:kanyingyin/modules/local/media_location.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/pages/local/local_controller.dart';
 import 'package:kanyingyin/pages/local/manual_episode_match_flow.dart';
@@ -40,11 +47,14 @@ import 'package:kanyingyin/services/local_playback_request_builder.dart';
 import 'package:kanyingyin/services/local_series_grouper.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scraper.dart';
 import 'package:kanyingyin/pages/video/local_video_controller.dart';
+import 'package:kanyingyin/theme/desktop_controls.dart';
+import 'package:kanyingyin/utils/constants.dart';
 import 'package:kanyingyin/utils/logger.dart';
 import 'package:path/path.dart' as p;
 
 enum _LocalMediaAction {
   play,
+  details,
   editTitle,
   editTags,
   customCover,
@@ -74,10 +84,12 @@ class _LocalPageState extends State<LocalPage>
   final LibraryMediaViewDataBuilder _mediaViewDataBuilder =
       const LibraryMediaViewDataBuilder();
   final _keyword = Observable('');
+  final _directoryFilter = Observable(LibraryDirectoryFilter.all);
   String get _searchKeyword => _keyword.value;
   final _userStateRepository = MediaLibraryUserStateRepository();
   final _classificationChanges = ValueNotifier<int>(0);
   Map<String, MediaLibraryUserState> _userStates = const {};
+  Map<String, MediaWatchState> _posterStates = const {};
   Map<String, MediaLibrarySeries> _librarySeriesByPath = const {};
   MediaClassificationMode _classificationMode =
       MediaClassificationMode.conservative;
@@ -99,14 +111,18 @@ class _LocalPageState extends State<LocalPage>
         reaction((_) => localController.currentPath, (_) {
       if (_scrollController.hasClients) _scrollController.jumpTo(0);
       if (_searchController.text.isNotEmpty) _clearSearch();
+      _setDirectoryFilter(LibraryDirectoryFilter.all);
     });
     localController.init();
+    _posterStates = _loadPosterStates();
+    MediaWatchStateRepository.changes.addListener(_refreshPosterStates);
     MediaLibraryUserStateRepository.changes.addListener(_reloadClassifications);
     _reloadClassifications();
   }
 
   @override
   void dispose() {
+    MediaWatchStateRepository.changes.removeListener(_refreshPosterStates);
     _disposeIndexReaction();
     _disposeDirectoryReaction();
     localController.cancelDirectoryScan();
@@ -118,6 +134,19 @@ class _LocalPageState extends State<LocalPage>
     _addressController.dispose();
     _classificationChanges.dispose();
     super.dispose();
+  }
+
+  Map<String, MediaWatchState> _loadPosterStates() {
+    try {
+      return MediaDetailsProgress.readWatchStates(Modular.get<TypedSettings>());
+    } on Object {
+      // 存储未就绪时仍可浏览本地目录。
+      return const {};
+    }
+  }
+
+  void _refreshPosterStates() {
+    if (mounted) setState(() => _posterStates = _loadPosterStates());
   }
 
   Future<void> _reloadClassifications() async {
@@ -227,32 +256,179 @@ class _LocalPageState extends State<LocalPage>
       initialNeedsConfirmation: needsConfirmation,
       libraryListenable: _classificationChanges,
       onEdit: (series) => _editSeriesTags(context, series),
-      onOpen: (series) async {
-        final episodes = series.episodes
-            .map((item) => item.localItem)
-            .whereType<LocalMediaIndexItem>()
-            .toList(growable: false);
-        Future<void>? playback;
-        await showMediaLibraryDetailsDialog(
-          context: context,
-          series: series,
-          userStates: _userStates,
-          classificationMode: _classificationMode,
-          onPlay: !series.isAvailable || episodes.isEmpty
-              ? null
-              : () => playback ??= _playLibraryEpisode(
-                    LocalMediaSeries(
-                      key: series.seriesKey,
-                      title: series.title,
-                      legacySeriesTitles: series.legacySeriesTitles,
-                      episodes: episodes,
-                    ),
-                    episodes.first,
-                  ),
-        );
-        await playback;
-      },
+      onOpen: _showLocalDetails,
     );
+  }
+
+  Future<void> _showGroupDetails(LocalVideoGroup group) {
+    final indexed = _librarySeriesForGroup(group);
+    if (indexed != null) {
+      // 同一作品可分散在不同目录，当前卡片只能续播和切换其可见文件。
+      final ids = group.episodes.map((file) => file.location.stableId).toSet();
+      final episodes = indexed.episodes
+          .where(
+              (episode) => ids.contains(episode.localItem?.location.stableId))
+          .toList(growable: false);
+      if (episodes.length == indexed.episodes.length) {
+        return _showLocalDetails(indexed);
+      }
+      if (episodes.isNotEmpty) {
+        return _showLocalDetails(MediaLibrarySeries(
+          key: indexed.key,
+          seriesKey: indexed.seriesKey,
+          title: group.title,
+          sourceKind: indexed.sourceKind,
+          sourceId: indexed.sourceId,
+          sourceName: indexed.sourceName,
+          isAvailable: indexed.isAvailable,
+          episodes: episodes,
+          tmdbMetadata: indexed.tmdbMetadata,
+          mediaType: indexed.mediaType,
+          genres: indexed.genres,
+          tmdbTitle: indexed.tmdbTitle,
+          tmdbOverview: indexed.tmdbOverview,
+          tmdbRating: indexed.tmdbRating,
+          tmdbReleaseDate: indexed.tmdbReleaseDate,
+        ));
+      }
+    }
+    // 浏览未入库目录时仅投影当前已有文件，不启动扫描或新建索引。
+    final entries = <MediaLibraryEpisode>[];
+    for (final file in group.episodes) {
+      final parent = file.location.isFile
+          ? MediaLocation.file(p.dirname(file.path))
+          : file.location;
+      final item = LocalMediaIndexItem(
+        location: file.location,
+        parentLocation: parent,
+        sourceLocation: parent,
+        name: file.name,
+        size: file.size,
+        modified: file.modified,
+        indexedAt: file.modified,
+        seriesName: group.title,
+        seasonNumber: file.episodeInfo?.seasonNumber,
+        episodeNumber: file.episodeInfo?.episodeNumber,
+        subtitlePath: file.subtitlePath,
+        videoWidth: file.videoWidth,
+        videoHeight: file.videoHeight,
+        resolution: file.resolution,
+        codec: file.codec,
+        originalNames: file.originalNames,
+      );
+      entries.add(MediaLibraryEpisode.local(
+          stableId: item.id, name: item.name, localItem: item));
+    }
+    final key = group.firstEpisode.location.stableId;
+    return _showLocalDetails(
+      MediaLibrarySeries(
+        key: 'local|$key',
+        seriesKey: key,
+        title: group.title,
+        sourceKind: MediaSourceKind.local,
+        sourceId: 'local',
+        sourceName: '本地',
+        isAvailable: true,
+        episodes: entries,
+      ),
+      indexed: false,
+    );
+  }
+
+  Future<void> _showLocalDetails(MediaLibrarySeries series,
+      {bool indexed = true}) async {
+    final settings = Modular.get<TypedSettings>();
+    Future<void>? playback;
+    await showMediaLibraryDetailsDialog(
+      context: context,
+      series: series,
+      userStates: _userStates,
+      classificationMode: _classificationMode,
+      playbackHistory: Modular.get<PlaybackHistoryReader>(),
+      watchStates: MediaDetailsProgress.readWatchStates(settings),
+      onFavoriteChanged: !indexed
+          ? null
+          : (favorite) async {
+              final current = localController.localMediaLibrary.series
+                  .where((work) => work.key == series.key)
+                  .singleOrNull;
+              if (current == null) {
+                throw StateError('作品已移出媒体库');
+              }
+              await _userStateRepository.updateMarks(
+                series.key,
+                favorite: favorite,
+                mediaIds: current.episodes.map((episode) => episode.stableId),
+              );
+            },
+      onPlayEpisode: (work, selected) =>
+          playback ??= _playLocalDetail(work, selected, indexed: indexed),
+    );
+    await playback;
+  }
+
+  Future<void> _playLocalDetail(
+      MediaLibrarySeries original, MediaLibraryEpisode selected,
+      {required bool indexed}) async {
+    try {
+      final current = indexed
+          ? localController.localMediaLibrary.series
+              .where((series) => series.key == original.key)
+              .singleOrNull
+          : original;
+      if (current == null || !current.isAvailable) {
+        throw StateError('作品已移出媒体库');
+      }
+      final ids = original.episodes.map((episode) => episode.stableId).toSet();
+      final movie = (current.mediaType ?? current.tmdbMetadata?.mediaType) ==
+          TmdbMediaType.movie;
+      final playlist = LibraryVersionIndex.playlistFor(current, selected)
+          .where((entry) =>
+              ids.contains(entry.stableId) &&
+              entry.isAvailable &&
+              (!movie || entry.stableId == selected.stableId))
+          .toList(growable: false);
+      final item = playlist
+          .where((entry) =>
+              entry.stableId == selected.stableId && entry.isAvailable)
+          .singleOrNull
+          ?.localItem;
+      if (item == null ||
+          item.location != selected.localItem?.location ||
+          item.modified.millisecondsSinceEpoch !=
+              selected.modifiedAt?.millisecondsSinceEpoch ||
+          item.size != selected.size) {
+        throw StateError('文件已变更');
+      }
+      if (item.location.isFile) {
+        final stat = await File(item.path).stat();
+        if (stat.type != FileSystemEntityType.file ||
+            stat.size != item.size ||
+            stat.modified.millisecondsSinceEpoch !=
+                item.modified.millisecondsSinceEpoch) {
+          throw StateError('文件已失效');
+        }
+      }
+      if (!mounted) return;
+      await _playLibraryEpisode(
+        LocalMediaSeries(
+          key: current.seriesKey,
+          title: current.title,
+          legacySeriesTitles: current.legacySeriesTitles,
+          episodes: playlist
+              .map((entry) => entry.localItem)
+              .whereType<LocalMediaIndexItem>()
+              .toList(growable: false),
+        ),
+        item,
+      );
+    } on Object {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('无法打开所选视频，请检查文件并刷新媒体库')),
+        );
+      }
+    }
   }
 
   Future<void> _playGroup(LocalVideoGroup group) async {
@@ -265,10 +441,10 @@ class _LocalPageState extends State<LocalPage>
     final directoryFiles = group.playlistFilesForPlayback.map((file) {
       final indexed =
           indexedItemsByPath[LocalMediaIndexItem.normalizePath(file['path']!)];
-      if (indexed == null) return file;
       return <String, String>{
         ...file,
-        'title': indexed.playbackTitleFor(group.title),
+        if (indexed != null) 'title': indexed.playbackTitleFor(group.title),
+        'sourcePath': indexed?.sourcePath ?? localController.currentPath,
       };
     }).toList(growable: false);
     AppLogger().i(
@@ -312,6 +488,7 @@ class _LocalPageState extends State<LocalPage>
               name: item.name,
               title: item.playbackTitleFor(series.displayTitle),
               subtitlePath: item.subtitlePath,
+              sourcePath: item.sourcePath,
             ))
         .toList(growable: false);
     AppLogger().i(
@@ -746,17 +923,16 @@ class _LocalPageState extends State<LocalPage>
         tooltip: '本地媒体操作',
         padding: EdgeInsets.zero,
         iconSize: 16,
-        style: IconButton.styleFrom(
-          minimumSize: const Size.square(32),
-          maximumSize: const Size.square(32),
-          padding: EdgeInsets.zero,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
+        style: DesktopControls.posterMenuStyle(context),
+        popUpAnimationStyle: AppMotion.menuAnimation(context),
         icon: const Icon(Icons.more_vert),
         onSelected: (action) async {
           switch (action) {
             case _LocalMediaAction.play:
               _playGroup(group);
+              return;
+            case _LocalMediaAction.details:
+              await _showGroupDetails(group);
               return;
             case _LocalMediaAction.editTitle:
               await _editGroupTitle(context, group);
@@ -796,6 +972,11 @@ class _LocalPageState extends State<LocalPage>
             value: _LocalMediaAction.play,
             child: Text(group.episodeCount == 1 ? '播放' : '播放剧集'),
           ),
+          const PopupMenuItem<_LocalMediaAction>(
+            value: _LocalMediaAction.details,
+            child: Text('媒体详情'),
+          ),
+          const PopupMenuDivider(),
           const PopupMenuItem<_LocalMediaAction>(
             value: _LocalMediaAction.editTitle,
             child: Text('修改剧名'),
@@ -857,10 +1038,12 @@ class _LocalPageState extends State<LocalPage>
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
       builder: (context) {
         return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+          child: ListView(
+            shrinkWrap: true,
             children: [
               ListTile(
                 leading: Icon(
@@ -884,6 +1067,14 @@ class _LocalPageState extends State<LocalPage>
                 ),
               ),
               const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.info_outline),
+                title: const Text('媒体详情'),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  _showGroupDetails(group);
+                },
+              ),
               if (_librarySeriesForGroup(group) != null)
                 ListTile(
                   leading: const Icon(Icons.label_outline),
@@ -992,6 +1183,7 @@ class _LocalPageState extends State<LocalPage>
       paths: paths,
     );
     final itemIds = paths.map(LocalMediaIndexItem.normalizePath).toSet();
+    TmdbMetadata? seriesToReview;
     final result = await showDialog<TmdbScrapeResult>(
       context: context,
       builder: (_) => TmdbMatchDialog<TmdbScrapeResult>(
@@ -1006,6 +1198,7 @@ class _LocalPageState extends State<LocalPage>
           request,
           itemIds: itemIds,
         ),
+        onReviewSeries: paths.length == 1 ? (series) => seriesToReview = series : null,
         onApply: (candidate, options) async {
           final selected = await localController.selectTmdbCandidate(
             seriesName,
@@ -1017,13 +1210,19 @@ class _LocalPageState extends State<LocalPage>
             throw StateError('作品与当前文件不符，请核对后重新选择');
           }
           if (selected.status != TmdbScrapeStatus.matched) {
-            throw StateError('保存匹配结果失败');
+            throw selected.error ?? StateError('保存匹配结果失败');
           }
           return selected;
         },
       ),
     );
-    if (!context.mounted || result == null) return;
+    if (!context.mounted) return;
+    if (seriesToReview case final series?) {
+      await confirmLocalEpisodeMatch(context: context,
+          controller: localController, paths: paths, selected: series);
+      return;
+    }
+    if (result == null) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(result.posterDownloadFailures > 0
@@ -1051,6 +1250,7 @@ class _LocalPageState extends State<LocalPage>
                       onCancelDirectoryScan:
                           localController.cancelDirectoryScan,
                       onSort: localController.toggleSort,
+                      onFilterChanged: _setDirectoryFilter,
                       onSearchChanged: _applySearch,
                       onClearSearch: _clearSearch,
                       onBreadcrumbSelected: _enterDirectory,
@@ -1128,6 +1328,10 @@ class _LocalPageState extends State<LocalPage>
     runInAction(() => _keyword.value = value.trim().toLowerCase());
   }
 
+  void _setDirectoryFilter(LibraryDirectoryFilter filter) {
+    runInAction(() => _directoryFilter.value = filter);
+  }
+
   LibraryPathBarViewData _pathBarData() {
     final parts = p.split(localController.currentPath);
     return LibraryPathBarViewData(
@@ -1152,6 +1356,7 @@ class _LocalPageState extends State<LocalPage>
       sortAscending: localController.sortAscending,
       status: _directoryStatusData(),
       searchKeyword: _searchKeyword,
+      filter: _directoryFilter.value,
       isLoading: localController.isLoading,
       isIndexing: localController.isIndexingLibrary,
       isFetchingPosters: localController.isFetchingPosters,
@@ -1283,12 +1488,16 @@ class _LocalPageState extends State<LocalPage>
     final groups = _visibleGroups.value;
     final videos =
         groups.fold<int>(0, (count, group) => count + group.episodeCount);
-    final searchSuffix = _searchKeyword.isEmpty ? '' : ' · 已筛选';
+    final searchSuffix = _searchKeyword.isEmpty &&
+            _directoryFilter.value == LibraryDirectoryFilter.all
+        ? ''
+        : ' · 已筛选';
     final librarySuffix = localController.localLibraryVideoCount == 0
         ? ''
         : ' · 媒体库 ${localController.localLibraryVideoCount} 个视频/${localController.localLibrarySeriesCount} 个系列';
     return LibraryDirectoryStatusViewData(
         kind: LibraryDirectoryStatusKind.idle,
+        showInline: false,
         label: '$videos 个视频$searchSuffix$librarySuffix');
   }
 
@@ -1334,6 +1543,11 @@ class _LocalPageState extends State<LocalPage>
       onRecognitionSettings: () =>
           Modular.to.pushNamed('/settings/media-recognition'),
       onClearSearch: _clearSearch,
+      onResetDirectoryFilter:
+          _directoryFilter.value == LibraryDirectoryFilter.all ||
+                  _directoryGroups.value.isEmpty
+              ? null
+              : () => _setDirectoryFilter(LibraryDirectoryFilter.all),
       trailingBuilder: (context, item) {
         final group = groupById[item.id];
         return group == null
@@ -1360,6 +1574,7 @@ class _LocalPageState extends State<LocalPage>
             ));
     return _mediaViewDataBuilder.build(
       group,
+      watchStates: _posterStates,
       isScraping: isScraping,
       librarySeries: series,
       userState: series == null ? null : _userStates[series.key],
@@ -1415,11 +1630,22 @@ class _LocalPageState extends State<LocalPage>
 
   late final _visibleGroups = Computed(() {
     final keyword = _searchKeyword;
-    if (keyword.isEmpty) return _directoryGroups.value;
-    return [
-      for (final entry in _directorySearch.value.entries)
-        if (entry.value.matchesNormalized(keyword)) entry.key,
-    ];
+    final selected = _directoryFilter.value;
+    final groups = keyword.isEmpty
+        ? _directoryGroups.value
+        : [
+            for (final entry in _directorySearch.value.entries)
+              if (entry.value.matchesNormalized(keyword)) entry.key,
+          ];
+    if (selected == LibraryDirectoryFilter.all) return groups;
+    return groups
+        .where((group) => switch (selected) {
+              LibraryDirectoryFilter.all => true,
+              LibraryDirectoryFilter.single => !group.hasMultipleEpisodes,
+              LibraryDirectoryFilter.multiple => group.hasMultipleEpisodes,
+              LibraryDirectoryFilter.unmatched => !_groupHasTmdbMatch(group),
+            })
+        .toList(growable: false);
   });
 }
 

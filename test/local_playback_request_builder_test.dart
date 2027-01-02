@@ -2,10 +2,47 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/modules/local/local_media_index_item.dart';
+import 'package:kanyingyin/modules/local/media_location.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/services/local_playback_request_builder.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
+  test('蓝光播放沿用来源边界，显式关联优先于自动选择', () async {
+    final root = await Directory.systemTemp.createTemp('subtitle_bound_');
+    addTearDown(() => root.delete(recursive: true));
+    final work = p.join(root.path, '千年女优');
+    final stream = p.join(work, 'BDMV', 'STREAM');
+    final video = p.join(stream, '00003.m2ts');
+    final auto = p.join(work, '字幕', '千年女优.chs.ass');
+    final manual = p.join(work, '译制版.srt');
+    for (final path in [video, auto, manual]) {
+      await File(path).create(recursive: true);
+    }
+
+    final builder = LocalPlaybackRequestBuilder();
+    Future<void> check(String source, String? expected, {String? selected}) async {
+      final session = await builder.buildSession(
+        filePath: video,
+        fileName: '千年女优',
+        playbackEntries: [
+          LocalPlaybackEntry(
+            name: p.basename(video),
+            location: MediaLocation.file(video),
+            parentLocation: MediaLocation.file(stream),
+            sourcePath: source,
+            subtitlePath: selected,
+          ),
+        ],
+      );
+      expect(session.currentEpisode.subtitleSearchRoot, source);
+      expect(session.currentEpisode.subtitlePath, expected);
+    }
+    await check(work, auto);
+    await check(stream, null);
+    await check(work, manual, selected: manual);
+  });
+
   test('来源剧名和 TMDB 集名进入本地播放列表且保留媒体路径', () async {
     final item = LocalMediaIndexItem(
       path: r'D:\Anime\Show\Show.S01E01.mkv',

@@ -1,6 +1,7 @@
 import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_tree.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
+import 'package:kanyingyin/services/media_directory_analyzer.dart';
 import 'package:kanyingyin/services/numbered_episode_name.dart';
 
 /// 从已确认剧目的正季集数算出区间，按原始编号定位，不能按文件列表下标推算。
@@ -36,7 +37,9 @@ class CloudNumberedEpisodes {
 
   CloudMediaIndexItem map(CloudMediaIndexItem item) {
     final number = item.absoluteEpisodeNumber;
-    if (number == null || item.manualEpisodeOverride) return item;
+    if (number == null || item.manualEpisodeOverride || item.episodeLinkExcluded) {
+      return item;
+    }
     final mapped = position(number);
     if (mapped == null ||
         (item.seasonNumber == mapped.$1 && item.episodeNumber == mapped.$2)) {
@@ -48,8 +51,7 @@ class CloudNumberedEpisodes {
   }
 
   static bool _canRepair(CloudMediaIndexItem item) {
-    if (item.manualEpisodeOverride ||
-        item.tmdbId != null ||
+    if (item.hasSavedMatch ||
         item.episodeMatchPending ||
         item.absoluteEpisodeNumber != null ||
         CloudWorkIdentity.hasAbsoluteNumbers(item.workKey)) {
@@ -69,24 +71,40 @@ class CloudNumberedEpisodes {
   /// 旧版可能保存成独立电影或目录下的单季。已指定的季集和已迁移的记录不重复推算。
   static Map<String, CloudMediaIndexItem> repairs(
       List<CloudMediaIndexItem> items, List<CloudWorkIdentity> works) {
-    if (!works.any((work) => work.usesAbsoluteNumbers)) return const {};
+    if (!works.any((work) => work.seasons.isNotEmpty)) return const {};
     final old = {
       for (final item in items)
         if (_canRepair(item)) item.remotePath: item,
     };
     if (old.isEmpty) return const {};
     final result = <String, CloudMediaIndexItem>{};
-    for (final work in works.where((w) => w.usesAbsoluteNumbers)) {
-      for (final episode in work.seasons.expand((s) => s.episodes)) {
+    for (final work in works) {
+      final episodes = work.seasons.expand((s) => s.episodes);
+      // 明确季度和普通目录也可能包含曾被拆成电影的剧集。重查原始文件名，
+      // 避免把目录树里仅因父目录而收录的电影或特典强制改成剧集。
+      final analyzed = !work.usesAbsoluteNumbers &&
+              episodes.any((e) =>
+                  old[e.entry.remotePath]?.mediaType == CloudMediaType.movie)
+          ? const MediaDirectoryAnalyzer()
+              .analyze(episodes.map((e) => e.entry.remotePath))
+          : const <String, MediaDirectoryEntry>{};
+      for (final episode in episodes) {
         final item = old[episode.entry.remotePath];
         if (item == null ||
             item.sourceId != work.sourceId ||
             item.remoteId != episode.entry.id) {
           continue;
         }
-        if (item.mediaType == CloudMediaType.episode &&
-            NumberedEpisodeName.parse(item.remoteName)?.number !=
-                item.episodeNumber) {
+        if (!work.usesAbsoluteNumbers) {
+          final entry = analyzed[item.remotePath];
+          if (item.mediaType != CloudMediaType.movie ||
+              entry == null ||
+              !entry.isEpisode ||
+              entry.episodeNumber != episode.episodeNumber) {
+            continue;
+          }
+        } else if (item.mediaType == CloudMediaType.episode &&
+            NumberedEpisodeName.parse(item.remoteName)?.number != item.episodeNumber) {
           continue;
         }
         result[item.remotePath] = CloudMediaIndexItem(
@@ -104,11 +122,12 @@ class CloudNumberedEpisodes {
           seriesName: work.displayTitle,
           seasonNumber: episode.seasonNumber,
           episodeNumber: episode.episodeNumber,
-          absoluteEpisodeNumber: episode.episodeNumber,
+          absoluteEpisodeNumber:
+              work.usesAbsoluteNumbers ? episode.episodeNumber : null,
           mediaType: CloudMediaType.episode,
           subtitlePaths: item.subtitlePaths,
           subtitleRefs: item.subtitleRefs,
-          releaseTags: item.releaseTags,
+          releaseTags: item.releaseTags.inherit(episode.releaseTags),
         );
       }
     }

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 
 /// 空状态组件，用于显示无数据、搜索无结果、操作失败等场景
 class EmptyState extends StatelessWidget {

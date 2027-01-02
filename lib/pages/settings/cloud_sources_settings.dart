@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kanyingyin/bean/widget/skeleton_loader.dart';
 import 'package:kanyingyin/features/settings/presentation/settings_presentation.dart';
@@ -342,7 +342,7 @@ class CloudSourceTypePickerPage extends StatelessWidget {
               tiles: <Widget>[
                 KSettingsTile<void>.navigation(
                   leading: const Icon(Icons.cloud_outlined),
-                  title: const Text('添加 OpenList（调试中）'),
+                  title: const Text('添加 OpenList'),
                   onPressed: (_) => Modular.to
                       .pushNamed('/settings/cloud-sources/openlist/edit'),
                 ),

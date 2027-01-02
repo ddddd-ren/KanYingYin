@@ -517,7 +517,7 @@ mixin _CloudSourcesMixin on _CloudResourcesControllerBase {
     }
     if (source.remoteRoots.isEmpty) {
       loading = false;
-      errorMessage = '该来源还没有配置媒体根目录';
+      errorMessage = '尚未配置媒体根目录，请点击“编辑来源”，选择视频所在目录并保存';
       _notify();
       return;
     }

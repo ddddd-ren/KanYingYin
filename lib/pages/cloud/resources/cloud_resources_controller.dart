@@ -30,9 +30,9 @@ import 'package:kanyingyin/repositories/cloud_work_tmdb_repository.dart';
 import 'package:kanyingyin/services/cloud/cloud_credential_store.dart';
 import 'package:kanyingyin/services/cloud/cloud_drive_client.dart';
 import 'package:kanyingyin/services/cloud/cloud_episode_binding.dart';
+import 'package:kanyingyin/services/cloud/cloud_episode_index_repair.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_indexer.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
-import 'package:kanyingyin/services/cloud/cloud_numbered_episodes.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_tree_resolver.dart';
 import 'package:kanyingyin/services/cloud/cloud_provider_registry.dart';
 import 'package:kanyingyin/services/cloud/openlist/openlist_client.dart';
@@ -217,6 +217,8 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
     _mediaIndexer = mediaIndexer ??
         CloudMediaIndexer(
           repository: _mediaIndexRepository,
+          episodeMatchRuleRepository: episodeMatchService?.ruleRepository,
+          workTmdbRepository: _workTmdbRepository ?? _workTmdbCoordinator?.repository,
           minRecognizedVideoSizeBytesProvider:
               _minRecognizedVideoSizeBytesProvider,
         );

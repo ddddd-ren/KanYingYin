@@ -7,6 +7,10 @@ import 'package:kanyingyin/features/library/application/media_library_category.d
 import 'package:kanyingyin/utils/logger.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 
+// 整体识别还包括本地取帧、读取密钥等步骤，不能让辅助识别长时间占住刮削队列。
+const tmdbVisionAssistTimeout = Duration(seconds: 12);
+const _requestTimeout = Duration(seconds: 10);
+
 class TmdbVisionModelConfig {
   const TmdbVisionModelConfig({
     required this.enabled,
@@ -103,6 +107,12 @@ class TmdbVisionException implements Exception {
   final String message;
   @override
   String toString() => message;
+}
+
+/// 自动刮削可直接略过未启用的服务，用户主动识别时仍显示配置提示。
+class TmdbVisionNotConfigured extends TmdbVisionException {
+  const TmdbVisionNotConfigured({bool missingKey = false})
+      : super(missingKey ? '请先在我页配置 AI 识别与分类模型 API Key' : '请先在我页配置 AI 识别与分类模型');
 }
 
 class TmdbVisionModelClient {
@@ -281,14 +291,14 @@ class TmdbVisionModelClient {
           headers: {'Authorization': 'Bearer ${apiKey.trim()}'},
           contentType: Headers.jsonContentType,
           responseType: ResponseType.json,
-          sendTimeout: const Duration(seconds: 30),
-          receiveTimeout: const Duration(seconds: 60),
+          sendTimeout: _requestTimeout,
+          receiveTimeout: _requestTimeout,
           followRedirects: false,
         ),
       )
-          .timeout(const Duration(seconds: 60), onTimeout: () {
+          .timeout(_requestTimeout, onTimeout: () {
         cancel.cancel();
-        throw const TmdbVisionException('AI 请求超时（60 秒），已取消');
+        throw const TmdbVisionException('AI 请求超时，请稍后重试');
       });
       final choices = response.data?['choices'];
       if (choices is! List || choices.isEmpty || choices.first is! Map) {
@@ -330,7 +340,14 @@ class TmdbVisionModelClient {
               429 => '请求受限，请稍后重试',
               _ => '请检查服务状态与模型兼容性',
             }}'
-          : 'AI 服务连接失败（${error.type.name}），请检查网络或服务地址';
+          : switch (error.type) {
+              DioExceptionType.connectionTimeout ||
+              DioExceptionType.sendTimeout ||
+              DioExceptionType.receiveTimeout =>
+                'AI 请求超时，请稍后重试',
+              DioExceptionType.cancel => 'AI 请求已取消',
+              _ => 'AI 服务连接失败，请检查网络或服务地址',
+            };
       report(message);
       throw TmdbVisionException(message);
     } on FormatException {

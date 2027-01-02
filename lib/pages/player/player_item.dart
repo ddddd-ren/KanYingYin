@@ -13,7 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart';
 import 'package:kanyingyin/pages/player/player_controller.dart';
 import 'package:kanyingyin/pages/player/models/embedded_track_info.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kanyingyin/features/settings/application/typed_settings.dart';
@@ -28,6 +28,7 @@ import 'package:kanyingyin/pages/player/widgets/player_gestures.dart';
 import 'package:kanyingyin/pages/player/widgets/subtitle_settings_overlay.dart';
 import 'package:kanyingyin/pages/player/widgets/track_language_confirmation_dialog.dart';
 import 'package:kanyingyin/features/player/presentation/player_overlay_coordinator.dart';
+import 'package:kanyingyin/features/player/presentation/fullscreen_controls.dart';
 import 'package:kanyingyin/features/player/presentation/player_shortcut_handler.dart';
 import 'package:kanyingyin/features/player/presentation/tv_remote_key_policy.dart';
 import 'package:kanyingyin/features/player/presentation/player_exit_coordinator.dart';
@@ -128,7 +129,6 @@ class PlayerItemState extends State<PlayerItem>
   bool _anime4kFailureShown = false;
   bool? _fullscreenRequested;
   int _fullscreenRequest = 0;
-  Widget? _transitionPanel;
 
   bool get _isAndroidTv => _capabilities.isAndroidTv;
 
@@ -718,15 +718,23 @@ class PlayerItemState extends State<PlayerItem>
       if (request == _fullscreenRequest) {
         _fullscreenRequested = null;
         playerController.setWindowTransition(false);
-        _transitionPanel = null;
-        if (mounted && _acceptingInput) setState(() {});
       }
     }
   }
 
-  void displayVideoController() {
+  void displayVideoController({bool fullscreenChanged = false}) {
     if (!_acceptingInput) return;
-    animationController?.forward();
+    final controller = animationController;
+    if (fullscreenChanged && _capabilities.isWindows && controller != null) {
+      revealFullscreenControls(
+        controller,
+        animate: WindowUtils.liveFullscreen.value &&
+            !widget.disableAnimations &&
+            !MediaQuery.disableAnimationsOf(context),
+      );
+    } else {
+      controller?.forward();
+    }
     hideTimer?.cancel();
     startHideTimer();
     playerController.showVideoController = true;
@@ -897,14 +905,16 @@ class PlayerItemState extends State<PlayerItem>
                     openSubtitleSettingsOverlay();
                   },
           ),
+          if (playerController.playbackDiagnostics.value case final sample?)
+            PlaybackDiagnosticsTile(sample: sample),
           if (relay != null && relay.diagnostics != null)
             StreamDiagnosticsTile(status: relay),
           if (_capabilities.isWindows)
             ValueListenableBuilder<bool>(
               valueListenable: WindowUtils.liveFullscreen,
               builder: (context, enabled, _) => SwitchListTile(
-                title: const Text('实时全屏过渡'),
-                subtitle: const Text('下次切换生效。若画面异常，关闭后使用原有动画。'),
+                title: const Text('全屏控制栏动效'),
+                subtitle: const Text('进入或退出全屏时，播放控制栏轻滑出现。'),
                 value: enabled,
                 onChanged: (value) async {
                   await setting.put(SettingBoxKey.liveFullscreen, value);
@@ -1361,9 +1371,7 @@ class PlayerItemState extends State<PlayerItem>
   }
 
   Widget _controlPanel(BuildContext context) {
-    // 过渡期间复用原控制栏，最终尺寸确定后重新选择布局。
-    if (_fullscreenRequested != null && _transitionPanel != null) return _transitionPanel!;
-    final panel = _wrapTvControlFocus(
+    return _wrapTvControlFocus(
                       (needFullPanel(context))
                           ? PlayerItemPanel(
                               onBackPressed: widget.onBackPressed,
@@ -1424,8 +1432,6 @@ class PlayerItemState extends State<PlayerItem>
                               onTvBack: _handleTvBack,
                             ),
                     );
-    if (_fullscreenRequested != null) _transitionPanel = panel;
-    return panel;
   }
 
   /// Used to decide which panel is used.
@@ -1486,7 +1492,7 @@ class PlayerItemState extends State<PlayerItem>
       (_) => videoPageController.isFullscreen,
       (_) {
         playerController.lockPanel = false;
-        displayVideoController();
+        displayVideoController(fullscreenChanged: true);
       },
     );
     _playerSizeListener = mobx.reaction<String>(
@@ -1645,9 +1651,19 @@ class PlayerItemState extends State<PlayerItem>
                             child: const PlayerItemSurface())),
                     (playerController.isBuffering ||
                             videoPageController.loading)
-                        ? const Positioned.fill(
+                        ? Positioned.fill(
                             child: Center(
-                              child: CircularProgressIndicator(),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const CircularProgressIndicator(),
+                                  if (!videoPageController.loading) ...[
+                                    const SizedBox(height: 12),
+                                    const Text('缓冲中',
+                                        style: TextStyle(color: Colors.white)),
+                                  ],
+                                ],
+                              ),
                             ),
                           )
                         : Container(),

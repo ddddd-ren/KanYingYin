@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/features/settings/presentation/settings_presentation.dart';
 import 'package:kanyingyin/pages/my/my_page.dart';
@@ -52,7 +52,9 @@ void main() {
         width: 640, textScale: 2, onOpenPath: (path) => openedPath = path);
     await tester.tap(find.text('备份与迁移'));
     expect(openedPath, '/settings/backup-migration');
-    await tester.scrollUntilVisible(find.text('关于'), 250);
+    await tester.scrollUntilVisible(find.text('关于').hitTestable(), 250);
+    await tester.pumpAndSettle();
+    expect(find.text('关于').hitTestable(), findsOneWidget);
     await tester.tap(find.text('关于'));
     expect(openedPath, '/settings/about/');
     expect(tester.takeException(), isNull);

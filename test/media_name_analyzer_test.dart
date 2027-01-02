@@ -7,6 +7,21 @@ void main() {
   const analyzer = MediaNameAnalyzer();
 
   group('MediaNameAnalyzer', () {
+    test('季度横线后的画质、年份、位深和声道标记不是集号', () {
+      const parser = EpisodeNameParser();
+      for (final token in [
+        '4K', '8K', '1080p', '2160P', '576i', '1920x1080', '2026', '10bit', '3Audio',
+      ]) {
+        final name = '作品 S4 - $token [BD 1920x1080 x264 FLAC].mkv';
+        expect(parser.parse(name), isNull, reason: token);
+        expect(analyzer.analyze(name, isDirectory: false).episodeNumber, isNull,
+            reason: token);
+      }
+      final range = parser.parse('作品 S4 - 01-02 [BD 1080p].mkv')!;
+      expect((range.seasonNumber, range.episodeNumber, range.episodeEndNumber),
+          (4, 1, 2));
+    });
+
     test('尺寸标记不会经短横线分隔规则变为集号', () {
       for (final token in ['480P', '720P', '852x480', '852 × 480']) {
         final item = analyzer.analyze('舞台演出 - $token.mkv', isDirectory: false);

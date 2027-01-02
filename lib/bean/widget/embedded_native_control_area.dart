@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 
 class EmbeddedNativeControlArea extends StatefulWidget {
   /// The widget won't draw anything, just a placeholder for native window control.

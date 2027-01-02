@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
+import 'package:kanyingyin/features/library/application/media_poster_summary.dart';
 import 'package:kanyingyin/features/library/application/media_technical_badges.dart';
 import 'package:kanyingyin/features/library/presentation/immersive_media_card.dart';
 import 'package:kanyingyin/features/tv/presentation/tv_image_decode_policy.dart';
@@ -34,6 +35,7 @@ class LibraryMediaItemViewData {
     this.mediaInfoText = '',
     this.unifiedSubtitle = '',
     this.unifiedDetails = '',
+    this.posterSummary,
     this.unifiedBadges = const <ImmersiveMediaCardBadge>[],
     this.technicalBadges = const <MediaTechnicalBadge>[],
     this.localCoverPath,
@@ -43,6 +45,7 @@ class LibraryMediaItemViewData {
     this.heroTag,
     this.networkCoverProvider,
     this.localCoverProvider,
+    this.watchProgress,
   });
 
   final String id;
@@ -56,6 +59,7 @@ class LibraryMediaItemViewData {
   final String scrapeLabel;
   final String unifiedSubtitle;
   final String unifiedDetails;
+  final MediaPosterSummary? posterSummary;
   final List<ImmersiveMediaCardBadge> unifiedBadges;
   final List<MediaTechnicalBadge> technicalBadges;
   final String? localCoverPath;
@@ -65,6 +69,7 @@ class LibraryMediaItemViewData {
   final Object? heroTag;
   final ImageProvider<Object>? networkCoverProvider;
   final ImageProvider<Object>? localCoverProvider;
+  final double? watchProgress;
 }
 
 class LibraryMediaGridViewData {
@@ -207,7 +212,7 @@ class MediaCardSkeletonGrid extends StatelessWidget {
   const MediaCardSkeletonGrid({
     super.key,
     this.capabilities,
-    this.fallbackMaxCrossAxisExtent = 300,
+    this.fallbackMaxCrossAxisExtent = posterGridExtent,
   });
 
   final AppPlatformCapabilities? capabilities;
@@ -221,7 +226,7 @@ class MediaCardSkeletonGrid extends StatelessWidget {
     return FocusTraversalGroup(
       key: const ValueKey<String>('media-card-skeleton-grid'),
       child: GridView.builder(
-        padding: policy.gridPadding(const EdgeInsets.all(12)),
+        padding: policy.gridPadding(posterGridInsets),
         gridDelegate: policy.posterGridDelegate(
           fallbackMaxCrossAxisExtent: fallbackMaxCrossAxisExtent,
           fallbackChildAspectRatio: posterAspectRatio,
@@ -243,6 +248,7 @@ class LibraryMediaGrid extends StatelessWidget {
     this.onPickDirectory,
     this.onRetry,
     this.onClearSearch,
+    this.onResetDirectoryFilter,
     this.onRecognitionSettings,
     this.trailingBuilder,
     this.capabilities,
@@ -256,6 +262,7 @@ class LibraryMediaGrid extends StatelessWidget {
   final FutureOr<void> Function()? onPickDirectory;
   final FutureOr<void> Function()? onRetry;
   final VoidCallback? onClearSearch;
+  final VoidCallback? onResetDirectoryFilter;
   final VoidCallback? onRecognitionSettings;
   final LibraryMediaTrailingBuilder? trailingBuilder;
   final AppPlatformCapabilities? capabilities;
@@ -342,6 +349,16 @@ class LibraryMediaGrid extends StatelessWidget {
       );
     }
     if (data.items.isEmpty) {
+      if (onResetDirectoryFilter != null) {
+        return EmptyState(
+          icon: Icons.filter_alt_off_outlined,
+          title: '没有符合筛选条件的作品',
+          description: data.hasSearchFilter ? '可以重置筛选，保留当前搜索内容。' : '可以更换筛选条件或显示全部作品。',
+          actionLabel: '重置筛选',
+          actionIcon: Icons.filter_list_off,
+          action: onResetDirectoryFilter,
+        );
+      }
       if (data.hasSearchFilter) {
         return EmptyState(
           icon: Icons.search_off,
@@ -397,9 +414,9 @@ class LibraryMediaGrid extends StatelessWidget {
       key: const ValueKey<String>('library-media-grid-focus-group'),
       child: GridView.builder(
         controller: scrollController,
-        padding: policy.gridPadding(const EdgeInsets.all(12)),
+        padding: policy.gridPadding(posterGridInsets),
         gridDelegate: policy.posterGridDelegate(
-          fallbackMaxCrossAxisExtent: 300,
+          fallbackMaxCrossAxisExtent: posterGridExtent,
           fallbackChildAspectRatio: posterAspectRatio,
         ),
         itemCount: data.items.length,
@@ -483,11 +500,13 @@ class _LibraryMediaTileState extends State<_LibraryMediaTile> {
       title: item.title,
       subtitle: displaySubtitle,
       details: displayDetails,
+      posterSummary: item.posterSummary,
       capabilities: widget.capabilities,
       overlayMode: ImmersiveMediaCardOverlayMode.hover,
       trailing: widget.trailingBuilder?.call(context, item),
       badges: badges,
       technicalBadges: item.technicalBadges,
+      watchProgress: item.watchProgress,
       onLongPress: widget.onShowActions == null
           ? null
           : () async => await widget.onShowActions!(item),

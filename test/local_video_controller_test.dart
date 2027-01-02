@@ -18,7 +18,7 @@ void main() {
     var resolvedCount = 0;
     final controller = LocalVideoController(
       initializePlayer: (params) async => initialized.add(params),
-      resolveCloudPlayback: (target) async {
+      resolveCloudPlayback: (target, {requestToken}) async {
         resolvedCount++;
         return CloudResolvedPlayback(
             target: target,
@@ -67,7 +67,7 @@ void main() {
     final mediaId = controller.mediaItem.id;
     expect(controller.refreshCloudSourceTitles([sourceSeries('来源剧名')]), isTrue);
     expect(initialized, isEmpty);
-    expect(resolvedCount, 1);
+    expect(resolvedCount, 0);
     expect(controller.mediaItem.id, mediaId);
     expect(controller.title, '来源剧名');
     expect(controller.mediaItem.effectiveTitle, '来源剧名');
@@ -140,7 +140,7 @@ void main() {
     final initialized = <PlaybackInitParams>[];
     final cloud = LocalVideoController(
       initializePlayer: (params) async => initialized.add(params),
-      resolveCloudPlayback: (target) async => CloudResolvedPlayback(
+      resolveCloudPlayback: (target, {requestToken}) async => CloudResolvedPlayback(
           target: target,
           videoUrl: 'https://example.invalid',
           httpHeaders: const {}),
@@ -238,7 +238,7 @@ void main() {
       final initialized = <PlaybackInitParams>[];
       final controller = LocalVideoController(
         initializePlayer: (params) async => initialized.add(params),
-        resolveCloudPlayback: (target) async => CloudResolvedPlayback(
+        resolveCloudPlayback: (target, {requestToken}) async => CloudResolvedPlayback(
             target: target,
             videoUrl: 'https://example.invalid',
             httpHeaders: const {}),

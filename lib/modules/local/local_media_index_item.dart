@@ -12,6 +12,7 @@ import 'package:path/path.dart' as p;
 class LocalMediaIndexItem {
   static const int pathFingerprintVersion = 2;
   static const int currentDerivedMetadataVersion = 5;
+  static const int currentEpisodeRecognitionVersion = 1;
 
   final MediaLocation location;
   String get path => location.value;
@@ -48,6 +49,9 @@ class LocalMediaIndexItem {
   final TmdbMatchOrigin tmdbMatchOrigin;
   final int tmdbRuleVersion;
   final bool manualOverride;
+  /// 仅匹配当前文件、明确取消或撤销过的文件，不再参与自动联动。
+  final bool episodeLinkDisabled;
+  final int episodeRecognitionVersion;
 
   /// 作品已确认，但当前文件的季集证据不足，展示时保留原名。
   final bool episodeMatchPending;
@@ -89,6 +93,8 @@ class LocalMediaIndexItem {
     this.tmdbMatchOrigin = TmdbMatchOrigin.legacyUnknown,
     this.tmdbRuleVersion = 0,
     this.manualOverride = false,
+    this.episodeLinkDisabled = false,
+    this.episodeRecognitionVersion = 0,
     this.episodeMatchPending = false,
     String? pathFingerprint,
     this.derivedMetadataVersion = currentDerivedMetadataVersion,
@@ -191,6 +197,8 @@ class LocalMediaIndexItem {
       tmdbMatchOrigin: _parseTmdbMatchOrigin(json['tmdbMatchOrigin']),
       tmdbRuleVersion: _asInt(json['tmdbRuleVersion']),
       manualOverride: json['manualOverride'] == true,
+      episodeLinkDisabled: json['episodeLinkDisabled'] == true,
+      episodeRecognitionVersion: _asInt(json['episodeRecognitionVersion']),
       episodeMatchPending: json['episodeMatchPending'] == true,
       pathFingerprint: _asNullableString(json['pathFingerprint']) ??
           _fallbackFingerprint(
@@ -245,6 +253,9 @@ class LocalMediaIndexItem {
         'tmdbMatchOrigin': tmdbMatchOrigin.name,
       if (tmdbRuleVersion > 0) 'tmdbRuleVersion': tmdbRuleVersion,
       if (manualOverride) 'manualOverride': manualOverride,
+      if (episodeLinkDisabled) 'episodeLinkDisabled': true,
+      if (episodeRecognitionVersion > 0)
+        'episodeRecognitionVersion': episodeRecognitionVersion,
       if (episodeMatchPending) 'episodeMatchPending': true,
       'pathFingerprint': pathFingerprint,
       'derivedMetadataVersion': derivedMetadataVersion,
@@ -344,6 +355,7 @@ class LocalMediaIndexItem {
 
   /// 旧索引的匹配状态、身份和资料可能不齐全，任一存在都应保留原结果。
   bool get canAutoScrapeTmdb =>
+      !episodeLinkDisabled &&
       tmdb == null &&
       effectiveTmdbIdentity == null &&
       scrapeStatus != TmdbScrapeStatus.matched &&
@@ -445,6 +457,7 @@ class LocalMediaIndexItem {
     DateTime? modified,
     String? cover,
     String? subtitlePath,
+    bool clearSubtitle = false,
     int? durationMillis,
     int? videoWidth,
     int? videoHeight,
@@ -468,6 +481,8 @@ class LocalMediaIndexItem {
     TmdbMatchOrigin? tmdbMatchOrigin,
     int? tmdbRuleVersion,
     bool? manualOverride,
+    bool? episodeLinkDisabled,
+    int? episodeRecognitionVersion,
     bool? episodeMatchPending,
     String? pathFingerprint,
     int? derivedMetadataVersion,
@@ -489,7 +504,7 @@ class LocalMediaIndexItem {
       size: size ?? this.size,
       modified: modified ?? this.modified,
       cover: cover ?? this.cover,
-      subtitlePath: subtitlePath ?? this.subtitlePath,
+      subtitlePath: clearSubtitle ? null : subtitlePath ?? this.subtitlePath,
       durationMillis: durationMillis ?? this.durationMillis,
       videoWidth: videoWidth ?? this.videoWidth,
       videoHeight: videoHeight ?? this.videoHeight,
@@ -512,6 +527,9 @@ class LocalMediaIndexItem {
       tmdbMatchOrigin: tmdbMatchOrigin ?? this.tmdbMatchOrigin,
       tmdbRuleVersion: tmdbRuleVersion ?? this.tmdbRuleVersion,
       manualOverride: manualOverride ?? this.manualOverride,
+      episodeLinkDisabled: episodeLinkDisabled ?? this.episodeLinkDisabled,
+      episodeRecognitionVersion:
+          episodeRecognitionVersion ?? this.episodeRecognitionVersion,
       episodeMatchPending: episodeMatchPending ?? this.episodeMatchPending,
       pathFingerprint: pathFingerprint ?? this.pathFingerprint,
       derivedMetadataVersion:
@@ -565,6 +583,8 @@ class LocalMediaIndexItem {
       tmdbRuleVersion:
           metadata == null ? tmdbRuleVersion : currentTmdbRuleVersion,
       manualOverride: manualOverride,
+      episodeLinkDisabled: episodeLinkDisabled,
+      episodeRecognitionVersion: episodeRecognitionVersion,
       episodeMatchPending: episodeMatchPending,
       pathFingerprint: pathFingerprint,
       derivedMetadataVersion: derivedMetadataVersion,

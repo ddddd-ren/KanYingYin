@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/features/library/application/media_library_category.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
@@ -265,7 +265,7 @@ void main() {
     final resolved = <String>[];
     final controller = LocalVideoController(
         initializePlayer: (_) async {},
-        resolveCloudPlayback: (target) async {
+        resolveCloudPlayback: (target, {requestToken}) async {
           resolved.add(target.remoteId);
           return CloudResolvedPlayback(
               target: target,
@@ -278,6 +278,8 @@ void main() {
         legacySeriesTitles: request.legacySeriesTitles,
         targets: request.targets,
         selectedStableId: request.selectedStableId);
+    expect(resolved, isEmpty);
+    await controller.changeEpisode(controller.currentEpisode);
     await controller.changeEpisode(3);
     expect(resolved, ['a2', 'b3']);
     expect(controller.roadList.single.data,

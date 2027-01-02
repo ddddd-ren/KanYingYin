@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/core/app_version.dart';
 import 'package:kanyingyin/bean/widget/glass_surface.dart';
 import 'package:kanyingyin/features/version/presentation/version_changelog_dialog.dart';
@@ -35,10 +35,100 @@ Future<void> _openVersionChangelogDialog(
 }
 
 void main() {
-  testWidgets('Windows 2.1.267 更新弹窗说明单个网盘刷新和结果统计', (tester) async {
-    expect(AppVersion.current, '2.1.267');
+  testWidgets('Windows 2.1.274 更新弹窗说明播放、缓冲和蓝光字幕修复', (tester) async {
+    expect(AppVersion.current, '2.1.274');
     final entries = versionHistoryForCurrent(AppVersion.current,
         platform: AppPlatformKind.windows);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.274  测试版  2027-01-02'), findsOneWidget);
+    for (final text in [
+      '移除黑底缩略预览和整窗缩放',
+      '立即进入播放器',
+      '115 播放缓存',
+      '蓝光目录结构',
+      '供流不足、解码掉帧和画面呈现掉帧',
+      '原始视频和字幕',
+    ]) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 2.1.273 更新弹窗说明刮削与匹配响应优化', (tester) async {
+    final entries = versionHistoryForCurrent('2.1.273',
+        platform: AppPlatformKind.windows);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.273  测试版  2027-01-02'), findsOneWidget);
+    for (final text in [
+      '减少额外资料请求',
+      '后台整理写入资料',
+      '自定义显示剧名',
+      '115 OpenList',
+      '原始视频和字幕',
+    ]) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 2.1.270 更新弹窗说明海报尺寸和浮窗高度', (tester) async {
+    final entries =
+        versionHistoryForCurrent('2.1.270', platform: AppPlatformKind.windows);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.270  测试版  2027-01-01'), findsOneWidget);
+    for (final text in [
+      '恢复大海报',
+      '最多占海报高度的四成',
+      '季数、集数和评分',
+      '不再重复显示片名',
+      '媒体详情',
+      '原始视频和字幕',
+    ]) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 2.1.269 更新弹窗说明海报浮窗贴边和标签换行', (tester) async {
+    final entries =
+        versionHistoryForCurrent('2.1.269', platform: AppPlatformKind.windows);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.269  测试版  2027-01-01'), findsOneWidget);
+    for (final text in [
+      '毛玻璃信息浮窗',
+      '与海报贴齐',
+      '海报保持原位',
+      '观看进度',
+      '自动换行',
+      '原始视频和字幕'
+    ]) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 2.1.268 更新弹窗说明片库、续播、外观和播放器变化', (tester) async {
+    final entries =
+        versionHistoryForCurrent('2.1.268', platform: AppPlatformKind.windows);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v2.1.268  测试版  2027-01-01'), findsOneWidget);
+    for (final text in [
+      '侧栏按片库、分类和来源分组',
+      '原位显示',
+      '继续播放',
+      '剩余时间',
+      '跟随系统',
+      '字幕和音轨',
+      '原始视频和字幕',
+    ]) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 2.1.267 更新弹窗说明单个网盘刷新和结果统计', (tester) async {
+    final entries =
+        versionHistoryForCurrent('2.1.267', platform: AppPlatformKind.windows);
     await _openVersionChangelogDialog(tester, versions: entries);
     expect(find.text('v2.1.267  测试版  2027-01-01'), findsOneWidget);
     for (final text in [
@@ -57,8 +147,8 @@ void main() {
   });
 
   testWidgets('Windows 2.1.266 更新弹窗说明启动、搜索和分季改进', (tester) async {
-    final entries = versionHistoryForCurrent('2.1.266',
-        platform: AppPlatformKind.windows);
+    final entries =
+        versionHistoryForCurrent('2.1.266', platform: AppPlatformKind.windows);
     await _openVersionChangelogDialog(tester, versions: entries);
     expect(find.text('v2.1.266  测试版  2027-01-01'), findsOneWidget);
     for (final text in [
@@ -76,8 +166,8 @@ void main() {
   });
 
   testWidgets('Windows 2.1.265 更新弹窗说明季度海报和播放修复', (tester) async {
-    final entries = versionHistoryForCurrent('2.1.265',
-        platform: AppPlatformKind.windows);
+    final entries =
+        versionHistoryForCurrent('2.1.265', platform: AppPlatformKind.windows);
     await _openVersionChangelogDialog(tester, versions: entries);
     expect(find.text('v2.1.265  测试版  2026-12-31'), findsOneWidget);
     for (final text in [
@@ -95,8 +185,8 @@ void main() {
   });
 
   testWidgets('Windows 2.1.264 更新弹窗说明分季刮削和异常检查', (tester) async {
-    final entries = versionHistoryForCurrent('2.1.264',
-        platform: AppPlatformKind.windows);
+    final entries =
+        versionHistoryForCurrent('2.1.264', platform: AppPlatformKind.windows);
     await _openVersionChangelogDialog(tester, versions: entries);
     expect(find.text('v2.1.264  测试版  2026-12-31'), findsOneWidget);
     for (final text in ['分辨率', '当前季度', '海报墙', '检查匹配异常', '原始视频和字幕']) {
@@ -106,8 +196,8 @@ void main() {
   });
 
   testWidgets('Windows 2.1.263 更新弹窗说明 TMDB ID 和单视频刮削', (tester) async {
-    final entries = versionHistoryForCurrent('2.1.263',
-        platform: AppPlatformKind.windows);
+    final entries =
+        versionHistoryForCurrent('2.1.263', platform: AppPlatformKind.windows);
     await _openVersionChangelogDialog(tester, versions: entries);
     expect(find.text('v2.1.263  测试版  2026-12-31'), findsOneWidget);
     for (final text in [
@@ -376,8 +466,8 @@ void main() {
       platform: AppPlatformKind.android,
     );
     expect(entries, hasLength(1));
-    expect(entries.single.version, '2.1.267');
-    expect(entries.single.date, '2027-01-01');
+    expect(entries.single.version, '2.1.274');
+    expect(entries.single.date, '2027-01-02');
     expect(entries.single.isPrerelease, isTrue);
     final changes = entries.single.changes.join('\n');
     for (final text in ['仅同步', '不交付 Android 安装包', '原始视频']) {

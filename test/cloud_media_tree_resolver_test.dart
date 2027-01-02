@@ -9,6 +9,170 @@ void main() {
   group('CloudMediaTreeResolver', () {
     const resolver = CloudMediaTreeResolver();
 
+    test('中文作品目录下的英文 BD 文件归为一作 47 集并保留中英文标题', () {
+      const root = '/特摄/假面骑士Black RX';
+      final names = [
+        for (var i = 47; i > 0; i--)
+          'Kamen Rider Black RX ${i.toString().padLeft(2, '0')} (BD).mkv',
+      ];
+      for (final scanRoot in ['/特摄', root]) {
+        final tree = resolver.resolve(
+          sourceId: 'quark-a',
+          configuredRoots: [scanRoot],
+          directoryEntries: {
+            '/特摄': [_dir('root', root, '假面骑士Black RX')],
+            root: [for (final name in names) _video(name, '$root/$name', name)],
+          },
+          minSizeBytes: 100,
+        );
+        final work = tree.works.single;
+        expect(work.displayTitle, 'Kamen Rider Black RX');
+        expect(work.titleCandidates, contains('假面骑士Black RX'));
+        final episodes = work.seasons.single.episodes;
+        expect(episodes.map((e) => e.episodeNumber),
+            [for (var i = 1; i <= 47; i++) i]);
+        expect(episodes.every((e) => e.releaseTags.source == 'BD'), isTrue);
+        expect(episodes.map((e) => e.remoteName), names.reversed);
+      }
+    });
+
+    test('同目录按作品、年份和季度归组，乱序缺集不补号，同集不同版本全保留', () {
+      const root = '/视频/混合目录';
+      const names = [
+        '甲剧 (2020) S02E09 [1080P].mkv',
+        '甲剧 (2020) S02E02 [4K].mkv',
+        '甲剧 (2020) S01E01.mkv',
+        '甲剧 (2020) S02E02 [1080P].mp4',
+        '甲剧 (2024) S01E01.mkv',
+        '乙剧 第8集.mkv',
+        '乙剧 第2集.mkv',
+        '速度与激情1.mkv',
+        '速度与激情2.mkv',
+        '速度与激情3.mkv',
+        '银翼杀手2049.mkv',
+        '甲剧 剧场版 01.mkv',
+        '甲剧 花絮 02.mkv',
+      ];
+      for (final scanRoot in ['/视频', root]) {
+        final tree = resolver.resolve(
+          sourceId: 'quark-a',
+          configuredRoots: [scanRoot],
+          directoryEntries: {
+            '/视频': [_dir('folder', root, '混合目录')],
+            root: [for (final name in names) _video(name, '$root/$name', name)],
+          },
+          minSizeBytes: 100,
+        );
+        final series = tree.works.where((w) => w.seasons.isNotEmpty);
+        expect(series, hasLength(3));
+        expect(series.map((w) => w.workKey).toSet(), hasLength(3));
+        final first = series.singleWhere((w) => w.seasons.first.year == 2020);
+        expect(first.seasons.map((s) => s.seasonNumber), [1, 2]);
+        expect(first.seasons.last.episodes.map((e) => e.episodeNumber), [2, 2, 9]);
+        expect(first.seasons.last.episodes.take(2).map((e) => e.releaseTags.resolution),
+            unorderedEquals(['1080p', '4K']));
+        expect(series.singleWhere((w) => w.displayTitle == '乙剧').seasons.single
+            .episodes.map((e) => e.episodeNumber), [2, 8]);
+        expect(tree.works.expand((w) => w.standaloneVideos).map((e) => e.name),
+            unorderedEquals(names.skip(7)));
+      }
+    });
+
+    test('同作的画质子目录和裸集号共用分组，技术标签按文件覆盖目录', () {
+      const root = '/动漫/迷宫饭';
+      final tree = resolver.resolve(
+        sourceId: 'baidu-a',
+        configuredRoots: const [root],
+        directoryEntries: {
+          root: [
+            _dir('low', '$root/1080P', '1080P'),
+            _dir('high', '$root/4K', '4K'),
+            _video('bare', '$root/第十二话.mkv', '第十二话.mkv'),
+          ],
+          for (final quality in ['1080P', '4K'])
+            '$root/$quality': [
+              for (final name in ['迷宫饭 01 (BD).mkv', '迷宫饭 03 (BD).mkv'])
+                _video('$quality-$name', '$root/$quality/$name', name),
+            ],
+        },
+        minSizeBytes: 100,
+      );
+      final episodes = tree.works.single.seasons.single.episodes;
+      expect(episodes.map((item) => item.episodeNumber), [1, 1, 3, 3, 12]);
+      expect(episodes.take(2).map((e) => e.releaseTags.resolution),
+          unorderedEquals(['1080p', '4K']));
+      expect(episodes.take(4).every((e) => e.releaseTags.source == 'BD'), isTrue);
+    });
+
+    test('含剧名的季度目录单独配置和从上级发现时均保留剧名、规格和冲突', () {
+      const title = '庆余年 第二季 [1080P]';
+      const root = '/剧集/$title';
+      for (final scanRoot in ['/剧集', root]) {
+        final tree = resolver.resolve(
+          sourceId: 'quark-a',
+          configuredRoots: [scanRoot],
+          directoryEntries: {
+            '/剧集': [_dir('folder', root, title)],
+            root: [
+              _video('valid', '$root/01.mkv', '01.mkv'),
+              _video('other', '$root/庆余年.S01E02.mkv', '庆余年.S01E02.mkv'),
+            ],
+          },
+          minSizeBytes: 100,
+        );
+        final work = tree.works.single;
+        expect(work.displayTitle, '庆余年', reason: scanRoot);
+        final season = work.seasons.single;
+        expect(season.seasonNumber, 2);
+        expect(season.episodes.single.releaseTags.resolution, '1080p');
+        expect(tree.conflicts.single.entry.id, 'other');
+      }
+    });
+
+    test('分类目录下带不同剧名的同季子目录各自保留作品身份', () {
+      const root = '/视频/剧集';
+      const names = ['甲剧 第一季', '乙剧 第一季'];
+      for (final scanRoot in ['/视频', root]) {
+        final tree = resolver.resolve(
+          sourceId: 'quark-a',
+          configuredRoots: [scanRoot],
+          directoryEntries: {
+            '/视频': [_dir('shows', root, '剧集')],
+            root: [for (final name in names) _dir(name, '$root/$name', name)],
+            for (final name in names)
+              '$root/$name': [_video('$name-1', '$root/$name/01.mkv', '01.mkv')],
+          },
+          minSizeBytes: 100,
+        );
+        expect(tree.works.map((w) => w.displayTitle), unorderedEquals(['甲剧', '乙剧']),
+            reason: scanRoot);
+        expect(tree.works.map((w) => w.workKey).toSet(), hasLength(2));
+        for (final work in tree.works) {
+          final season = work.seasons.single;
+          expect(season.seasonNumber, 1);
+          expect(season.episodes.single.entry.id, '${work.displayTitle} 第一季-1');
+        }
+      }
+    });
+
+    test('常规季集继承作品目录技术标签，文件自身的分辨率优先', () {
+      const root = '/电视剧/藏海传 [1080P][BD]';
+      final tree = resolver.resolve(
+        sourceId: 'quark-a',
+        configuredRoots: const [root],
+        directoryEntries: {
+          root: [
+            _video('a', '$root/藏海传.S01E01.mkv', '藏海传.S01E01.mkv'),
+            _video('b', '$root/藏海传.S01E02.4K.mkv', '藏海传.S01E02.4K.mkv'),
+          ],
+        },
+        minSizeBytes: 100,
+      );
+      final episodes = tree.works.single.seasons.single.episodes;
+      expect(episodes.map((e) => e.releaseTags.source), ['BD', 'BD']);
+      expect(episodes.map((e) => e.releaseTags.resolution), ['1080p', '4K']);
+    });
+
     test('名称含发布站网址的剧集目录仍扫描其中分集', () {
       const releaseName =
           '[高清剧集发布 www.BBHDTV.com] 财阀家的小儿子[全16集][中文字幕].Reborn.Rich.S01.2160p.TVING.WEB-DL.H265.AAC-ColorTV';

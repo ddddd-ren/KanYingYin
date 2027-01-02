@@ -1,4 +1,29 @@
-import 'package:flutter/material.dart';
+// ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
+
+/// 片库、导航和设置使用的反馈时序。播放器沿用自己的过渡时序。
+abstract final class AppMotion {
+  static const press = Duration(milliseconds: 80);
+  static const hover = Duration(milliseconds: 120);
+  static const menu = Duration(milliseconds: 160);
+  static const change = Duration(milliseconds: 180);
+  static const dialog = Duration(milliseconds: 200);
+  static const curve = Curves.easeOutCubic;
+
+  static Duration duration(BuildContext context, Duration normal) =>
+      MediaQuery.disableAnimationsOf(context) && normal > press ? press : normal;
+
+  static AnimationStyle menuAnimation(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : const AnimationStyle(
+              curve: curve,
+              reverseCurve: Curves.easeInCubic,
+              duration: menu,
+              reverseDuration: hover,
+            );
+}
 
 class StyleString {
   static const double cardSpace = 10;
@@ -60,6 +85,7 @@ class _SmoothFadeUpPageTransitionsBuilder extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
     final progress =
         animation.drive(CurveTween(curve: StyleString.defaultCurve));
     return FadeTransition(

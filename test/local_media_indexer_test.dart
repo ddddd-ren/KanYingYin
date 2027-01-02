@@ -64,6 +64,31 @@ void main() {
         isNot(contains(video.path)));
   });
 
+  test('蓝光上级字幕增删时刷新复用视频，来源选到 STREAM 时不越界', () async {
+    final root = await Directory.systemTemp.createTemp('kyy_disc_');
+    addTearDown(() => root.delete(recursive: true));
+    final work = p.join(root.path, '太阳之歌');
+    final stream = p.join(work, 'Disc 1', 'BDMV', 'STREAM');
+    final video = await File(p.join(stream, '00001.m2ts')).create(recursive: true);
+    await video.writeAsString('video');
+    final repository = _MemoryMediaIndexRepository();
+    final indexer = _testIndexer(
+      repository: repository,
+      mediaProbe: const _FakeMediaProbe({}),
+    );
+    expect((await indexer.indexSource(work)).items.single.subtitlePath, isNull);
+    final path = p.join(work, 'Subtitles', '太阳之歌.chs.srt');
+    await File(path).create(recursive: true);
+    expect((await indexer.indexSource(work)).items.single.subtitlePath, path);
+    final scoped = _testIndexer(
+      repository: _MemoryMediaIndexRepository(),
+      mediaProbe: const _FakeMediaProbe({}),
+    );
+    expect((await scoped.indexSource(stream)).items.single.subtitlePath, isNull);
+    await File(path).rename('$path.bak');
+    expect((await indexer.indexSource(work)).items.single.subtitlePath, isNull);
+  });
+
   test('LocalMediaIndexer recursively indexes videos with metadata', () async {
     final tempDir = await Directory.systemTemp.createTemp('kanyingyin_index_');
     addTearDown(() async {

@@ -6,7 +6,6 @@
 #include <windows.h>
 
 #include "external_player_utils.h"
-#include "fullscreen_utils.h"
 #include "network_counters.h"
 #include "shortcut_utils.h"
 
@@ -30,24 +29,11 @@ void FlutterWindow::RegisterIntentChannel() {
       }
     } else if (call.method_name() == "enterFullscreen" ||
                call.method_name() == "exitFullscreen") {
-      const auto* live = call.arguments() ? std::get_if<bool>(call.arguments()) : nullptr;
-      FullscreenUtils::FrameRequest redraw;
-      if (live && *live) {
-        redraw = [this](FullscreenUtils::Completion ready) {
-          if (!flutter_controller_) return;
-          flutter_controller_->engine()->SetNextFrameCallback(std::move(ready));
-          flutter_controller_->ForceRedraw();
-        };
-      }
-      auto pending_result = std::make_shared<
-          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>>(std::move(result));
-      auto complete = [pending_result]() {
-        (*pending_result)->Success(flutter::EncodableValue(FullscreenUtils::LastReport()));
-      };
-      if (call.method_name() == "enterFullscreen") {
-        FullscreenUtils::EnterNativeFullscreen(GetHandle(), complete, std::move(redraw));
+      const bool entering = call.method_name() == "enterFullscreen";
+      if (fullscreen_.SetFullscreen(GetHandle(), entering)) {
+        result->Success();
       } else {
-        FullscreenUtils::ExitNativeFullscreen(GetHandle(), complete, std::move(redraw));
+        result->Error("fullscreen_failed", "Unable to update the window frame");
       }
     } else if (call.method_name().compare("openWithMime") == 0) {
       const auto* arguments =

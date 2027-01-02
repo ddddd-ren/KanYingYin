@@ -9,7 +9,7 @@ enum MediaNodeRole {
   unknown,
 }
 
-enum MediaContentHint { movie, ova, oad, special, unknown }
+enum MediaContentHint { movie, ova, oad, special, extra, unknown }
 
 @immutable
 class MediaReleaseTags {
@@ -45,6 +45,18 @@ class MediaReleaseTags {
   final List<String> audio;
   final List<String> subtitles;
   final String? releaseGroup;
+
+  /// 文件中明确的规格优先，未标注的规格可继承自目录。
+  MediaReleaseTags inherit(MediaReleaseTags directory) => MediaReleaseTags(
+        resolution: resolution ?? directory.resolution,
+        bitrate: bitrate ?? directory.bitrate,
+        source: source ?? directory.source,
+        codec: codec ?? directory.codec,
+        dynamicRange: {...dynamicRange, ...directory.dynamicRange}.toList(),
+        audio: {...audio, ...directory.audio}.toList(),
+        subtitles: {...subtitles, ...directory.subtitles}.toList(),
+        releaseGroup: releaseGroup ?? directory.releaseGroup,
+      );
 
   MediaReleaseTags copyWith({
     String? resolution,
@@ -125,6 +137,9 @@ class MediaNameAnalysis {
     this.seasonNumber,
     this.episodeNumber,
     this.episodeEndNumber,
+    this.episodeTitle,
+    this.isCandidate = false,
+    this.isAbsoluteNumber = false,
     this.year,
     this.releaseTags = const MediaReleaseTags(),
     this.contentHint = MediaContentHint.unknown,
@@ -138,6 +153,11 @@ class MediaNameAnalysis {
   final int? seasonNumber;
   final int? episodeNumber;
   final int? episodeEndNumber;
+  final String? episodeTitle;
+
+  /// 只有弱编号证据时保留候选，等待同目录的其他原始文件佐证。
+  final bool isCandidate;
+  final bool isAbsoluteNumber;
   final int? year;
   final MediaReleaseTags releaseTags;
   final MediaContentHint contentHint;

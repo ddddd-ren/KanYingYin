@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:kanyingyin/features/episode_matching/application/local_episode_recognition.dart';
 import 'package:kanyingyin/modules/local/local_episode_info.dart';
 import 'package:kanyingyin/modules/local/local_media_index_item.dart';
 import 'package:kanyingyin/modules/local/media_location.dart';
@@ -302,7 +303,7 @@ class LocalMediaIndexer
     bool generateThumbnails = false,
   }) async {
     final sourcePath = sourceLocation.value;
-    final subtitleSession = LocalSubtitleScanSession();
+    final subtitleSession = LocalSubtitleScanSession(sourcePath: sourcePath);
     final minSizeBytes = _minRecognizedVideoSizeBytesProvider();
     final provider = _providerFor(sourceLocation);
     final sourceSnapshot = _repository.captureSource(sourceLocation);
@@ -383,6 +384,7 @@ class LocalMediaIndexer
       try {
         entries = await provider.listChildren(directory);
       } on Object catch (error, stackTrace) {
+        if (directory.isFile) subtitleSession.markUnavailable(directory.value);
         failedDirectories.add(logicalDirectory);
         skippedCount++;
         failures.add(LocalMediaIndexFailure(
@@ -402,6 +404,10 @@ class LocalMediaIndexer
         minSizeBytes: minSizeBytes,
       );
       directoryFingerprints[dirId] = fingerprint;
+      if (directory.isFile) {
+        subtitleSession.rememberDirectory(directory.value, entries,
+            changed: previousDirectoryFingerprints[dirId] != fingerprint);
+      }
       final previousItems =
           previousByDirectory[dirId] ?? const <LocalMediaIndexItem>[];
       final unchanged = previousDirectoryFingerprints[dirId] == fingerprint &&
@@ -567,12 +573,37 @@ class LocalMediaIndexer
     final mediaIdAliases = <String, String>{};
     var migrationConflictCount = 0;
 
+    Future<LocalMediaIndexItem> reuseFile(LocalMediaIndexItem item) async {
+      final check = subtitleSession.needsRefresh(
+        item.parentPath,
+        unmatched: item.subtitlePath == null,
+      );
+      final path = check
+          ? await _subtitleMatcher.findForVideo(item.path,
+              scanSession: subtitleSession)
+          : item.subtitlePath;
+      if (path == item.subtitlePath) {
+        reusedCount++;
+      } else {
+        updatedCount++;
+      }
+      return item.copyWith(
+        indexedAt: DateTime.now(),
+        subtitlePath: path,
+        clearSubtitle: path == null,
+      );
+    }
+
     for (final dirId in reusedDirectoryIds) {
       final items = previousByDirectory[dirId] ?? const <LocalMediaIndexItem>[];
       for (final item in items) {
         previous.remove(item.id);
-        indexed.add(item.copyWith(indexedAt: DateTime.now()));
-        reusedCount++;
+        if (item.location.isFile) {
+          indexed.add(await reuseFile(item));
+        } else {
+          indexed.add(item.copyWith(indexedAt: DateTime.now()));
+          reusedCount++;
+        }
       }
     }
 
@@ -631,6 +662,8 @@ class LocalMediaIndexer
               scanSession: subtitleSession,
             ));
             updatedCount++;
+          } else if (entry.location.isFile) {
+            indexed.add(await reuseFile(oldItem));
           } else {
             final coverPath = oldItem.posterLocked ? null : located.coverPath;
             final companionChanged = entry.location.isDocument &&
@@ -775,6 +808,17 @@ class LocalMediaIndexer
       }
     }
 
+    const recognition = LocalEpisodeRecognition();
+    final changesById = recognition.derive(
+      indexed,
+      customTitle: _seriesTitleOverrideRepository.getForDirectory,
+      changedDirectories: {
+        for (final file in files) file.parentLocation.stableId,
+      },
+    );
+    for (var i = 0; i < indexed.length; i++) {
+      indexed[i] = changesById[indexed[i].id] ?? indexed[i];
+    }
     indexed.sort(_compareItems);
     onProgress?.call(LocalMediaIndexProgress(
       sourcePath: sourcePath,
@@ -802,6 +846,9 @@ class LocalMediaIndexer
       [...indexed, ...retainedFiltered],
       fingerprints: directoryFingerprints,
       mediaIdAliases: mediaIdAliases,
+      inheritEpisodes: (items) => recognition.inherit(
+        items.where((item) => !filteredEntries.containsKey(item.id)),
+      ),
       isCancelled: isCancelled,
     );
     if (!committed || isCancelled?.call() == true) {
@@ -1106,6 +1153,7 @@ class LocalMediaIndexer
       tmdbMatchOrigin: previous.tmdbMatchOrigin,
       tmdbRuleVersion: previous.tmdbRuleVersion,
       manualOverride: previous.manualOverride,
+      episodeLinkDisabled: previous.episodeLinkDisabled,
       episodeMatchPending: previous.episodeMatchPending,
     );
   }

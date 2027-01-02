@@ -1,10 +1,12 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/features/library/application/media_card_info.dart';
+import 'package:kanyingyin/features/library/application/media_poster_summary.dart';
 import 'package:kanyingyin/bean/widget/empty_state.dart';
 import 'package:kanyingyin/features/library/application/media_library_classification.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
+import 'package:kanyingyin/features/library/application/media_watch_state.dart';
 import 'package:kanyingyin/features/library/presentation/immersive_media_card.dart';
 import 'package:kanyingyin/modules/cloud/cloud_file_entry.dart';
 import 'package:kanyingyin/modules/cloud/cloud_resource_tmdb_record.dart';
@@ -21,6 +23,8 @@ import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
 import 'package:kanyingyin/widgets/cloud_poster_image.dart';
 import 'package:kanyingyin/widgets/poster_cover.dart';
+import 'package:kanyingyin/theme/desktop_controls.dart';
+import 'package:kanyingyin/utils/constants.dart';
 import 'package:kanyingyin/services/cloud/cloud_media_library.dart';
 
 typedef CloudResourceGroupAction = FutureOr<void> Function(
@@ -59,6 +63,7 @@ class CloudResourcePosterWall extends StatefulWidget {
     this.onHide,
     this.capabilities,
     this.userStates = const {},
+    this.watchStates = const {},
     this.classificationMode = MediaClassificationMode.conservative,
     this.classificationSeriesForGroup,
   });
@@ -92,6 +97,7 @@ class CloudResourcePosterWall extends StatefulWidget {
   final CloudResourceGroupAction? onHide;
   final AppPlatformCapabilities? capabilities;
   final Map<String, MediaLibraryUserState> userStates;
+  final Map<String, MediaWatchState> watchStates;
   final MediaClassificationMode classificationMode;
   final MediaLibrarySeries? Function(CloudResourceMediaGroup)?
       classificationSeriesForGroup;
@@ -145,7 +151,7 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
     );
     final limit = cloudPosterWarmupLimit(
       MediaQuery.sizeOf(context),
-      maxCrossAxisExtent: 300,
+      maxCrossAxisExtent: posterGridExtent,
       childAspectRatio: posterAspectRatio,
     );
     final paths = collection.groups
@@ -211,9 +217,9 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
       key: const ValueKey<String>('cloud-resource-poster-focus-group'),
       child: GridView.builder(
         key: widget.scrollKey,
-        padding: policy.gridPadding(const EdgeInsets.all(12)),
+        padding: policy.gridPadding(posterGridInsets),
         gridDelegate: policy.posterGridDelegate(
-          fallbackMaxCrossAxisExtent: 300,
+          fallbackMaxCrossAxisExtent: posterGridExtent,
           fallbackChildAspectRatio: posterAspectRatio,
         ),
         itemCount: collection.groups.length,
@@ -262,6 +268,7 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
           return ImmersiveMediaCard(
             key: ValueKey<String>(group.stableKey),
             cover: _mediaPoster(context, group, data, decodeSize),
+            posterSummary: _posterSummary(group, data, card),
             title: card?.isCollection == true
                 ? card!.seriesTitle
                 : card?.isEpisode == true
@@ -280,6 +287,19 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
                       ].join(' · '),
             capabilities: capabilities ?? detectAppPlatform(),
             badges: _badges(group, data),
+            watchProgress: multiple || card?.isCollection == true
+                ? null
+                : posterWatchProgress(
+                    widget.watchStates,
+                    group.videos.map((video) => (
+                          key: mediaWatchKey(
+                            sourceId: card?.first.source.id ?? sourceId,
+                            remoteId:
+                                video.id.isEmpty ? video.remotePath : video.id,
+                          ),
+                          modified: video.modifiedAt,
+                        )),
+                  ),
             technicalBadges: multiple || card?.isCollection == true
                 ? const []
                 : info?.sample != null
@@ -293,6 +313,36 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
           );
         },
       ),
+    );
+  }
+
+  MediaPosterSummary _posterSummary(CloudResourceMediaGroup group,
+      CloudResourceCardViewData data, CloudWallCard? card) {
+    if (card != null && card.isCollection) {
+      return MediaPosterSummary(
+          description: '${card.seasonCount} 季 · ${card.episodeCount} 集');
+    }
+    final multiple = card != null && card.versionCount > 1;
+    final episode = card?.isEpisode == true
+        ? group.displayEpisodeNumber(group.anchor)
+        : null;
+    final summary = data.posterSummary;
+    // 合并卡不借用某一版本的评分或封装格式，分集卡也不显示整季的集数。
+    return MediaPosterSummary(
+      seasonNumber: group.isSeries
+          ? group.displaySeasonNumber ?? summary?.seasonNumber
+          : null,
+      description: [
+        if (episode != null)
+          '第 $episode 集'
+        else if (group.isSeries)
+          '${group.uniqueEpisodeCount} 集'
+        else if (!multiple && summary != null)
+          summary.description,
+        if (multiple) '${card.versionCount} 个版本',
+      ].join(' · '),
+      rating: multiple ? null : summary?.rating,
+      format: multiple ? null : summary?.format,
     );
   }
 
@@ -351,12 +401,8 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
         tooltip: '资源操作',
         padding: EdgeInsets.zero,
         iconSize: 16,
-        style: IconButton.styleFrom(
-          minimumSize: const Size.square(32),
-          maximumSize: const Size.square(32),
-          padding: EdgeInsets.zero,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
+        style: DesktopControls.posterMenuStyle(context),
+        popUpAnimationStyle: AppMotion.menuAnimation(context),
         icon: const Icon(Icons.more_vert),
         onSelected: (action) {
           switch (action) {

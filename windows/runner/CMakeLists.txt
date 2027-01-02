@@ -37,7 +37,7 @@ add_executable(kanyingyin_fullscreen_tests EXCLUDE_FROM_ALL
 apply_standard_settings(kanyingyin_fullscreen_tests)
 target_compile_options(kanyingyin_fullscreen_tests PRIVATE /utf-8)
 target_compile_definitions(kanyingyin_fullscreen_tests PRIVATE "NOMINMAX")
-target_link_libraries(kanyingyin_fullscreen_tests PRIVATE user32.lib dwmapi.lib)
+target_link_libraries(kanyingyin_fullscreen_tests PRIVATE user32.lib)
 set_target_properties(kanyingyin_fullscreen_tests PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
 )

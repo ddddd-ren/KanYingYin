@@ -64,6 +64,7 @@ class PlaybackInitParams {
   final String? coverUrl;
   final String? mediaTitle;
   final String? subtitlePath;
+  final String? subtitleSearchRoot;
   final CloudSubtitleSession? cloudSubtitles;
   final String? subtitleDisplayName;
   final String? subtitleStorageKey;
@@ -93,6 +94,7 @@ class PlaybackInitParams {
     this.coverUrl,
     this.mediaTitle,
     this.subtitlePath,
+    this.subtitleSearchRoot,
     this.cloudSubtitles,
     this.subtitleDisplayName,
     this.subtitleStorageKey,
@@ -123,6 +125,7 @@ class PlaybackInitParams {
         coverUrl: coverUrl,
         mediaTitle: mediaTitle,
         subtitlePath: subtitlePath,
+        subtitleSearchRoot: subtitleSearchRoot,
         cloudSubtitles: cloudSubtitles,
         subtitleDisplayName: subtitleDisplayName,
         subtitleStorageKey: subtitleStorageKey,
@@ -158,6 +161,7 @@ class PlaybackInitParams {
         coverUrl: coverUrl,
         mediaTitle: mediaTitle,
         subtitlePath: subtitlePath,
+        subtitleSearchRoot: subtitleSearchRoot,
         cloudSubtitles: cloudSubtitles,
         subtitleDisplayName: subtitleDisplayName,
         subtitleStorageKey: subtitleStorageKey,
@@ -196,6 +200,8 @@ PlaybackInitParams mergeRefreshedCloudPlayback({
       mediaTitle: refreshed.mediaTitle,
       cloudSubtitles: refreshed.cloudSubtitles ?? previous.cloudSubtitles,
       subtitlePath: refreshed.subtitlePath ?? previous.subtitlePath,
+      subtitleSearchRoot:
+          refreshed.subtitleSearchRoot ?? previous.subtitleSearchRoot,
       subtitleDisplayName:
           refreshed.subtitleDisplayName ?? previous.subtitleDisplayName,
       subtitleStorageKey:

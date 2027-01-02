@@ -10,12 +10,13 @@ class WindowUtils {
 
   static Future<void> _transition(String method) async {
     const platform = MethodChannel('com.kanyingyin.player/intent');
-    final report =
-        await platform.invokeMethod<Object?>(method, liveFullscreen.value);
-    if (report is String && report.startsWith('Fullscreen ')) {
-      lastFullscreenReport.value = report;
-      AppLogger().i(report);
-    }
+    final timer = Stopwatch()..start();
+    await platform.invokeMethod<void>(method);
+    timer.stop();
+    final action = method == 'enterFullscreen' ? '进入全屏' : '退出全屏';
+    final report = 'Fullscreen $action · 窗口切换 ${timer.elapsedMilliseconds} ms';
+    lastFullscreenReport.value = report;
+    AppLogger().i(report);
   }
 
   static const AndroidSystemService _androidSystem = AndroidSystemService();

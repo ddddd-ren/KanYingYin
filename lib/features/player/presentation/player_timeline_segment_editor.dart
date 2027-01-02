@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/features/player/application/player_chapter.dart';
 import 'package:kanyingyin/features/player/application/player_timeline_segments.dart';
 

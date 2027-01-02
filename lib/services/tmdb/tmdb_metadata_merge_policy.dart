@@ -28,7 +28,14 @@ class TmdbMetadataMergePolicy {
       for (final season in existing?.seasons ?? const <TmdbSeasonMetadata>[])
         season.seasonNumber: season,
     };
-    final catalog = fetched.seasons.isEmpty ? previous.values : fetched.seasons;
+    // 目录为空时保留真实的旧资料，但不复活已经从新目录移除的空白重试占位季。
+    final catalog = fetched.seasons.isEmpty
+        ? previous.values.where((season) =>
+            !season.needsRetry ||
+            season.id > 0 ||
+            season.episodeCount > 0 ||
+            season.episodes.isNotEmpty)
+        : fetched.seasons;
     final resolvedSeasons = <TmdbSeasonMetadata>[
       if (fetched.mediaType == TmdbMediaType.tv)
         for (final season in catalog)

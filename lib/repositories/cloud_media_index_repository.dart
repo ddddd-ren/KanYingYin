@@ -1,6 +1,7 @@
 import 'package:kanyingyin/modules/cloud/cloud_file_entry.dart';
 import 'package:kanyingyin/modules/cloud/cloud_media_index_item.dart';
 import 'package:kanyingyin/modules/media/media_name_analysis.dart';
+import 'package:kanyingyin/repositories/cloud_match_write.dart';
 import 'package:kanyingyin/services/cloud/cloud_remote_ref.dart';
 import 'package:kanyingyin/utils/storage.dart';
 import 'package:kanyingyin/utils/library_performance_trace.dart';
@@ -223,6 +224,8 @@ class CloudMediaIndexRepository {
     Map<String, List<CloudFileEntry>> directoryEntries,
     List<String> indexedRoots, {
     List<CloudMediaIndexItem>? scanBaseline,
+    Future<Map<String, CloudMediaIndexItem>?> Function(
+        List<CloudMediaIndexItem> merged)? resolveScanMatches,
   }) =>
       _lock.synchronized(() async {
         final data = await _storage.read();
@@ -238,7 +241,7 @@ class CloudMediaIndexRepository {
             final old = before[key];
             if (old == null ||
                 item.hasSavedMatch ||
-                !_sameIndexValue(_itemToJson(old), _itemToJson(item))) {
+                !sameItem(old, item)) {
               concurrent[key] = item;
             }
           }
@@ -250,9 +253,29 @@ class CloudMediaIndexRepository {
             if (raw['sourceId'] != sourceId) retainedItems.add(raw);
           }
         }
-        for (final file in items) {
-          final newer = concurrent[(file.remoteId, file.remotePath)];
-          retainedItems.add(_itemToJson(newer?.withScannedFile(file) ?? file));
+        final merged = concurrent.isEmpty
+            ? items
+            : [
+                for (final file in items)
+                  concurrent[(file.remoteId, file.remotePath)]
+                          ?.withScannedFile(file) ??
+                      file,
+              ];
+        // 新文件的映射依赖其他文件。持锁合并最新人工结果后才能判断，避免沿用已撤销的联动。
+        final matches = await resolveScanMatches?.call(List.unmodifiable(merged));
+        // 查询本地规则期间用户仍可取消扫描，空结果表示整批不写入。
+        if (resolveScanMatches != null && matches == null) return;
+        for (final file in merged) {
+          final next = matches?[file.remotePath] ?? file;
+          if (next.sourceId != file.sourceId ||
+              next.remoteId != file.remoteId ||
+              next.remotePath != file.remotePath) {
+            throw StateError('扫描匹配不能改变网盘文件身份');
+          }
+          retainedItems.add(_itemToJson(
+              concurrent.containsKey((file.remoteId, file.remotePath))
+                  ? file
+                  : next));
         }
         final retainedFingerprints = <String, Object?>{};
         final rawFingerprints = data['fingerprints'];
@@ -315,6 +338,7 @@ class CloudMediaIndexRepository {
     List<CloudMediaIndexItem> Function(List<CloudMediaIndexItem> items)
         update, {
     Future<void> Function()? beforeWrite,
+    Future<void> Function(Future<void> Function() commit)? transaction,
   }) =>
       _lock.synchronized(() async {
         final data = await _storage.read();
@@ -355,34 +379,34 @@ class CloudMediaIndexRepository {
           }
           final position = positions[i];
           final encoded = _itemToJson(next);
-          if (!_sameIndexValue(items[position], encoded)) {
+          if (!sameCloudValue(items[position], encoded)) {
             items[position] = encoded;
             changed = true;
           }
         }
         if (beforeWrite != null) await beforeWrite();
         // 调用方用命中数确认匹配成功。即使没有写入，也保留原返回语义。
-        if (changed) {
-          await _storage.write(<String, Object?>{...data, 'items': items});
+        Future<void> commit() async {
+          if (!changed) return;
+          await writeCloudMatch(
+            read: _storage.read,
+            write: _storage.write,
+            original: data,
+            updated: <String, Object?>{...data, 'items': items},
+            commit: transaction == null ? null : () async {},
+          );
+        }
+        if (transaction == null) {
+          await commit();
+        } else {
+          await transaction(commit);
         }
         return selected.length;
       });
 
-  // Hive 读出的嵌套列表和映射不保证与新对象同一实例。
-  static bool _sameIndexValue(Object? left, Object? right) {
-    if (left == right) return true;
-    if (left is List && right is List && left.length == right.length) {
-      for (var i = 0; i < left.length; i++) {
-        if (!_sameIndexValue(left[i], right[i])) return false;
-      }
-      return true;
-    }
-    if (left is Map && right is Map && left.length == right.length) {
-      return right.keys.every((key) =>
-          left.containsKey(key) && _sameIndexValue(left[key], right[key]));
-    }
-    return false;
-  }
+  static bool sameItem(CloudMediaIndexItem first, CloudMediaIndexItem second) =>
+      identical(first, second) ||
+      sameCloudValue(_itemToJson(first), _itemToJson(second));
 
   static CloudMediaIndexItem _itemFromJson(Map<String, Object?> json) {
     String requiredString(String key) {
@@ -413,6 +437,7 @@ class CloudMediaIndexRepository {
           json['episodeNumber'] is int ? json['episodeNumber'] as int : null,
       absoluteEpisodeNumber: json['absoluteEpisodeNumber'] as int?,
       manualEpisodeOverride: json['manualEpisodeOverride'] == true,
+      episodeLinkExcluded: json['episodeLinkExcluded'] == true,
       episodeMatchPending: json['episodeMatchPending'] == true,
       mediaType: CloudMediaType.values.firstWhere(
         (value) => value.name == json['mediaType'],
@@ -474,6 +499,7 @@ class CloudMediaIndexRepository {
         if (item.absoluteEpisodeNumber != null)
           'absoluteEpisodeNumber': item.absoluteEpisodeNumber,
         if (item.manualEpisodeOverride) 'manualEpisodeOverride': true,
+        if (item.episodeLinkExcluded) 'episodeLinkExcluded': true,
         if (item.episodeMatchPending) 'episodeMatchPending': true,
         'mediaType': item.mediaType.name,
         'subtitlePaths': item.subtitlePaths,

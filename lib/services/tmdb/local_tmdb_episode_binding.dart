@@ -103,6 +103,7 @@ class LocalTmdbEpisodeBinding {
     for (final item in items) {
       final metadata = item.tmdb;
       if (metadata == null ||
+          item.episodeLinkDisabled ||
           metadata.mediaType != TmdbMediaType.tv ||
           metadata.id <= 0 ||
           item.effectiveTmdbIdentity != 'tv:${metadata.id}' ||
@@ -209,7 +210,12 @@ class LocalTmdbEpisodeBinding {
         scopeKey.$3.isNotEmpty &&
         anchors.every((item) => scope(item) == scopeKey)) {
       for (final item in siblings) {
-        if (anchorIds.contains(item.id) || scope(item) != scopeKey) continue;
+        if (anchorIds.contains(item.id) ||
+            item.episodeLinkDisabled ||
+            anchors.any((a) => a.episodeLinkDisabled) ||
+            scope(item) != scopeKey) {
+          continue;
+        }
         final existing = item.effectiveTmdbIdentity;
         if (existing != null && existing != identity) {
           candidates.clear();

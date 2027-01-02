@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -12,6 +13,41 @@ void main() {
     baseUrl: 'https://llm.example.com/v1',
     model: 'vision-model',
   );
+
+  testWidgets('模型服务挂起时十秒取消 HTTP 请求，界面只收到中文超时提示', (tester) async {
+    final adapter = _SilentAdapter();
+    final client =
+        TmdbVisionModelClient(dio: Dio()..httpClientAdapter = adapter);
+    final task = expectLater(
+      client.identify(
+          config: configured, apiKey: 'test', fileName: '待识别.mkv', frames: []),
+      throwsA(isA<TmdbVisionException>()
+          .having((error) => error.message, '提示', 'AI 请求超时，请稍后重试')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 10));
+    expect(adapter.cancelled, isTrue);
+    await task;
+    expect(TmdbVisionModelClient.activity.value, 'AI 请求超时，请稍后重试');
+  });
+
+  test('AI 连接失败不暴露底层错误类型或请求内容', () async {
+    final dio = Dio();
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      handler.reject(DioException(
+          requestOptions: options,
+          type: DioExceptionType.connectionError,
+          message: 'private'));
+    }));
+    final client = TmdbVisionModelClient(dio: dio);
+    await expectLater(
+      client.identify(
+          config: configured, apiKey: 'test', fileName: '待识别.mkv', frames: []),
+      throwsA(isA<TmdbVisionException>()
+          .having((error) => error.message, '提示', 'AI 服务连接失败，请检查网络或服务地址')),
+    );
+    expect(TmdbVisionModelClient.activity.value, 'AI 服务连接失败，请检查网络或服务地址');
+  });
 
   for (final status in [401, 404, 429]) {
     test('HTTP $status 展示安全错误且不回显服务正文', () async {
@@ -316,6 +352,21 @@ void main() {
       hasLength(1),
     );
   });
+}
+
+class _SilentAdapter implements HttpClientAdapter {
+  bool cancelled = false;
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    await cancelFuture;
+    cancelled = true;
+    throw DioException(requestOptions: options, type: DioExceptionType.cancel);
+  }
+
+  @override
+  void close({bool force = false}) {}
 }
 
 class _CaptureAdapter implements HttpClientAdapter {

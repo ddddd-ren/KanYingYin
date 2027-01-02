@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kanyingyin/bean/appbar/sys_app_bar.dart';
 import 'package:kanyingyin/bean/dialog/dialog_helper.dart';
@@ -46,8 +46,9 @@ class _MyPageState extends State<MyPage> {
         onBackPressed(context);
       },
       child: Scaffold(
-        appBar: const SysAppBar(
-          title: Text('设置'),
+        appBar: SysAppBar(
+          title: Text('设置', style: Theme.of(context).textTheme.headlineSmall),
+          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
           needTopOffset: false,
           showDesktopWindowControls: false,
         ),
@@ -147,7 +148,7 @@ class SettingsHubContent extends StatelessWidget {
               onPressed: (_) => onOpenPath('/settings/theme'),
               leading: const Icon(Icons.palette_outlined),
               title: text('外观设置'),
-              description: text('管理主题、字体、OLED 与屏幕刷新率'),
+              description: text('调整配色、字体、OLED 与桌面标题栏'),
             ),
             KSettingsTile<void>.navigation(
               onPressed: (_) => onOpenPath('/settings/interface'),

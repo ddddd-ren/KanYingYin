@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
+import 'package:kanyingyin/features/library/application/media_poster_summary.dart';
 import 'package:kanyingyin/features/library/application/media_technical_badges.dart';
 import 'package:kanyingyin/features/library/application/media_library_classification.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
@@ -13,6 +14,7 @@ class UnifiedMediaCardInfo {
     required this.title,
     required this.subtitle,
     required this.details,
+    required this.posterSummary,
     required List<ImmersiveMediaCardBadge> badges,
     required List<MediaTechnicalBadge> technicalBadges,
   })  : badges = List<ImmersiveMediaCardBadge>.unmodifiable(badges),
@@ -22,6 +24,7 @@ class UnifiedMediaCardInfo {
   final String title;
   final String subtitle;
   final String details;
+  final MediaPosterSummary posterSummary;
   final List<ImmersiveMediaCardBadge> badges;
   final List<MediaTechnicalBadge> technicalBadges;
 }
@@ -125,6 +128,7 @@ class UnifiedMediaCardInfoBuilder {
     );
     return UnifiedMediaCardInfo(
       title: series.title,
+      posterSummary: MediaPosterSummary.forSeries(series),
       subtitle: subtitle,
       details: details,
       badges: badges,
@@ -186,7 +190,7 @@ class UnifiedMediaCardInfoBuilder {
     );
     final badges = info.badges
         .map(
-          (badge) => badge.label == '已刮削'
+          (badge) => badge.icon == Icons.image_search_outlined
               ? ImmersiveMediaCardBadge(
                   icon: badge.icon,
                   label: scrapeLabel,
@@ -197,6 +201,7 @@ class UnifiedMediaCardInfoBuilder {
         .toList(growable: false);
     return UnifiedMediaCardInfo(
       title: info.title,
+      posterSummary: info.posterSummary,
       subtitle: info.subtitle,
       details: info.details,
       badges: badges,

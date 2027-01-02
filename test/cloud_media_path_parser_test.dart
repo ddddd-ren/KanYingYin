@@ -4,6 +4,19 @@ import 'package:kanyingyin/services/cloud/cloud_media_path_parser.dart';
 void main() {
   final parser = CloudMediaPathParser();
 
+  test('独立第零集只保留文件中明确的季号，不推定常规剧集身份', () {
+    for (final path in [
+      '/来自其他目录/规则标题 S02E00.mkv',
+      '/来自其他目录/规则标题.S０２E００.1080p.mkv',
+    ]) {
+      final match = parser.parse(path);
+      expect(match.seasonNumber, 2, reason: path);
+      expect(match.episodeNumber, isNull, reason: path);
+      expect(match.isEpisode, isFalse, reason: path);
+    }
+    expect(parser.parse('/来自其他目录/规则标题 E00.mkv').seasonNumber, isNull);
+  });
+
   test('合季目录不能覆盖文件季号或把裸集号固定到某一季', () {
     for (final folder in ['作品 S01-S02', '作品 第一季+第二季', '作品 Season 1 & Season 2']) {
       for (final season in [1, 2]) {

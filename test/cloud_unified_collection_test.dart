@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:flutter/gestures.dart'
     show kSecondaryMouseButton, PointerDeviceKind;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/features/library/application/media_card_info.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state_repository.dart';
@@ -51,11 +51,13 @@ const _movie = '云海.2025.2160p.HDR.mkv';
 
 class _Settings extends Fake implements TypedSettings {
   final data = <String, Object?>{};
+  bool failWrites = false;
   @override
   Object? readRaw(String key, {Object? defaultValue}) =>
       data[key] ?? defaultValue;
   @override
   Future<void> write<T>(String key, T value) async {
+    if (failWrites) throw StateError('测试写入失败');
     data[key] = value;
   }
 }
@@ -274,6 +276,35 @@ void main() {
   Finder sheetTiles() => find.descendant(
       of: find.byKey(sheetKey), matching: find.byType(ListTile));
 
+  testWidgets('显示方式或合并设置保存失败时恢复原选择并给出重试提示', (tester) async {
+    final lib = _Library(first: '云海.S03E01.mkv', second: '云海.S04E01.mkv');
+    await lib.prepare(match: true, series: true);
+    await lib.show(tester);
+    lib.settings.failWrites = true;
+    final mode = find.byKey(const ValueKey('cloud-display-mode'));
+    await tester.tap(mode);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('cloud-display-collection')));
+    await tester.pumpAndSettle();
+    expect(find.text('显示方式保存失败，已恢复原设置，请重试'), findsOneWidget);
+    expect(find.byType(ImmersiveMediaCard), findsNWidgets(2));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('更多网盘操作'));
+    await tester.pumpAndSettle();
+    final merge = find.ancestor(
+        of: find.text('合并相同作品'),
+        matching:
+            find.byWidgetPredicate((widget) => widget is CheckedPopupMenuItem));
+    await tester.tap(merge);
+    await tester.pumpAndSettle();
+    expect(find.text('合并设置保存失败，已恢复原设置，请重试'), findsOneWidget);
+    await tester.tap(find.byTooltip('更多网盘操作'));
+    await tester.pumpAndSettle();
+    expect((tester.widget(merge) as CheckedPopupMenuItem).checked, isTrue);
+    expect([lib.a.reads, lib.b.reads], [1, 1]);
+  });
+
   testWidgets('Windows 启动恢复各盘完整索引，不逐盘重扫，手动刷新仍能发现新片', (tester) async {
     final lib = _Library();
     await lib.prepare();
@@ -297,7 +328,8 @@ void main() {
     await lib.prepare();
     await lib.index.replaceSource(
         'a', const [], const {}, const {'/电影': []}, const ['/电影']);
-    await CloudMediaIndexer(repository: lib.index).scan(source: _b, client: lib.b);
+    await CloudMediaIndexer(repository: lib.index)
+        .scan(source: _b, client: lib.b);
     lib.b.root = '/新目录';
     await lib.sources.save(_b.copyWith(rootPaths: [lib.b.root]));
     await lib.show(tester);
@@ -319,15 +351,64 @@ void main() {
         isDirectory: true);
     await lib.index.replaceSource('a', const [], const {}, const {
       '/电影': [child]
-    }, const ['/电影']);
+    }, const [
+      '/电影'
+    ]);
     await lib.show(tester);
     expect([lib.a.reads, lib.b.reads], [1, 1]);
     expect(lib.controller.ownerForSource('a')!.entries, hasLength(1));
   });
 
+  testWidgets('海报进入三版本选集，切换高亮、读取信息、记忆和播放对应同一版本', (tester) async {
+    final lib = _Library(first: '云海.S01E01.1080p.mkv', second: '云海.S02E01.mkv');
+    lib.a.additionalEpisodes = ['云海.S01E01.2160p.mkv', '云海.S01E01.576p.mkv'];
+    await lib.prepare(match: true, series: true);
+    await lib.show(tester);
+    final card = find.byType(ImmersiveMediaCard).first;
+    final chips = find.descendant(
+        of: find.byKey(sheetKey), matching: find.byType(ChoiceChip));
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    expect(chips, findsNWidgets(3));
+    expect(find.text('记住此版本'), findsOneWidget);
+    expect(find.text('读取媒体信息'), findsOneWidget);
+    for (var i = 0; i < 3; i++) {
+      final chip = tester.widget<ChoiceChip>(chips.at(i));
+      expect((chip.label as Text).data, startsWith('版本 ${i + 1} · '));
+      expect(chip.selected, i == 0);
+    }
+    for (final index in [1, 2]) {
+      await tester.ensureVisible(chips.at(index));
+      await tester.tap(chips.at(index));
+      await tester.pumpAndSettle();
+      final selected = tester.widget<ChoiceChip>(chips.at(index));
+      expect(selected.selected, isTrue);
+      expect(
+          tester.widgetList<ChoiceChip>(chips).where((chip) => chip.selected),
+          hasLength(1));
+      final label = (selected.label as Text).data!;
+      final resolution = RegExp(r'(2160|576)P').firstMatch(label)!.group(1)!;
+      final file = '云海.S01E01.${resolution}p.mkv';
+      await tester.tap(find.text('读取媒体信息'));
+      await tester.pumpAndSettle();
+      expect(lib.probe.targets.last.remoteId, file);
+      await tester.ensureVisible(sheetTiles().first);
+      await tester.tap(sheetTiles().first);
+      await tester.pumpAndSettle();
+      expect(lib.plays.last.targets.first.remoteId, file);
+      expect(lib.plays.last.selectedStableId, contains(file));
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChoiceChip>(chips.at(index)).selected, isTrue);
+    }
+    expect(lib.plays, hasLength(2));
+    expect(lib.probe.targets.map((target) => target.remoteId).toSet(),
+        hasLength(2));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('单盘多版本直接选集，读取所选版本并记住共享补集的播放列表', (tester) async {
-    final lib = _Library(
-        first: '云海.S01E01.1080p.mkv', second: '云海.S02E01.mkv');
+    final lib = _Library(first: '云海.S01E01.1080p.mkv', second: '云海.S02E01.mkv');
     lib.a.additionalEpisodes = ['云海.S01E01.2160p.mkv'];
     await lib.prepare(match: true, series: true);
     await lib.show(tester);
@@ -367,8 +448,8 @@ void main() {
   });
 
   testWidgets('跨盘多版本只选一次，切换来源和记忆均按所选季度版本播放', (tester) async {
-    final lib = _Library(
-        first: '云海.S01E01.1080p.mkv', second: '云海.S01E01.1080p.mkv');
+    final lib =
+        _Library(first: '云海.S01E01.1080p.mkv', second: '云海.S01E01.1080p.mkv');
     lib.b.additionalEpisodes = ['云海.S01E01.2160p.mkv'];
     await lib.prepare(match: true, series: true);
     await lib.show(tester);
@@ -382,8 +463,10 @@ void main() {
     await tester.tap(find.text('确认播放'));
     await tester.pumpAndSettle();
     expect(find.byKey(sheetKey), findsOneWidget);
-    expect(find.descendant(of: find.byKey(sheetKey),
-        matching: find.byType(ChoiceChip)), findsNothing);
+    expect(
+        find.descendant(
+            of: find.byKey(sheetKey), matching: find.byType(ChoiceChip)),
+        findsNothing);
     expect(sheetTiles(), findsNWidgets(2));
     expect(find.textContaining('家庭账号 · 版本 2'), findsOneWidget);
     await tester.tap(find.text('更换来源或版本'));
@@ -412,8 +495,8 @@ void main() {
   });
 
   testWidgets('选集时所选版本被移除，切换来源只会列出刷新后的候选', (tester) async {
-    final lib = _Library(
-        first: '云海.S01E01.1080p.mkv', second: '云海.S01E01.1080p.mkv');
+    final lib =
+        _Library(first: '云海.S01E01.1080p.mkv', second: '云海.S01E01.1080p.mkv');
     lib.b.additionalEpisodes = ['云海.S01E01.2160p.mkv'];
     await lib.prepare(match: true, series: true);
     await lib.show(tester);
@@ -1029,8 +1112,8 @@ void main() {
     expect(peer.scanning, isFalse);
     expect([lib.a.reads, lib.b.reads], [1, 2]);
     expect(peer.entries.single.name, _movie);
-    expect((await lib.index.snapshot('b')).items.single.remotePath,
-        '/电影/$_movie');
+    expect(
+        (await lib.index.snapshot('b')).items.single.remotePath, '/电影/$_movie');
   });
 
   testWidgets('滚动位置随网盘筛选恢复，排序和刷新指定网盘互相独立', (tester) async {

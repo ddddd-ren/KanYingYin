@@ -1087,6 +1087,27 @@ void main() {
       fixture.controller.dispose();
     });
 
+    test('OpenList 缺少媒体根目录时直接引导编辑来源，不发扫描或刮削请求', () async {
+      final fixture = await _Fixture.create(
+        sources: const [
+          CloudSource(
+            id: 'empty-openlist',
+            type: CloudSourceType.openList,
+            name: '家庭网盘',
+            baseUrl: 'https://drive.example.invalid',
+            rootPaths: [],
+          ),
+        ],
+        clients: {},
+      );
+      addTearDown(fixture.controller.dispose);
+      await fixture.load();
+      expect(fixture.controller.scanning, isFalse);
+      expect(fixture.controller.scanRecoveryLabel, '编辑来源');
+      expect(fixture.controller.errorMessage, contains('选择视频所在目录并保存'));
+      expect(fixture.controller.errorMessage, isNot(contains('TMDB')));
+    });
+
     test('只显示已启用来源且递归扫描配置根目录', () async {
       final fixture = await _Fixture.create(
         sources: const <CloudSource>[

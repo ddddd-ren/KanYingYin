@@ -5,9 +5,68 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_client.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_scrape_cache.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_engine.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
+import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 
 void main() {
+  test('本地和网盘并发检索同一剧名，共用客户端时搜索、别名和详情各请求一次', () async {
+    final paths = <String>[];
+    final adapter = _HostAdapter((request) {
+      final path = request.uri.path;
+      paths.add(path);
+      if (path.endsWith('/search/tv')) {
+        return _jsonResponse('{"results":[{"id":42,"name":"假面骑士"}]}');
+      }
+      if (path.endsWith('/tv/42/alternative_titles')) {
+        return _jsonResponse('{"results":[{"title":"Kamen Rider Black RX"}]}');
+      }
+      if (path.endsWith('/tv/42')) {
+        return _jsonResponse('{"id":42,"name":"假面骑士"}');
+      }
+      throw StateError('出现计划外请求');
+    });
+    final cache = TmdbScrapeCache();
+    final registry = TmdbClientContextRegistry(
+      cacheFactory: (_) => cache,
+      clientFactory: (key) => TmdbClient(
+        apiKey: key,
+        dio: Dio()..httpClientAdapter = adapter,
+        cache: cache,
+      ),
+    );
+    final options =
+        const TmdbScrapeOptions.defaults().copyWith(language: 'en-US');
+    final results = await Future.wait([
+      for (final (source, title) in [
+        ('local', 'Kamen Rider Black RX'),
+        ('cloud', 'kamen  rider Black RX'),
+      ])
+        () async {
+          final context = registry.contextFor('key');
+          final engine =
+              TmdbScrapeEngine(client: context.client, cache: context.cache);
+          final search = await engine.search(
+            TmdbScrapeSubject(
+              stableKey: source,
+              titleCandidates: [title],
+              episodeNumbers: const {1, 47},
+            ),
+            options,
+          );
+          expect(search.ranked.shouldAutoMatch, isTrue);
+          return engine.details(
+              search.ranked.best!.metadata.id, TmdbMediaType.tv,
+              language: options.language);
+        }(),
+    ]);
+    expect(results.map((result) => result.id), [42, 42]);
+    expect(paths.map((path) => path.replaceFirst('/3/', '/')),
+        ['/search/tv', '/tv/42/alternative_titles', '/tv/42']);
+    expect(cache.inFlightCount, 0);
+  });
+
   test('分页搜索保留页码、总页数和候选热度字段', () async {
     final adapter = _CapabilitiesAdapter();
     final dio = Dio()..httpClientAdapter = adapter;

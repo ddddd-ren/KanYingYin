@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 
 /// 骨架屏加载组件，提供平滑的Shimmer动画效果
 /// 适用场景：媒体库加载、海报刮削、TMDB匹配

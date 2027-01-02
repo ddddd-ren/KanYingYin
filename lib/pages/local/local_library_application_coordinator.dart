@@ -81,6 +81,18 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     if (requestId != _derivedRequestId) return;
     unawaited(refreshSourceAvailability());
     unawaited(reloadCloudLibraryIndex());
+    try {
+      final repaired = await const LocalEpisodeRecognition().repair(
+        _mediaIndexRepository,
+        customTitle: _seriesTitleOverrideRepository.getForDirectory,
+        cancelled: () => requestId != _derivedRequestId,
+      );
+      if (requestId != _derivedRequestId) return;
+      if (repaired > 0) runInAction(_reloadLocalLibraryIndexSafe);
+    } on Object catch (error, stackTrace) {
+      AppLogger().w('媒体库剧集整理暂未完成，将在下次加载时重试',
+          error: error, stackTrace: stackTrace);
+    }
     if (cachedLocalLibraryItems.any(
         (item) => item.location.isFile && !item.hasCurrentDerivedMetadata)) {
       await _refreshLocalLibraryDerivedMetadataSafe(requestId);
@@ -771,6 +783,9 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     required bool applyTitleOverrides,
   }) {
     final parser = LocalEpisodeParser();
+    final entries = parser.directoryAnalyzer.analyze(
+      indexedItems.where((item) => item.location.isFile).map((item) => item.path),
+    );
     final byDirectory = <String, List<LocalFileItem>>{};
     for (final item in indexedItems) {
       byDirectory.putIfAbsent(item.parentLocation.stableId, () => []).add(
@@ -784,7 +799,7 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
               episodeInfo: item.episodeSection != null
                   ? item.displayEpisodeInfo
                   : item.location.isFile
-                      ? parser.parse(item.path)
+                      ? parser.fromEntry(entries[item.path]!)
                       : item.episodeInfo,
               seriesTitleOverride: applyTitleOverrides
                   ? _seriesTitleOverrideRepository
@@ -1703,6 +1718,15 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
   ManualEpisodeMatchController manualEpisodeMatchControllerForPaths({
     required Iterable<String> paths,
     required TmdbMetadata selectedSeries,
+  }) => manualEpisodeMatchSessionForPaths(
+        paths: paths, selectedSeries: selectedSeries).controller;
+
+  ({
+    ManualEpisodeMatchController controller,
+    Map<String, LocalMediaIndexItem> snapshot,
+  }) manualEpisodeMatchSessionForPaths({
+    required Iterable<String> paths,
+    required TmdbMetadata selectedSeries,
   }) {
     final apiKey = _tmdbApiKey;
     if (apiKey.isEmpty) {
@@ -1711,19 +1735,39 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     if (selectedSeries.mediaType != TmdbMediaType.tv) {
       throw StateError('剧集匹配只支持 TMDB 电视剧');
     }
-    final ids = paths.map(LocalMediaIndexItem.normalizePath).toSet();
+    final selectedPaths = paths.toSet();
+    final ids = selectedPaths.map(LocalMediaIndexItem.normalizePath).toSet();
     final indexedById = <String, LocalMediaIndexItem>{
-      for (final item in _mediaIndexRepository.getAll()) item.id: item,
       for (final item in localLibraryItems) item.id: item,
+      for (final item in _mediaIndexRepository.getAll()) item.id: item,
     };
+    for (final item in indexedById.values) {
+      if (item.location.isDocument && selectedPaths.contains(item.path)) {
+        ids.remove(LocalMediaIndexItem.normalizePath(item.path));
+        ids.add(item.id);
+      }
+    }
     final selectedItems = indexedById.values
         .where((item) => ids.contains(item.id))
         .toList(growable: false);
     if (selectedItems.length != ids.length) {
       throw StateError('请先扫描媒体库，再进行剧集匹配');
     }
+    final directories = selectedItems.map((item) =>
+        (item.sourceLocation.stableId, item.parentLocation.stableId)).toSet();
+    final related = const EpisodeLinkPlanner().relatedIds(
+      selectedIds: ids,
+      items: indexedById.values.where((item) => directories.contains(
+        (item.sourceLocation.stableId, item.parentLocation.stableId),
+      )).map(LocalEpisodeRecognition.matchItem),
+    );
+    final snapshot = {
+      for (final item in selectedItems) item.id: item,
+      for (final item in indexedById.values)
+        if (related.contains(item.id)) item.id: item,
+    };
     const preMatcher = ManualEpisodePreMatcher();
-    final matchItems = selectedItems.map((item) {
+    final matchItems = snapshot.values.map((item) {
       final parentName = p.basename(item.parentPath);
       final automatic = preMatcher.match(
         originalName: item.name,
@@ -1731,18 +1775,20 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
         grandParentName: p.basename(p.dirname(item.parentPath)),
         expectedSeriesName: item.seriesName,
       );
+      final input = LocalEpisodeRecognition.matchItem(item);
       return ManualEpisodeMatchItem(
         resourceId: item.id,
+        sourceId: input.sourceId,
         originalName: item.name,
-        originalPath: item.episodeSourcePath,
+        originalPath: input.originalPath,
         seriesKey: item.seriesName,
-        tmdbId: item.tmdb?.id,
+        tmdbId: input.tmdbId,
         parentName: parentName,
         existingSeasonNumber: item.seasonNumber,
         existingEpisodeNumber: item.episodeNumber,
-        automaticSeasonNumber: automatic?.seasonNumber,
-        automaticEpisodeNumber: automatic?.episodeNumber,
-        manualOverride: item.manualOverride,
+        automaticSeasonNumber: automatic?.seasonNumber ?? item.seasonNumber,
+        automaticEpisodeNumber: automatic?.episodeNumber ?? item.episodeNumber,
+        manualOverride: input.manualOverride,
       );
     }).toList(growable: false);
     final client = _tmdbClientContextRegistry.contextFor(apiKey).client;
@@ -1750,9 +1796,10 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       throw StateError('当前 TMDB 客户端不支持季度详情');
     }
     final capabilities = client as ITmdbClientCapabilities;
-    return ManualEpisodeMatchController(
+    final controller = ManualEpisodeMatchController(
       selectedSeries: selectedSeries,
       items: matchItems,
+      requestedIds: ids,
       loadDetails: (id, mediaType, language) =>
           _tmdbScrapeService.loadEpisodeCatalog(
         apiKey: apiKey,
@@ -1766,23 +1813,46 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
         language: language,
       ),
     );
+    return (controller: controller, snapshot: snapshot);
   }
 
-  Future<void> saveManualEpisodeAssignments({
+  Future<LocalEpisodeMatchOutcome> saveManualEpisodeAssignments({
     required Iterable<String> paths,
     required List<ManualEpisodeAssignment> assignments,
     required TmdbMetadata metadata,
     required int selectedSeasonNumber,
     String? seriesNameOverride,
+    Map<String, LocalMediaIndexItem>? snapshot,
+    Set<String> automaticIds = const {},
+    Set<String> excludedIds = const {},
+    bool onlyCurrent = false,
   }) async {
-    await LocalEpisodeMatchService(repository: _mediaIndexRepository).save(
-      resourceIds: paths.map(LocalMediaIndexItem.normalizePath),
+    final documentIds = {
+      for (final item in snapshot?.values ?? const <LocalMediaIndexItem>[])
+        if (item.location.isDocument) item.path: item.id,
+    };
+    final outcome = await LocalEpisodeMatchService(repository: _mediaIndexRepository).save(
+      resourceIds: paths
+          .map((path) => documentIds[path] ?? LocalMediaIndexItem.normalizePath(path))
+          .toSet(),
       assignments: assignments,
       metadata: metadata,
       selectedSeasonNumber: selectedSeasonNumber,
       seriesNameOverride: seriesNameOverride,
+      snapshot: snapshot,
+      automaticIds: automaticIds,
+      excludedIds: excludedIds,
+      onlyCurrent: onlyCurrent,
     );
     _reloadLocalLibraryIndexSafe();
+    final undo = outcome.undoAutomatic;
+    return LocalEpisodeMatchOutcome(
+      automatic: outcome.automatic,
+      undoAutomatic: undo == null ? null : () async {
+        await undo();
+        runInAction(_reloadLocalLibraryIndexSafe);
+      },
+    );
   }
 
   String? _tmdbImageUrl(String? path) {
@@ -1914,15 +1984,22 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
           ? item.copyWith(seriesTitleOverride: normalizedTitle)
           : item;
     }));
-    for (final item in _mediaIndexRepository.getAll()) {
-      if (!ids.contains(item.id)) continue;
-      await _mediaIndexRepository.patchItem(
-          item,
-          item.copyWith(
-            seriesName: normalizedTitle,
-            manualOverride: true,
-            indexedAt: DateTime.now(),
-          ));
+    final originals = <String, LocalMediaIndexItem>{
+      for (final item in _mediaIndexRepository.getAll())
+        if (ids.contains(item.id)) item.id: item,
+    };
+    if (originals.isNotEmpty) {
+      await _mediaIndexRepository.patchItems(
+        {
+          for (final item in originals.values)
+            item.id: item.copyWith(
+              seriesName: normalizedTitle,
+              manualOverride: true,
+              indexedAt: DateTime.now(),
+            ),
+        },
+        originals: originals,
+      );
     }
     _reloadLocalLibraryIndexSafe();
     return true;

@@ -17,6 +17,38 @@ import 'package:kanyingyin/services/tmdb/tmdb_scrape_options.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 
 void main() {
+  test('单个网盘资源在 AI 失败后不写长期未匹配记录，下次仍可重试', () async {
+    final repository = CloudResourceTmdbRepository(
+      storage: MemoryCloudResourceTmdbStorage(),
+    );
+    var calls = 0;
+    final service = CloudResourceTmdbService(
+      repository: repository,
+      indexRepository: CloudMediaIndexRepository(
+        storage: MemoryCloudMediaIndexStorage(),
+      ),
+      client: _FakeTmdbClient(
+        searches: const {},
+        detail: _candidate(TmdbMediaType.movie),
+      ),
+      identify: (_) async {
+        calls++;
+        throw const SocketException('临时断网');
+      },
+    );
+    final target = _target(
+      path: '/影视/未知视频.mkv',
+      name: '未知视频.mkv',
+      kind: CloudResourceKind.standaloneVideo,
+    );
+    for (var i = 0; i < 2; i++) {
+      final result = await service.match(target);
+      expect(result.candidates, isEmpty);
+      expect(await repository.get(target.stableKey), isNull);
+    }
+    expect(calls, 2);
+  });
+
   test('文件夹查询名移除编码和完结标记但保留年份', () {
     expect(
       CloudResourceTmdbService.queryName(

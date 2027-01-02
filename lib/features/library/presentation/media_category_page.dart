@@ -2,13 +2,16 @@ import 'dart:async';
 import 'dart:io';
 import 'package:kanyingyin/modules/local/local_file_item.dart';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/services.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
+import 'package:kanyingyin/features/history/application/playback_history_reader.dart';
 import 'package:kanyingyin/features/library/application/library_management.dart';
 import 'package:kanyingyin/features/library/application/media_category_runtime.dart';
 import 'package:kanyingyin/features/library/application/media_library_category.dart';
 import 'package:kanyingyin/features/library/presentation/library_toolbar.dart';
+import 'package:kanyingyin/features/library/presentation/library_toolbar_controls.dart';
+import 'package:kanyingyin/theme/desktop_controls.dart';
 import 'package:kanyingyin/features/library/application/media_library_classification.dart';
 import 'package:kanyingyin/features/library/application/media_library_query.dart';
 import 'package:kanyingyin/features/library/application/media_library_user_state.dart';
@@ -18,16 +21,22 @@ import 'package:kanyingyin/features/library/presentation/immersive_media_card.da
 import 'package:kanyingyin/features/library/application/media_card_info.dart';
 import 'package:kanyingyin/features/library/presentation/library_media_grid.dart';
 import 'package:kanyingyin/features/library/presentation/library_management_panel.dart';
+import 'package:kanyingyin/features/library/presentation/media_details_widgets.dart';
 import 'package:kanyingyin/features/library/presentation/media_library_details_dialog.dart';
 import 'package:kanyingyin/features/tv/presentation/tv_layout_policy.dart';
 import 'package:kanyingyin/platform/app_platform.dart';
 import 'package:kanyingyin/platform/app_platform_io.dart';
+import 'package:kanyingyin/utils/constants.dart';
 import 'package:kanyingyin/widgets/cloud_poster_image.dart';
 import 'package:kanyingyin/widgets/poster_cover.dart';
 import 'package:kanyingyin/widgets/tmdb_network_image.dart';
 
 typedef MediaLibraryMarksAction = Future<void> Function(String seriesKey,
     {bool? favorite, bool? watchLater, List<String>? collections});
+typedef MediaLibraryRenameSeriesTitleAction = Future<bool> Function(
+  MediaLibrarySeries series,
+  String title,
+);
 
 class MediaCategoryPage extends StatefulWidget {
   const MediaCategoryPage({
@@ -36,6 +45,7 @@ class MediaCategoryPage extends StatefulWidget {
     required this.initialize,
     required this.libraryProvider,
     required this.onPlayEpisode,
+    this.onRenameSeriesTitle,
     this.refresh,
     this.onHideEpisodes,
     this.observeLibrary = true,
@@ -46,6 +56,7 @@ class MediaCategoryPage extends StatefulWidget {
     this.reconcileUserStates,
     this.onRelinkUserState,
     this.watchStatesProvider,
+    this.playbackHistory,
     this.onWatchedChanged,
     this.classificationModeProvider,
     this.managementStore,
@@ -56,6 +67,7 @@ class MediaCategoryPage extends StatefulWidget {
   final Future<void> Function() initialize;
   final MediaCategoryLibraryProvider libraryProvider;
   final MediaCategoryEpisodeAction onPlayEpisode;
+  final MediaLibraryRenameSeriesTitleAction? onRenameSeriesTitle;
   final Future<void> Function()? refresh;
   final MediaCategoryHideEpisodesAction? onHideEpisodes;
   final bool observeLibrary;
@@ -66,6 +78,7 @@ class MediaCategoryPage extends StatefulWidget {
   final Future<void> Function()? reconcileUserStates;
   final Future<void> Function(String, String)? onRelinkUserState;
   final Map<String, MediaWatchState> Function()? watchStatesProvider;
+  final PlaybackHistoryReader? playbackHistory;
   final Future<void> Function(List<MediaLibraryEpisode>, bool)?
       onWatchedChanged;
   final MediaClassificationMode Function()? classificationModeProvider;
@@ -266,7 +279,6 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
     return Column(
       children: [
         _header(context, library, series.length, sourceId),
-        if (_myLibrary) _tabs(),
         if (_collection != null || activeSmartRule != null)
           Align(
               alignment: Alignment.centerLeft,
@@ -292,40 +304,39 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
           _unlinkedStates(library, userStates, sourceId),
         Expanded(
             child: _showCollections
-                ? _collections(library, userStates, sourceId)
-                : _content(context, series)),
+                ? _collections(library, userStates, sourceId, watchStates)
+                : _content(context, series, watchStates)),
       ],
     );
   }
 
-  Widget _tabs() => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: Align(
-            alignment: Alignment.centerLeft,
-            child: Wrap(spacing: 8, children: [
-              for (final tab in _MyLibraryTab.values)
-                ChoiceChip(
-                    label: Text(tab.label),
-                    selected: _tab == tab,
-                    onSelected: _loading
-                        ? null
-                        : (_) {
-                            setState(() {
-                              _tab = tab;
-                              _collection = null;
-                              _smartCollectionId = null;
-                              _keyword = '';
-                              _searchController.clear();
-                            });
-                          }),
-              if (_tab == _MyLibraryTab.collections &&
-                  widget.managementStore != null)
-                TextButton.icon(
-                  onPressed: _loading ? null : () => _editSmartCollection(),
-                  icon: const Icon(Icons.add),
-                  label: const Text('新建智能合集'),
-                ),
-            ])),
+  Widget _tabs() => Wrap(
+        spacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          for (final tab in _MyLibraryTab.values)
+            LibraryChoiceTab(
+              label: tab.label,
+              selected: _tab == tab,
+              onPressed: _loading
+                  ? null
+                  : () => setState(() {
+                        _tab = tab;
+                        _collection = null;
+                        _smartCollectionId = null;
+                        _keyword = '';
+                        _searchController.clear();
+                      }),
+            ),
+          if (_tab == _MyLibraryTab.collections &&
+              widget.managementStore != null)
+            TextButton.icon(
+              style: DesktopControls.buttonStyle(context),
+              onPressed: _loading ? null : () => _editSmartCollection(),
+              icon: const Icon(Icons.add),
+              label: const Text('新建智能合集'),
+            ),
+        ],
       );
 
   Widget _loadError() => ListTile(
@@ -335,8 +346,12 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
             child: const Text('重试')),
       );
 
-  Widget _collections(CloudMediaLibrary library,
-      Map<String, MediaLibraryUserState> states, String sourceId) {
+  Widget _collections(
+    CloudMediaLibrary library,
+    Map<String, MediaLibraryUserState> states,
+    String sourceId,
+    Map<String, MediaWatchState> watchStates,
+  ) {
     final byKey = {for (final item in library.series) item.key: item};
     final counts = <String, ({String name, int count})>{};
     for (final entry in states.entries) {
@@ -365,14 +380,14 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     final smartRules =
         widget.managementStore?.rules ?? const <SmartCollection>[];
-    final watchStates =
-        widget.watchStatesProvider?.call() ?? const <String, MediaWatchState>{};
     final matchingRules = smartRules.where((rule) =>
         _keyword.isEmpty ||
         rule.name.toLowerCase().contains(_keyword.toLowerCase()) ||
         rule.description.toLowerCase().contains(_keyword.toLowerCase()));
     if (collections.isEmpty && matchingRules.isEmpty) {
-      if (_loading || _errorMessage != null) return _content(context, const []);
+      if (_loading || _errorMessage != null) {
+        return _content(context, const [], watchStates);
+      }
       return Center(
         child: Text(_keyword.isNotEmpty
             ? '没有匹配的合集或作品'
@@ -809,11 +824,13 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
     String sourceId,
   ) {
     final showRefreshProgress = _loading && library.series.isNotEmpty;
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
     return LibraryToolbar(
       title: _title,
       titleKey: const ValueKey<String>('media-category-title'),
       icon: _categoryIcon(),
       count: _showCollections ? null : count,
+      tabs: _myLibrary ? _tabs() : null,
       searchController: _searchController,
       searchKey: const ValueKey<String>('media-category-search'),
       searchHint:
@@ -828,7 +845,11 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
           key: const ValueKey<String>('media-category-source-filter'),
           value: sourceId,
           isExpanded: true,
-          borderRadius: BorderRadius.circular(8),
+          isDense: true,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          borderRadius: BorderRadius.circular(12),
+          style: Theme.of(context).textTheme.labelLarge,
+          icon: const Icon(Icons.expand_more_rounded, size: 18),
           items: [
             for (final filter in library.filters)
               DropdownMenuItem<String>(
@@ -848,9 +869,18 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
         ),
       ),
       sort: _myLibrary && !_showCollections
-          ? PopupMenuButton<LocalSortMode>(
+          ? LibraryMenuButton<LocalSortMode>(
               tooltip: '排序',
-              icon: Icon(_ascending ? Icons.sort_by_alpha : Icons.sort),
+              label: MediaQuery.sizeOf(context).width < 460 * scale
+                  ? null
+                  : switch (_sort) {
+                      LocalSortMode.name => '按名称',
+                      LocalSortMode.size => '按大小',
+                      LocalSortMode.modified => '按日期',
+                    },
+              icon: Icon(_ascending
+                  ? Icons.arrow_upward_rounded
+                  : Icons.arrow_downward_rounded),
               onSelected: (value) => setState(() {
                 _ascending =
                     _sort == value ? !_ascending : value == LocalSortMode.name;
@@ -869,30 +899,30 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
               ],
             )
           : null,
-      actions: [
-        IconButton(
-          tooltip: _myLibrary ? '刷新已有资料' : '刷新分类',
-          onPressed: _loading ? null : () => _initialize(refresh: true),
-          icon: showRefreshProgress
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.refresh),
-        ),
-      ],
+      refresh: IconButton(
+        style: DesktopControls.iconStyle(context),
+        tooltip: _myLibrary ? '刷新已有资料' : '刷新分类',
+        onPressed: _loading ? null : () => _initialize(refresh: true),
+        icon: showRefreshProgress
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.refresh),
+      ),
     );
   }
 
   Widget _content(
     BuildContext context,
     List<MediaLibrarySeries> series,
+    Map<String, MediaWatchState> watchStates,
   ) {
     if (_loading && series.isEmpty) {
       return MediaCardSkeletonGrid(
         capabilities: widget.capabilities,
-        fallbackMaxCrossAxisExtent: 280,
+        fallbackMaxCrossAxisExtent: categoryPosterGridExtent,
       );
     }
     final errorMessage = _errorMessage;
@@ -945,9 +975,9 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
     return FocusTraversalGroup(
       key: const ValueKey<String>('media-category-focus-group'),
       child: GridView.builder(
-        padding: policy.gridPadding(const EdgeInsets.all(12)),
+        padding: policy.gridPadding(posterGridInsets),
         gridDelegate: policy.posterGridDelegate(
-          fallbackMaxCrossAxisExtent: 280,
+          fallbackMaxCrossAxisExtent: categoryPosterGridExtent,
           fallbackChildAspectRatio: posterAspectRatio,
         ),
         itemCount: series.length,
@@ -959,12 +989,14 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
           final index = series.indexWhere((item) => item.key == seriesKey);
           return index < 0 ? null : index;
         },
-        itemBuilder: (context, index) => _seriesCard(context, series[index]),
+        itemBuilder: (context, index) =>
+            _seriesCard(context, series[index], watchStates),
       ),
     );
   }
 
-  Widget _seriesCard(BuildContext context, MediaLibrarySeries series) {
+  Widget _seriesCard(BuildContext context, MediaLibrarySeries series,
+      Map<String, MediaWatchState> watchStates) {
     final info = UnifiedMediaCardInfoBuilder.forSeries(
       series,
       categoryLabel: widget.category?.label,
@@ -977,6 +1009,7 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
       title: info.title,
       subtitle: info.subtitle,
       details: info.details,
+      posterSummary: info.posterSummary,
       capabilities: widget.capabilities ?? detectAppPlatform(),
       overlayMode: ImmersiveMediaCardOverlayMode.hover,
       badges: info.badges,
@@ -984,7 +1017,7 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
       trailing: _seriesMenu(series),
       watchProgress: widget.watchStatesProvider == null
           ? null
-          : mediaSeriesProgress(series, widget.watchStatesProvider!()),
+          : mediaSeriesProgress(series, watchStates),
       onTap: _playing
           ? null
           : !series.isAvailable
@@ -996,20 +1029,7 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
   Future<void> _openSeriesFromCard(MediaLibrarySeries series) {
     final platform = widget.capabilities ?? detectAppPlatform();
     if (platform.isAndroid && !platform.isAndroidTv) {
-      var currentSeries = series;
-      return showMediaLibraryDetailsDialog(
-        context: context,
-        series: series,
-        seriesProvider: () => currentSeries = _currentSeries(currentSeries),
-        libraryListenable: widget.libraryListenable,
-        observeLibrary: widget.observeLibrary,
-        capabilities: platform,
-        userStates: widget.userStatesProvider?.call() ?? const {},
-        classificationMode: _classificationMode,
-        onPlay: series.isAvailable && !_playing
-            ? () => _openSeries(currentSeries)
-            : null,
-      );
+      return _showSeriesDetails(series);
     }
     return _openSeries(series);
   }
@@ -1022,12 +1042,8 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
         tooltip: '媒体操作',
         padding: EdgeInsets.zero,
         iconSize: 16,
-        style: IconButton.styleFrom(
-          minimumSize: const Size.square(32),
-          maximumSize: const Size.square(32),
-          padding: EdgeInsets.zero,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
+        style: DesktopControls.posterMenuStyle(context),
+        popUpAnimationStyle: AppMotion.menuAnimation(context),
         icon: const Icon(Icons.more_vert),
         onSelected: (action) => _handleSeriesAction(series, action),
         itemBuilder: (_) => <PopupMenuEntry<_MediaCategoryAction>>[
@@ -1062,6 +1078,12 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
             value: _MediaCategoryAction.details,
             child: Text('媒体详情'),
           ),
+          if (series.sourceKind == MediaSourceKind.local &&
+              widget.onRenameSeriesTitle != null)
+            const PopupMenuItem<_MediaCategoryAction>(
+              value: _MediaCategoryAction.renameTitle,
+              child: Text('修改剧名'),
+            ),
           if (series.sourceKind == MediaSourceKind.local)
             const PopupMenuItem<_MediaCategoryAction>(
               value: _MediaCategoryAction.copyPath,
@@ -1115,6 +1137,9 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
       case _MediaCategoryAction.details:
         await _showSeriesDetails(series);
         return;
+      case _MediaCategoryAction.renameTitle:
+        await _editSeriesTitle(series);
+        return;
       case _MediaCategoryAction.copyPath:
         final path = series.episodes.firstOrNull?.localItem?.path;
         if (path == null || path.isEmpty) return;
@@ -1144,6 +1169,54 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
     }
   }
 
+  Future<void> _editSeriesTitle(MediaLibrarySeries series) async {
+    final rename = widget.onRenameSeriesTitle;
+    if (rename == null) return;
+    var input = series.title;
+    final title = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('修改剧名'),
+        content: TextFormField(
+          key: const ValueKey('media-category-rename-title'),
+          initialValue: input,
+          autofocus: true,
+          maxLength: 100,
+          decoration: const InputDecoration(hintText: '输入剧名'),
+          onChanged: (value) => input = value,
+          onFieldSubmitted: (value) => Navigator.of(dialogContext).pop(value),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(input),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    final normalized = title?.trim() ?? '';
+    if (!mounted || normalized.isEmpty) return;
+    try {
+      final updated = await rename(series, normalized);
+      if (!mounted) return;
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(updated ? '剧名已更新' : '剧名未更改，请检查本地视频'),
+        ),
+      );
+    } on Object {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('剧名保存失败，请重试')),
+      );
+    }
+  }
+
   MediaLibraryUserState _userState(MediaLibrarySeries series) {
     return widget.userStatesProvider?.call()[series.key] ??
         MediaLibraryUserState.empty;
@@ -1160,6 +1233,22 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
       capabilities: widget.capabilities,
       userStates: widget.userStatesProvider?.call() ?? const {},
       classificationMode: _classificationMode,
+      playbackHistory: widget.playbackHistory,
+      watchStates: widget.watchStatesProvider?.call() ?? const {},
+      managementStore: widget.managementStore,
+      allSeries: _library().series,
+      onFavoriteChanged: widget.onUserStateChanged == null
+          ? null
+          : (favorite) async {
+              await widget.onUserStateChanged!(
+                currentSeries.key,
+                favorite: favorite,
+              );
+              if (mounted) setState(() {});
+            },
+      onPlayEpisode: _playing
+          ? null
+          : (work, episode) => _openSeries(work, selected: episode),
       onPlay: series.isAvailable && !_playing
           ? () => _openSeries(currentSeries)
           : null,
@@ -1280,7 +1369,7 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
   ) {
     final limit = cloudPosterWarmupLimit(
       MediaQuery.sizeOf(context),
-      maxCrossAxisExtent: 280,
+      maxCrossAxisExtent: categoryPosterGridExtent,
       childAspectRatio: posterAspectRatio,
     );
     final paths = series
@@ -1322,19 +1411,39 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
     return matches.length == 1 ? matches.single : original;
   }
 
-  Future<void> _openSeries(MediaLibrarySeries original) async {
+  Future<void> _openSeries(MediaLibrarySeries original,
+      {MediaLibraryEpisode? selected}) async {
     final series = _currentSeries(original);
     if (_playing || !series.isAvailable || series.episodes.isEmpty) return;
-    final selection = series.episodes.length == 1
-        ? (series: series, episode: series.episodes.single)
-        : await _selectEpisode(series);
-    if (selection == null || !mounted) return;
+    final selection = selected != null
+        ? (series: series, episode: selected)
+        : series.episodes.length == 1
+            ? (series: series, episode: series.episodes.single)
+            : await _selectEpisode(series);
+    if (selection == null || !mounted || _playing) return;
     setState(() => _playing = true);
     try {
-      await widget.onPlayEpisode(
-        _currentSeries(selection.series),
-        selection.episode,
-      );
+      final current = _currentSeries(selection.series);
+      final episode = selection.episode;
+      final match = current
+          .playbackEpisodesFor(episode)
+          .where((item) =>
+              item.stableId == episode.stableId &&
+              item.sourceKind == episode.sourceKind &&
+              item.sourceId == episode.sourceId &&
+              item.remoteId == episode.remoteId &&
+              item.remotePath == episode.remotePath &&
+              item.modifiedAt?.millisecondsSinceEpoch ==
+                  episode.modifiedAt?.millisecondsSinceEpoch &&
+              item.size == episode.size &&
+              item.localItem?.location == episode.localItem?.location &&
+              item.playbackVersionKey == episode.playbackVersionKey &&
+              item.isAvailable)
+          .singleOrNull;
+      if (!current.isAvailable || match == null) {
+        throw StateError('所选视频已变更，请重新打开作品');
+      }
+      await widget.onPlayEpisode(current, match);
     } on Object catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1351,6 +1460,8 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
   Future<({MediaLibrarySeries series, MediaLibraryEpisode episode})?>
       _selectEpisode(MediaLibrarySeries original) {
     var currentSeries = original;
+    final watchStates =
+        widget.watchStatesProvider?.call() ?? const <String, MediaWatchState>{};
     String? selectedVersionKey = original.versions.firstOrNull?.key;
     return showModalBottomSheet<
         ({MediaLibrarySeries series, MediaLibraryEpisode episode})>(
@@ -1361,10 +1472,14 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
           final series = currentSeries = _currentSeries(currentSeries);
           final versionIndex = series.versions
               .indexWhere((version) => version.key == selectedVersionKey);
-          final selectedVersion = versionIndex < 0 ? 0 : versionIndex;
-          final episodes = series.versions.isEmpty
-              ? series.episodes
-              : series.versions[selectedVersion].episodes;
+          final missing = selectedVersionKey != null && versionIndex < 0;
+          final selectedVersion =
+              versionIndex < 0 && !missing ? 0 : versionIndex;
+          final episodes = missing
+              ? const <MediaLibraryEpisode>[]
+              : series.versions.isEmpty
+                  ? series.episodes
+                  : series.versions[selectedVersion].episodes;
           return SafeArea(
             child: FocusTraversalGroup(
               key: const ValueKey<String>('media-category-episode-focus-group'),
@@ -1384,14 +1499,15 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                           ),
-                          IconButton(
+                          DesktopIconButton(
                             tooltip: '关闭',
                             onPressed: () => Navigator.of(context).pop(),
-                            icon: const Icon(Icons.close),
+                            icon: Icons.close,
                           ),
                         ],
                       ),
                     ),
+                    if (missing) const Text('原版本已不可用，请重新选择'),
                     if (series.versions.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.symmetric(
@@ -1414,6 +1530,11 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
                         itemCount: episodes.length,
                         itemBuilder: (context, index) {
                           final episode = episodes[index];
+                          final state =
+                              mediaWatchStateForEpisode(episode, watchStates);
+                          final started = state != null &&
+                              !state.watched &&
+                              state.progress > 0;
                           final local = episode.localItem;
                           final technicalBadges =
                               const MediaTechnicalBadgeResolver().resolve(
@@ -1436,7 +1557,14 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
                           return Focus(
                             autofocus: index == 0,
                             child: ListTile(
-                              leading: const Icon(Icons.play_circle_outline),
+                              selected: started,
+                              selectedTileColor: Theme.of(context)
+                                  .colorScheme
+                                  .primary
+                                  .withValues(alpha: .09),
+                              leading: Icon(state?.watched == true
+                                  ? Icons.check_circle_outline
+                                  : Icons.play_arrow_rounded),
                               title: Text(
                                 episode.name,
                                 maxLines: 1,
@@ -1461,6 +1589,9 @@ class _MediaCategoryPageState extends State<MediaCategoryPage> {
                                   if (episode.sharedFromVersionLabel != null)
                                     Text(
                                         '共享自${episode.sharedFromVersionLabel}'),
+                                  if (started)
+                                    Text(
+                                        '已看 ${detailsTime(state.position)} / ${detailsTime(state.duration)}'),
                                 ],
                               ),
                               enabled: episode.isAvailable,
@@ -1530,6 +1661,7 @@ enum _MediaCategoryAction {
   collections,
   play,
   details,
+  renameTitle,
   copyPath,
   hide,
 }

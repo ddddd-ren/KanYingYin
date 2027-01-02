@@ -4,20 +4,29 @@
 #include <iostream>
 
 namespace {
-int frame_messages = 0;
+struct WindowState {
+  FullscreenUtils fullscreen;
+  int resize_count = 0;
+};
+
 LRESULT CALLBACK TestWindowProc(HWND window, UINT message, WPARAM w, LPARAM l) {
-  if (message == FullscreenUtils::kFrameReadyMessage) {
-    FullscreenUtils::OnFrameReady(window, w);
-    return 0;
+  if (message == WM_NCCREATE) {
+    const auto* params = reinterpret_cast<CREATESTRUCT*>(l);
+    ::SetWindowLongPtr(window, GWLP_USERDATA,
+                       reinterpret_cast<LONG_PTR>(params->lpCreateParams));
   }
-  if (message == FullscreenUtils::kFrameMessage) {
-    ++frame_messages;
-    FullscreenUtils::OnFrame(window, w);
-    return 0;
+  auto* state = reinterpret_cast<WindowState*>(
+      ::GetWindowLongPtr(window, GWLP_USERDATA));
+  if (state) {
+    if (message == WM_NCCALCSIZE && state->fullscreen.is_fullscreen()) return 0;
+    if (message == WM_WINDOWPOSCHANGING &&
+        !(reinterpret_cast<WINDOWPOS*>(l)->flags & SWP_NOSIZE)) {
+      ++state->resize_count;
+    }
   }
-  if (message == WM_DESTROY) FullscreenUtils::OnWindowDestroyed(window);
   return ::DefWindowProc(window, message, w, l);
 }
+
 void Check(bool condition, const char* message) {
   if (!condition) {
     std::cerr << message << std::endl;
@@ -25,70 +34,67 @@ void Check(bool condition, const char* message) {
   }
 }
 
-template <typename Predicate>
-void PumpUntil(Predicate completed) {
-  const auto deadline = ::GetTickCount64() + 3000;
-  while (!completed() && ::GetTickCount64() < deadline) {
-    MSG message{};
-    while (::PeekMessage(&message, nullptr, 0, 0, PM_REMOVE)) {
-      ::TranslateMessage(&message);
-      ::DispatchMessage(&message);
-    }
-    if (!completed()) {
-      ::MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
-    }
-  }
-  Check(completed(), "fullscreen completion timed out");
-}
-
-HWND CreateTestWindow() {
+void RoundTrip(bool maximized) {
+  WindowState state;
+  // 直接创建隐藏的最大化窗口，检查还原位置且不改变桌面焦点。
   const auto window = ::CreateWindowEx(
       0, L"KanYingYinFullscreenTest", L"fullscreen test",
-      WS_OVERLAPPEDWINDOW, 120, 100, 640, 480, nullptr, nullptr,
-      ::GetModuleHandle(nullptr), nullptr);
+      WS_OVERLAPPEDWINDOW | (maximized ? WS_MAXIMIZE : 0), 120, 100, 640, 480,
+      nullptr, nullptr, ::GetModuleHandle(nullptr), &state);
   Check(window != nullptr, "test window creation failed");
-  return window;
-}
-
-void RoundTrip(bool maximized) {
-  const auto window = CreateTestWindow();
-  if (maximized) {
-    // 隐藏窗口验证最大化状态分支，不改变用户桌面焦点。
-    ::SetWindowLongPtr(window, GWL_STYLE,
-                       ::GetWindowLongPtr(window, GWL_STYLE) | WS_MAXIMIZE);
-  }
-  RECT before{};
+  Check(!::IsWindowVisible(window) &&
+            (::IsZoomed(window) != FALSE) == maximized,
+        "unexpected initial window state");
+  WINDOWPLACEMENT saved{};
+  saved.length = sizeof(saved);
+  Check(::GetWindowPlacement(window, &saved) != FALSE, "no initial placement");
+  const auto style = ::GetWindowLongPtr(window, GWL_STYLE);
+  MONITORINFO monitor{};
+  monitor.cbSize = sizeof(monitor);
+  Check(::GetMonitorInfo(::MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
+                         &monitor) != FALSE,
+        "monitor query failed");
+  RECT before{}, client_before{};
   ::GetWindowRect(window, &before);
-  bool entered = false;
-  FullscreenUtils::EnterNativeFullscreen(window, [&] { entered = true; },
-      [](FullscreenUtils::Completion) { Check(false, "invisible window cannot use DWM"); });
-  FullscreenUtils::OnFrameReady(window, 0);
-  Check(!entered, "enter completion must wait for animation");
-  PumpUntil([&] { return entered; });
-  Check(FullscreenUtils::LastReport().find("已回退") != std::string::npos, "expected fallback");
-  Check(FullscreenUtils::LastReport().find("P95") != std::string::npos, "missing timing");
-  bool exited = false;
-  FullscreenUtils::ExitNativeFullscreen(window, [&] { exited = true; });
-  Check(!exited, "exit completion must wait even when maximized");
-  PumpUntil([&] { return exited; });
-  RECT after{};
-  ::GetWindowRect(window, &after);
-  Check(::EqualRect(&before, &after), "window bounds were not restored");
+  ::GetClientRect(window, &client_before);
+  state.resize_count = 0;
+
+  auto& fullscreen = state.fullscreen;
+  Check(!fullscreen.SetFullscreen(nullptr, true) && !fullscreen.is_fullscreen(),
+        "failed entry changed state");
+  Check(fullscreen.SetFullscreen(window, true) && fullscreen.is_fullscreen(),
+        "enter did not complete synchronously");
+  Check(fullscreen.SetFullscreen(window, true), "duplicate entry failed");
+  Check(state.resize_count == 1, "entry did not resize exactly once");
+  RECT bounds{}, client{};
+  ::GetWindowRect(window, &bounds);
+  ::GetClientRect(window, &client);
+  Check(::EqualRect(&bounds, &monitor.rcMonitor), "monitor was not filled");
+  Check(client.right == bounds.right - bounds.left &&
+            client.bottom == bounds.bottom - bounds.top,
+        "fullscreen retained a non-client border");
+  Check((::GetWindowLongPtr(window, GWL_STYLE) & WS_OVERLAPPEDWINDOW) == 0,
+        "fullscreen retained the title bar");
+
+  Check(!fullscreen.SetFullscreen(nullptr, false) && fullscreen.is_fullscreen(),
+        "failed exit lost the restore state");
+  Check(fullscreen.SetFullscreen(window, false) && !fullscreen.is_fullscreen(),
+        "exit did not complete synchronously");
+  Check(fullscreen.SetFullscreen(window, false), "duplicate exit failed");
+  Check(state.resize_count == 2, "exit did not resize exactly once");
+  ::GetWindowRect(window, &bounds);
+  ::GetClientRect(window, &client);
+  Check(::EqualRect(&before, &bounds), "window bounds were not restored");
+  Check(::EqualRect(&client_before, &client), "client area was not restored");
+  Check(::GetWindowLongPtr(window, GWL_STYLE) == style,
+        "window style was not restored");
   Check((::IsZoomed(window) != FALSE) == maximized,
         "maximized state was not restored");
-  ::DestroyWindow(window);
-}
-
-void InterruptedTransition() {
-  const auto window = CreateTestWindow();
-  int completions = 0;
-  FullscreenUtils::EnterNativeFullscreen(window, [&] { ++completions; });
-  FullscreenUtils::EnterNativeFullscreen(window, [&] { ++completions; });
-  Check(completions == 0, "duplicate enter completed before animation");
-  FullscreenUtils::ExitNativeFullscreen(window, [&] { ++completions; });
-  PumpUntil([&] { return completions == 3; });
-  Check((::GetWindowLongPtr(window, GWL_STYLE) & WS_OVERLAPPEDWINDOW) != 0,
-        "interrupted transition did not restore window style");
+  WINDOWPLACEMENT restored{};
+  restored.length = sizeof(restored);
+  Check(::GetWindowPlacement(window, &restored) &&
+            ::EqualRect(&saved.rcNormalPosition, &restored.rcNormalPosition),
+        "original restore position was lost");
   ::DestroyWindow(window);
 }
 }  // namespace
@@ -101,8 +107,6 @@ int main() {
   Check(::RegisterClass(&window_class) != 0, "window class registration failed");
   RoundTrip(false);
   RoundTrip(true);
-  InterruptedTransition();
-  std::cout << "High resolution frame messages: " << frame_messages << std::endl;
-  std::cout << "3 native fullscreen scenarios passed" << std::endl;
+  std::cout << "2 native fullscreen round trips passed" << std::endl;
   return 0;
 }

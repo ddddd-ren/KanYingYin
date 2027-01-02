@@ -35,3 +35,6 @@ analyzer:
   exclude:
     - build/**
     - fastlane/**
+    - output/**
+    - android/**
+    - windows/**

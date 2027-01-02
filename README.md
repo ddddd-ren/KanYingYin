@@ -34,7 +34,7 @@
 - 在后台刷新网盘索引，刷新期间仍可浏览已有海报和播放视频
 - 使用本地封面、自定义封面或视频缩略图，并按媒体来源筛选
 
-> OpenList 功能仍在调试，当前不建议使用。远程服务接口变化也可能影响个人网盘的连接、扫描或播放。
+> 远程服务接口变化可能影响个人网盘的连接、扫描或播放。
 
 ### 我的片库与设备同步
 
@@ -100,7 +100,7 @@
 | Dart 包名 | `kanyingyin` |
 | Windows 包标识 | `com.kanyingyin.player` |
 | Android 应用标识 | `com.kanyingyin.player` |
-| Flutter | 3.41.9 |
+| Flutter | 3.50.4 |
 
 Windows 安装目录、应用数据目录和缓存目录均可由你选择，不要求电脑存在 D 盘。
 
@@ -129,7 +129,7 @@ Windows 安装目录、应用数据目录和缓存目录均可由你选择，不
 
 ## 开发与构建
 
-项目使用 Flutter Modular 组织模块，使用 MobX 管理状态。项目约定使用 `D:\flutter` 中的 Flutter 3.41.9。
+项目使用 Flutter Modular 组织模块，使用 MobX 管理状态。项目约定使用 `D:\flutter` 中的 Flutter 3.50.4。
 
 ### 恢复依赖
 

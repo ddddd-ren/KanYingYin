@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/bean/widget/glass_surface.dart';
 import 'package:kanyingyin/pages/menu/adaptive_navigation_shell.dart';
@@ -42,6 +42,12 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('看影音'), findsOneWidget);
+    expect(tester.getCenter(find.text('我的片库')).dy,
+        lessThan(tester.getCenter(find.text('观看历史')).dy));
+    expect(tester.getCenter(find.text('观看历史')).dy,
+        lessThan(tester.getCenter(find.text('电影')).dy));
+    await tester.tap(find.text('我的片库'));
+    expect(appNavigationDestinations[selected].path, '/my-library');
     expect(find.text('电影'), findsOneWidget);
     expect(find.text('动漫'), findsOneWidget);
     expect(find.text('电视剧'), findsOneWidget);
@@ -140,13 +146,13 @@ void main() {
   testWidgets('桌面内容区使用中性表面而不是主色容器', (tester) async {
     await pumpShell(tester, width: 1280);
 
-    final surface = tester.widget<GlassSurface>(
+    final surface = tester.widget<ColoredBox>(
       find.byKey(const ValueKey<String>('navigation-content-surface')),
     );
     final colors = AppTheme.dark(fontFamily: 'MiSans').colorScheme;
-    expect(surface.color, colors.surface.withValues(alpha: 0.66));
+    expect(surface.color, AppTheme.darkBackground);
     expect(surface.color, isNot(colors.primaryContainer));
-    expect(surface.borderRadius, BorderRadius.circular(12));
-    expect(surface.blurSigma, 14);
+    expect(find.byType(GlassSurface), findsNothing);
+    expect(find.byType(BackdropFilter), findsNothing);
   });
 }

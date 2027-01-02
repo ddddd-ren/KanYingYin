@@ -35,6 +35,7 @@ final class TmdbEpisodeDecision {
     this.reason, {
     required this.matched,
     this.catalogConflict = false,
+    this.ambiguousSeason = false,
     this.matchedByTitle = false,
   });
 
@@ -44,6 +45,7 @@ final class TmdbEpisodeDecision {
   final String reason;
   final bool matched;
   final bool catalogConflict;
+  final bool ambiguousSeason;
   final bool matchedByTitle;
 }
 
@@ -225,7 +227,11 @@ final class _FileEvidence {
     caseSensitive: false,
   );
 
-  TmdbEpisodeDecision pending(String reason, {bool clearPosition = false}) =>
+  TmdbEpisodeDecision pending(
+    String reason, {
+    bool clearPosition = false,
+    bool ambiguousSeason = false,
+  }) =>
       TmdbEpisodeDecision._(
         clearPosition ? null : (special ? 0 : explicitSeason),
         clearPosition ? null : number,
@@ -233,6 +239,7 @@ final class _FileEvidence {
         reason,
         matched: false,
         catalogConflict: exceedsCatalog,
+        ambiguousSeason: ambiguousSeason,
       );
 }
 
@@ -569,7 +576,7 @@ final class _Catalog {
       }
       return _at(file, (regular.single.seasonNumber, number), '作品仅有一个正季');
     }
-    return file.pending('多个季度均可能包含此集');
+    return file.pending('多个季度均可能包含此集', ambiguousSeason: regular.length > 1);
   }
 
   Set<int> _namedSeasons(_FileEvidence file) {

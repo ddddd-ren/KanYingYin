@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/modules/local/media_location.dart';
 import 'package:kanyingyin/platform/android/android_document_provider.dart';
 import 'package:kanyingyin/platform/android/android_platform_channel.dart';

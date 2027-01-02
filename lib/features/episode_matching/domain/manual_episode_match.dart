@@ -4,6 +4,7 @@ final class ManualEpisodeMatchItem {
   const ManualEpisodeMatchItem({
     required this.resourceId,
     required this.originalName,
+    this.sourceId = '',
     this.parentName,
     this.originalPath,
     this.seriesKey,
@@ -18,6 +19,7 @@ final class ManualEpisodeMatchItem {
 
   final String resourceId;
   final String originalName;
+  final String sourceId;
   final String? parentName;
   final String? originalPath;
   final String? seriesKey;

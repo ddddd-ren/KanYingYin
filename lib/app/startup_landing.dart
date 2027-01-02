@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/scheduler.dart';
 import 'package:synchronized/synchronized.dart';
 import 'package:kanyingyin/shaders/shaders_controller.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/bean/dialog/dialog_helper.dart';
 import 'package:kanyingyin/core/app_version.dart';
 import 'package:kanyingyin/features/settings/application/typed_settings.dart';

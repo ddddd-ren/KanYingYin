@@ -52,6 +52,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  fullscreen_ = {};
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -63,6 +64,11 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // 全屏时客户区占满显示器，避免自定义标题栏插件继续预留缩放边框。
+  if (message == WM_NCCALCSIZE && fullscreen_.is_fullscreen()) {
+    return 0;
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

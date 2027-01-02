@@ -22,9 +22,6 @@ import 'package:path/path.dart' as p;
 typedef LocalPlayerInitializer = Future<void> Function(
   PlaybackInitParams params,
 );
-typedef CloudPlaybackInitializer = Future<CloudResolvedPlayback> Function(
-  CloudPlaybackTarget target,
-);
 
 class LocalVideoController implements IVideoPageController {
   LocalVideoController({
@@ -45,7 +42,6 @@ class LocalVideoController implements IVideoPageController {
   List<String> _cloudLegacySeriesTitles = const [];
   String _localRawSeriesTitle = '';
   List<String> _localLegacySeriesTitles = const [];
-  PlaybackInitParams? _preparedCloudParams;
   final CloudPlaybackOperationCoordinator _playbackOperations =
       CloudPlaybackOperationCoordinator();
   CloudPlaybackSessionToken? _playbackSessionToken;
@@ -125,6 +121,8 @@ class LocalVideoController implements IVideoPageController {
 
   bool get hasSession => _session != null || _cloudTargets != null;
 
+  CloudPlaybackSessionToken? get playbackSessionToken => _playbackSessionToken;
+
   @override
   bool get isCloudPlayback => _cloudTargets != null;
 
@@ -173,16 +171,6 @@ class LocalVideoController implements IVideoPageController {
     _cloudLegacySeriesTitles =
         List<String>.unmodifiable(series.legacySeriesTitles);
     _cloudSeriesTitle = series.title;
-    final prepared = _preparedCloudParams;
-    if (prepared != null) {
-      final target = targets[prepared.episode - 1];
-      _preparedCloudParams = prepared.withDisplayTitles(
-        mediaTitle: series.title,
-        episodeTitle: _cloudEpisodeTitles[target.stableId] ?? target.title,
-        legacyTrackPreferenceKeys:
-            _cloudLegacyTrackPreferenceKeys(current.sourceId),
-      );
-    }
     if (!changed) return false;
     title = series.title;
     mediaItem = PlaybackMediaItem(
@@ -301,7 +289,6 @@ class LocalVideoController implements IVideoPageController {
     _cloudMediaId = null;
     _cloudEpisodeTitles.clear();
     _cloudLegacySeriesTitles = const [];
-    _replacePreparedCloudParams(null);
     _trackRelayLease(null, null);
     _session = session;
     final rawEpisode = session.episodes.first;
@@ -374,18 +361,12 @@ class LocalVideoController implements IVideoPageController {
     final selectedIndex =
         targets.indexWhere((target) => target.stableId == selectedStableId);
     if (selectedIndex < 0) throw ArgumentError('选中的云媒体不在播放列表中');
-    final sessionToken = _playbackOperations.beginSession();
-    _replacePreparedCloudParams(null);
-    _playbackSessionToken = null;
-    final requestToken = _playbackOperations.beginRequest(sessionToken);
     final playbackResolver = resolver ?? _resolveCloudPlayback;
     if (playbackResolver == null) throw StateError('网盘播放解析器尚未配置');
-    try {
-      final resolved = await playbackResolver(targets[selectedIndex]);
-      if (!_playbackOperations.isCurrent(requestToken)) {
-        await resolved.lease?.close();
-        return;
-      }
+    // 各入口只提交播放列表。播放页首帧显示加载状态后再取链、探测和续播。
+    _playbackSessionToken = _playbackOperations.beginSession();
+    _trackRelayLease(null, null);
+    runInAction(() {
       _session = null;
       _resolveCloudPlayback = playbackResolver;
       _cloudTargets = List<CloudPlaybackTarget>.unmodifiable(targets);
@@ -398,16 +379,10 @@ class LocalVideoController implements IVideoPageController {
       _cloudEpisodeTitles.clear();
       _cloudLegacySeriesTitles =
           List<String>.unmodifiable(legacySeriesTitles ?? [seriesTitle]);
-      _playbackSessionToken = sessionToken;
-      _replacePreparedCloudParams(_cloudParams(
-        resolved,
-        selectedIndex + 1,
-        0,
-      ));
       title = seriesTitle;
       currentRoad = 0;
       currentEpisode = selectedIndex + 1;
-      loading = false;
+      loading = true;
       errorMessage = null;
       mediaItem = _buildCloudMediaItem(seriesTitle, sourceId);
       roadList
@@ -420,10 +395,7 @@ class LocalVideoController implements IVideoPageController {
           identifier:
               targets.map((target) => target.title).toList(growable: false),
         ));
-    } catch (error) {
-      if (!_playbackOperations.isCurrent(requestToken)) return;
-      rethrow;
-    }
+    });
   }
 
   Future<void> openFilePlayback({
@@ -485,6 +457,7 @@ class LocalVideoController implements IVideoPageController {
       coverUrl: currentSession.coverPath,
       mediaTitle: currentSession.seriesTitle,
       subtitlePath: episode.subtitlePath,
+      subtitleSearchRoot: episode.subtitleSearchRoot,
       stableMediaKey: _localHistoryKey(episode.id),
       trackPreferenceKey:
           'local-work-id|${currentSession.seriesId}|${Uri.encodeComponent(_localRawSeriesTitle.trim().toLowerCase())}',
@@ -500,11 +473,10 @@ class LocalVideoController implements IVideoPageController {
     int episode, {
     int currentRoad = 0,
     int offset = 0,
+    Future<void>? readyToPlay,
   }) async {
     final sessionToken = _playbackSessionToken;
     if (sessionToken == null) return;
-    final requestToken = _playbackOperations.beginRequest(sessionToken);
-    if (!_playbackOperations.isCurrent(requestToken)) return;
     final cloudTargets = _cloudTargets;
     final localSession = _session;
     final episodeCount =
@@ -512,29 +484,15 @@ class LocalVideoController implements IVideoPageController {
     if (currentRoad != 0 || episode < 1 || episode > episodeCount) {
       return;
     }
+    final requestToken = _playbackOperations.beginRequest(sessionToken);
+    if (!_playbackOperations.isCurrent(requestToken)) return;
     if (cloudTargets != null) {
-      final prepared = _preparedCloudParams;
-      if (prepared != null && episode == currentEpisode) {
-        _preparedCloudParams = null;
-        loading = true;
-        try {
-          await _initializePlayback(prepared.withOffset(offset));
-          if (!_playbackOperations.isCurrent(requestToken)) return;
-        } catch (error) {
-          await prepared.lease?.close();
-          if (!_playbackOperations.isCurrent(requestToken)) return;
-          errorMessage = cloudPlaybackErrorMessage(error);
-          rethrow;
-        } finally {
-          if (_playbackOperations.isCurrent(requestToken)) loading = false;
-        }
-        return;
-      }
       await _changeCloudEpisode(
         cloudTargets,
         requestToken,
         episode,
         offset,
+        readyToPlay,
       );
       return;
     }
@@ -544,6 +502,8 @@ class LocalVideoController implements IVideoPageController {
     loading = true;
     errorMessage = null;
     try {
+      if (readyToPlay != null) await readyToPlay;
+      if (!_playbackOperations.isCurrent(requestToken)) return;
       await _initializePlayback(
         _localPlaybackParams(nextSession).withOffset(offset),
       );
@@ -563,32 +523,38 @@ class LocalVideoController implements IVideoPageController {
     CloudPlaybackRequestToken requestToken,
     int episode,
     int offset,
+    Future<void>? readyToPlay,
   ) async {
     final resolver = _resolveCloudPlayback;
     if (resolver == null) throw StateError('网盘播放解析器尚未配置');
     if (!_playbackOperations.isCurrent(requestToken)) return;
-    loading = true;
+    runInAction(() {
+      loading = true;
+      errorMessage = null;
+      currentEpisode = episode;
+      _trackRelayLease(null, null);
+    });
     final target = targets[episode - 1];
     try {
-      final resolved = await resolver(target);
+      if (readyToPlay != null) await readyToPlay;
+      if (!_playbackOperations.isCurrent(requestToken)) return;
+      final resolved = await resolver(target, requestToken: requestToken);
       if (!_playbackOperations.isCurrent(requestToken)) {
         await resolved.lease?.close();
         return;
       }
-      final params = _cloudParams(resolved, episode, offset);
+      final params = _cloudParams(resolved, episode, offset, requestToken);
       try {
         await _initializePlayback(params);
       } on Object {
-        await params.lease?.close();
+        // 正式播放器已负责拒收失败的租约。
+        if (_customPlayerInitializer != null) await params.lease?.close();
         rethrow;
       }
-      if (!_playbackOperations.isCurrent(requestToken)) return;
-      currentEpisode = episode;
-      errorMessage = null;
     } catch (error) {
       if (!_playbackOperations.isCurrent(requestToken)) return;
+      _trackRelayLease(null, null);
       errorMessage = cloudPlaybackErrorMessage(error);
-      rethrow;
     } finally {
       if (_playbackOperations.isCurrent(requestToken)) loading = false;
     }
@@ -598,6 +564,7 @@ class LocalVideoController implements IVideoPageController {
     CloudResolvedPlayback resolved,
     int episode,
     int offset,
+    CloudPlaybackRequestToken requestToken,
   ) {
     _trackRelayLease(resolved.lease, resolved.totalBytes);
     final target = resolved.target;
@@ -630,8 +597,16 @@ class LocalVideoController implements IVideoPageController {
       lease: resolved.lease,
       totalBytes: resolved.totalBytes,
       refreshCloudPlayback: () async {
-        final refreshed = await _resolveCloudPlayback!(target);
-        return _cloudParams(refreshed, episode, offset);
+        if (!_playbackOperations.isCurrent(requestToken)) {
+          throw const CloudPlaybackCancelled();
+        }
+        final refreshed =
+            await _resolveCloudPlayback!(target, requestToken: requestToken);
+        if (!_playbackOperations.isCurrent(requestToken)) {
+          await refreshed.lease?.close();
+          throw const CloudPlaybackCancelled();
+        }
+        return _cloudParams(refreshed, episode, offset, requestToken);
       },
     );
   }
@@ -644,10 +619,11 @@ class LocalVideoController implements IVideoPageController {
   @override
   void cancelQueryRoads() {}
 
+  void cancelPendingPlayback() => _playbackOperations.cancelRequest();
+
   void invalidatePlaybackOperations() {
     _playbackOperations.beginSession();
     _playbackSessionToken = null;
-    _replacePreparedCloudParams(null);
     _trackRelayLease(null, null);
     _playerLifecycleToken = null;
   }
@@ -665,14 +641,6 @@ class LocalVideoController implements IVideoPageController {
       if (generation != _relayStatusGeneration) return;
       runInAction(() => _relayStatus.value = status);
     });
-  }
-
-  void _replacePreparedCloudParams(PlaybackInitParams? params) {
-    final previous = _preparedCloudParams;
-    _preparedCloudParams = params;
-    if (previous != null && !identical(previous.lease, params?.lease)) {
-      unawaited(previous.lease?.close());
-    }
   }
 
   @override

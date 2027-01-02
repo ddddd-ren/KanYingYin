@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:kanyingyin/features/episode_matching/application/local_episode_recognition.dart';
 import 'package:kanyingyin/modules/local/local_media_index_item.dart';
 import 'package:kanyingyin/modules/local/tmdb_metadata.dart';
 import 'package:kanyingyin/repositories/local_media_index_repository.dart';
@@ -66,6 +69,7 @@ class LocalTmdbScrapeService {
   final TmdbVisionClassificationApply? visionClassificationApply;
   final Map<String, TmdbScrapeCache> _fallbackCaches =
       <String, TmdbScrapeCache>{};
+  final _visionRequests = TmdbScrapeCache(searchTtl: Duration.zero);
 
   List<LocalMediaIndexItem> _seriesItems(String name, Set<String>? itemIds) {
     final key = name.trim().toLowerCase();
@@ -98,53 +102,31 @@ class LocalTmdbScrapeService {
     if (assist == null || normalizedKey.isEmpty) return null;
     final items = _seriesItems(seriesName, itemIds);
     if (items.isEmpty) return null;
-    return assist(seriesName, items);
+    return _identify(assist, seriesName, items);
   }
 
-  Future<TmdbScrapeSearchOutcome> _searchWithVisionAssist({
-    required TmdbScrapeEngine engine,
-    required TmdbScrapeSubject subject,
-    required TmdbScrapeOptions options,
-    required String seriesName,
-    required List<LocalMediaIndexItem> items,
-    bool skipVisionAssist = false,
-  }) async {
-    final original = await engine.search(subject, options);
-    final assist = visionSearchAssist;
-    if (skipVisionAssist || original.ranked.shouldAutoMatch || assist == null) {
-      return original;
-    }
-    try {
-      final suggestion = await assist(seriesName, items);
-      if (suggestion == null || suggestion.title.trim().isEmpty) {
-        return original;
-      }
-      final mediaEvidence = switch (suggestion.mediaType) {
-        'tv' => TmdbMediaEvidence.tv,
-        'movie' => TmdbMediaEvidence.movie,
-        _ => subject.mediaEvidence,
-      };
-      final assistedSubject = TmdbScrapeSubject(
-        stableKey: subject.stableKey,
-        titleCandidates: <String>[suggestion.title],
-        manualSearchTitle: suggestion.title,
-        year: suggestion.year ?? subject.year,
-        seasonNumbers: subject.seasonNumbers,
-        episodeNumbers: subject.episodeNumbers,
-        mediaEvidence: mediaEvidence,
-        existingMetadata: subject.existingMetadata,
-        fieldLocks: subject.fieldLocks,
-        matchOrigin: subject.matchOrigin,
-        ruleVersion: subject.ruleVersion,
-      );
-      final assisted = await engine.search(assistedSubject, options);
-      return (assisted.ranked.best?.score ?? 0) >
-              (original.ranked.best?.score ?? 0)
-          ? assisted
-          : original;
-    } on Object {
-      return original;
-    }
+  Future<TmdbVisionSuggestion?> _identify(TmdbVisionSearchAssist assist,
+      String seriesName, List<LocalMediaIndexItem> items) {
+    // 只合并同一批原文件的进行中请求，不跨来源复用画面，也不缓存模型配置。
+    final key = jsonEncode([
+      seriesName.trim().toLowerCase(),
+      for (final item in items)
+        [
+          item.sourceLocation.stableId,
+          item.id,
+          item.pathFingerprint,
+          item.size,
+          item.modified.microsecondsSinceEpoch,
+          item.seasonNumber,
+          item.episodeNumber,
+        ],
+    ]);
+    return _visionRequests.getOrLoad<TmdbVisionSuggestion?>(
+      key,
+      () => assist(seriesName, items).timeout(tmdbVisionAssistTimeout,
+          onTimeout: () => throw const TmdbVisionException('AI 识别超时，请稍后重试')),
+      kind: TmdbScrapeCacheKind.search,
+    );
   }
 
   Future<void> _applyVisionClassification(
@@ -165,14 +147,15 @@ class LocalTmdbScrapeService {
 
   Future<int> inheritMatchedSeriesMetadata() async {
     final snapshot = indexRepository.getAll();
+    final updates = const LocalEpisodeRecognition().inherit(snapshot);
     final groups = <(String, String, String), List<LocalMediaIndexItem>>{};
     for (final item in snapshot) {
+      if (item.episodeLinkDisabled) continue;
       final key = LocalTmdbEpisodeBinding.scope(item);
       if (key.$3.isEmpty) continue;
       groups.putIfAbsent(key, () => []).add(item);
     }
 
-    final updates = <String, LocalMediaIndexItem>{};
     for (final items in groups.values) {
       final matched = items
           .where((item) =>
@@ -182,6 +165,13 @@ class LocalTmdbScrapeService {
               !(item.manualOverride && item.episodeNumber == null))
           .toList();
       if (matched.isEmpty || !items.any((item) => item.canAutoScrapeTmdb)) {
+        continue;
+      }
+      // 有完整目录的人工季集只走原始命名推导，不能再按相同展示名覆盖偏移或待确认项。
+      if (matched.any((item) =>
+          (item.tmdbMatchOrigin == TmdbMatchOrigin.manual ||
+              item.manualOverride) &&
+          item.tmdb!.seasons.any((s) => s.episodes.isNotEmpty))) {
         continue;
       }
       final identities =
@@ -240,12 +230,14 @@ class LocalTmdbScrapeService {
   }) {
     final key = apiKey.trim();
     if (key.isEmpty) throw StateError('请先在设置中填写 TMDB API Key');
+    final engine = _engineFor(clientFactory(key), key);
     return _loadMetadata(
-      _engineFor(clientFactory(key), key),
+      engine,
       selected,
       language,
       1,
       seasonNumbers,
+      includeAllSeasons: false,
     );
   }
 
@@ -295,14 +287,7 @@ class LocalTmdbScrapeService {
         ),
       );
     }
-    final outcome = await _searchWithVisionAssist(
-      engine: engine,
-      subject: subject,
-      options: options,
-      seriesName: seriesName,
-      items: items,
-      skipVisionAssist: request.skipVisionAssist,
-    );
+    final outcome = await engine.search(subject, options);
     return TmdbPreparedSearchOutcome(ranked: outcome.ranked);
   }
 
@@ -354,14 +339,7 @@ class LocalTmdbScrapeService {
         ),
       );
     }
-    final outcome = await _searchWithVisionAssist(
-      engine: engine,
-      subject: subject,
-      options: options,
-      seriesName: item.seriesName,
-      items: <LocalMediaIndexItem>[item],
-      skipVisionAssist: request.skipVisionAssist,
-    );
+    final outcome = await engine.search(subject, options);
     return TmdbPreparedSearchOutcome(ranked: outcome.ranked);
   }
 
@@ -404,12 +382,13 @@ class LocalTmdbScrapeService {
             await _tryNamedSpecial(engine, seriesItems.single, resolvedOptions);
         if (special != null) return special;
       }
-      final search = await _searchWithVisionAssist(
-        engine: engine,
-        subject: subject,
-        options: resolvedOptions,
-        seriesName: seriesName,
-        items: seriesItems,
+      final assist = visionSearchAssist;
+      final search = await engine.search(
+        subject,
+        resolvedOptions,
+        identifyFallback: assist == null
+            ? null
+            : (_) => _identify(assist, seriesName, seriesItems),
       );
       final candidates = search.ranked.candidates
           .map((candidate) => candidate.metadata)
@@ -419,6 +398,7 @@ class LocalTmdbScrapeService {
         final isolated = await _markPending(
           seriesItems,
           clearAutomaticMatches: force,
+          preserveExisting: search.assistFailed,
         );
         return TmdbScrapeResult(
           status: TmdbScrapeStatus.pending,
@@ -488,21 +468,26 @@ class LocalTmdbScrapeService {
       final engine = _engineFor(client, key);
       final special = await _tryNamedSpecial(engine, item, options);
       if (special != null) return special;
-      final search = await _searchWithVisionAssist(
-        engine: engine,
-        subject: subject,
-        options: options,
-        seriesName: item.seriesName,
-        items: <LocalMediaIndexItem>[item],
+      final assist = visionSearchAssist;
+      final search = await engine.search(
+        subject,
+        options,
+        identifyFallback: assist == null
+            ? null
+            : (_) => _identify(assist, item.seriesName, [item]),
       );
       final candidates = search.ranked.candidates
           .map((candidate) => candidate.metadata)
           .toList(growable: false);
       final best = search.ranked.best;
       if (!search.ranked.shouldAutoMatch || best == null) {
-        final isolated = force && !item.hasManualTmdbEdits
-            ? await _resetAutomaticMatchToPending(item)
-            : await _markPending(<LocalMediaIndexItem>[item]);
+        final isolated =
+            force && !item.hasManualTmdbEdits && !search.assistFailed
+                ? await _resetAutomaticMatchToPending(item)
+                : await _markPending(
+                    [item],
+                    preserveExisting: search.assistFailed,
+                  );
         return TmdbScrapeResult(
           status: TmdbScrapeStatus.pending,
           metadata: item.tmdb,
@@ -681,8 +666,10 @@ class LocalTmdbScrapeService {
     TmdbMetadata selected,
     String language,
     double confidence,
-    Iterable<int> seasonNumbers,
-  ) async {
+    Iterable<int> seasonNumbers, {
+    bool includeAllSeasons = true,
+    bool includeEpisodeGroups = true,
+  }) async {
     final details = await engine.details(
       selected.id,
       selected.mediaType,
@@ -695,6 +682,8 @@ class LocalTmdbScrapeService {
       details,
       seasonNumbers: seasonNumbers,
       language: language,
+      includeAllSeasons: includeAllSeasons,
+      includeEpisodeGroups: includeEpisodeGroups,
     );
     return hydrated.copyWith(matchConfidence: confidence);
   }
@@ -895,6 +884,7 @@ class LocalTmdbScrapeService {
       original.tmdb == current.tmdb &&
       original.scrapeStatus == current.scrapeStatus &&
       original.episodeMatchPending == current.episodeMatchPending &&
+      original.episodeLinkDisabled == current.episodeLinkDisabled &&
       original.titleLocked == current.titleLocked &&
       original.posterLocked == current.posterLocked &&
       original.overviewLocked == current.overviewLocked &&
@@ -907,6 +897,7 @@ class LocalTmdbScrapeService {
   Future<List<String>> _markPending(
     List<LocalMediaIndexItem> items, {
     bool clearAutomaticMatches = false,
+    bool preserveExisting = false,
   }) async {
     final isolated = <String>[];
     final updates = <String, LocalMediaIndexItem>{};
@@ -915,6 +906,7 @@ class LocalTmdbScrapeService {
         isolated.add(item.id);
         continue;
       }
+      if (preserveExisting && !item.canAutoScrapeTmdb) continue;
       final clearAutomatic = clearAutomaticMatches &&
           item.tmdbMatchOrigin == TmdbMatchOrigin.automatic;
       updates[item.id] = item.copyWith(

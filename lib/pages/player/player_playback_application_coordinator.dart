@@ -198,6 +198,9 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
     playerLogSubscription = mediaPlayer!.stream.log.listen((event) {
       _decoderRecoveryPolicy.recordLog(event);
       _audioOutputRecoveryPolicy.recordLog(event);
+      if (event.text.contains('refresh seek to')) {
+        _noteSeek(trackRefresh: true);
+      }
       if (event.text.contains('Will reconnect')) {
         if (_lastInitParams?.lease case final PlaybackDemandSink lease) {
           lease.recordPlayerReconnect();
@@ -402,33 +405,71 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
 
     _streamDemandTimer?.cancel();
     final lease = initParams.lease;
-    if (lease is PlaybackDemandSink && lease?.currentStatus.diagnostics != null) {
-      final sink = lease as PlaybackDemandSink;
+    final adaptive = lease is PlaybackDemandSink &&
+        lease?.currentStatus.diagnostics != null;
+    if (_capabilities.isWindows || adaptive) {
+      final monitor = PlaybackDiagnosticsMonitor();
       var polling = false;
+      Future<String> read(String name) async {
+        if (!isCurrent()) return '';
+        try {
+          return await pp.getProperty(name);
+        } on Object {
+          return '';
+        }
+      }
+
       _streamDemandTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
         if (!isCurrent() || polling) return;
         polling = true;
-        double? bits;
         try {
-          final video = double.tryParse(await pp.getProperty('video-bitrate'));
-          if (video != null && video.isFinite && video > 0) {
-            bits = video + (player.state.audioBitrate ?? 0);
+          final decoder = int.tryParse(await read('decoder-frame-drop-count'));
+          final presented = int.tryParse(await read('frame-drop-count'));
+          final cache = double.tryParse(await read('demuxer-cache-duration'));
+          final paused = await read('paused-for-cache');
+          final seeking = await read('seeking') == 'yes' ||
+              (_recentSeek.isRunning && _recentSeek.elapsed.inSeconds < 2);
+          final video = adaptive ? double.tryParse(await read('video-bitrate')) : null;
+          if (!isCurrent()) return;
+          final state = player.state;
+          final buffering = paused == 'yes' ||
+              (paused.isEmpty && state.buffering && state.playing);
+          final previous = playbackDiagnostics.value;
+          final sample = monitor.sample(
+            decoderDrops: decoder,
+            presentationDrops: presented,
+            bufferSeconds: cache ??
+                (state.buffer - state.position).inMilliseconds / 1000,
+            buffering: buffering,
+            playing: state.playing && !state.completed,
+            seeking: seeking,
+            supplyLimited: lease?.currentStatus.diagnostics?.supplyLimited ?? false,
+          );
+          runInAction(() => playbackDiagnostics.value = sample);
+          if (adaptive) {
+            (lease as PlaybackDemandSink).updateDemand(PlaybackDemand(
+              bufferSeconds: sample.bufferSeconds,
+              durationSeconds: state.duration.inMilliseconds / 1000,
+              playing: sample.playing,
+              buffering: buffering,
+              seeking: seeking,
+              speed: state.rate,
+              bitsPerSecond: video != null && video.isFinite && video > 0
+                  ? video + (state.audioBitrate ?? 0)
+                  : null,
+            ));
           }
-        } on Object {
-          // 无实时码率时由会话按文件大小及总时长估算。
+          if (previous?.status != sample.status ||
+              (sample.playing && !seeking && (decoder != previous?.decoderDrops ||
+                  presented != previous?.presentationDrops))) {
+            AppLogger().i('PlaybackDiagnostics status=${sample.status} '
+                'cacheSec=${sample.bufferSeconds.toStringAsFixed(2)} '
+                'deltaSec=${sample.bufferDelta?.toStringAsFixed(2) ?? "unknown"} '
+                'decoderDrops=$decoder presentationDrops=$presented');
+          }
         } finally {
           polling = false;
         }
-        if (!isCurrent()) return;
-        final state = player.state;
-        sink.updateDemand(PlaybackDemand(
-          bufferSeconds: (state.buffer - state.position).inMilliseconds / 1000,
-          durationSeconds: state.duration.inMilliseconds / 1000,
-          playing: state.playing,
-          buffering: state.buffering,
-          speed: state.rate,
-          bitsPerSecond: bits,
-        ));
       });
     }
     await _prepareSubtitleTrackState(pp);
@@ -1114,9 +1155,12 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
         (manual || _embeddedTrackSelection.canAutomaticallySelectAudio);
     final previousId = selectedAudioTrackId;
     try {
-      await _prepareAudioTrackOutput(player, track);
-      if (!isCurrent()) return false;
-      await player.setAudioTrack(track);
+      if (previousId != track.id) {
+        await _prepareAudioTrackOutput(player, track);
+        if (!isCurrent()) return false;
+        _noteTrackChange();
+        await player.setAudioTrack(track);
+      }
       if (!isCurrent()) return false;
       selectedAudioTrackId = track.id;
       if (manual) {
@@ -1171,6 +1215,18 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
             _subtitleTrackSelection
                 .canApplyAutomaticSelection(automaticRevision));
     try {
+      // media_kit 的轨道列表会在选轨后再次通知。重复关开同一条字幕会触发刷新定位。
+      if (previousId == track.id && currentSubtitlePath.isEmpty) {
+        if (manual) {
+          await _rememberTrack(
+              workKey,
+              availableEmbeddedSubtitleTracks
+                  .where((value) => value.id == track.id)
+                  .firstOrNull);
+        }
+        return isCurrent();
+      }
+      _noteTrackChange();
       await _clearSubtitleTrackForSwitch();
       if (!isCurrent()) return false;
       await player.setSubtitleTrack(track);
@@ -1187,7 +1243,6 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
           'no',
         );
         if (!isCurrent()) return false;
-        await _trySetNativeSubtitleProperty(platform, 'sid', track.id);
       }
       if (!isCurrent()) return false;
       selectedEmbeddedSubtitleTrackId = track.id;
@@ -1464,6 +1519,7 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
     if (subtitle != null && currentSubtitlePath.isEmpty) {
       await selectEmbeddedSubtitleTrack(subtitle.id, manual: false);
     } else if (currentSubtitlePath.isEmpty &&
+        selectedEmbeddedSubtitleTrackId.isNotEmpty &&
         (seriesSubtitle?.code == 'off' ||
             (seriesSubtitle == null && globalSubtitle?.code == 'off'))) {
       await _disableSubtitleTrack();
@@ -1509,7 +1565,10 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
       subtitleCandidates.clear();
       return;
     }
-    final candidates = await _localSubtitleMatcher.findAllForVideo(videoUrl);
+    final params = _lastInitParams;
+    final candidates = await _localSubtitleMatcher.findAllForVideo(videoUrl,
+        sourcePath: params?.subtitleSearchRoot);
+    if (_disposeRequested || !identical(params, _lastInitParams)) return;
     subtitleCandidates
       ..clear()
       ..addAll(candidates);
@@ -1714,6 +1773,8 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
           _isMediaOperationActive(refreshedToken, lifecycleToken)) {
         await pause();
       }
+      return true;
+    } on CloudPlaybackCancelled {
       return true;
     } on Object catch (refreshError, stackTrace) {
       if (!_isMediaOperationActive(mediaToken, lifecycleToken)) return true;
@@ -1952,10 +2013,28 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
     }
   }
 
+  void _noteTrackChange() {
+    _recentTrackChange
+      ..reset()
+      ..start();
+  }
+
+  void _noteSeek({required bool trackRefresh}) {
+    _recentSeek
+      ..reset()
+      ..start();
+    final afterTrack = trackRefresh && _recentTrackChange.isRunning &&
+        _recentTrackChange.elapsed.inSeconds < 3;
+    AppLogger().i('PlaybackDiagnostics event=${trackRefresh ? "refresh_seek" : "seek"} '
+        'afterTrackChange=$afterTrack '
+        'cacheSec=${playbackDiagnostics.value?.bufferSeconds.toStringAsFixed(2) ?? "unknown"}');
+  }
+
   Future<void> seek(Duration duration, {bool enableSync = true}) async {
     final player = mediaPlayer;
     if (_disposeRequested || player == null) return;
     currentPosition = duration;
+    _noteSeek(trackRefresh: false);
     await player.seek(duration);
   }
 
@@ -2013,6 +2092,9 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
   Future<void> _disposePlayerResources() async {
     _streamDemandTimer?.cancel();
     _streamDemandTimer = null;
+    _recentSeek.stop();
+    _recentTrackChange.stop();
+    runInAction(() => playbackDiagnostics.value = null);
     _anime4kLayoutDebounce?.cancel();
     _anime4kLayoutDebounce = null;
     _anime4kOutputPixels = Size.zero;
@@ -2074,9 +2156,19 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
   }
 
   Future<void> stop() async {
+    if (_disposeRequested) return;
+    _mediaOperations.invalidate();
+    loading = true;
     try {
-      await mediaPlayer?.stop();
-      loading = true;
+      await _playerInitLock.synchronized(() async {
+        if (_disposeRequested) return;
+        final player = mediaPlayer;
+        // 立即分离上一集的中转租约，延迟完成的 stop 不能关闭新一集的租约。
+        await Future.wait<void>([
+          _playbackLeaseCoordinator.close(),
+          if (player != null) player.stop(),
+        ]);
+      });
     } catch (e) {
       AppLogger().d('停止播放失败', error: e);
     }

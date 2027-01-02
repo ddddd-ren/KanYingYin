@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:kanyingyin/features/library/application/media_technical_badges.dart';
@@ -10,6 +10,8 @@ import 'package:kanyingyin/features/library/application/media_library_user_state
 import 'package:kanyingyin/features/library/application/media_library_user_state_repository.dart';
 import 'package:kanyingyin/features/library/presentation/media_classification_dialog.dart';
 import 'package:kanyingyin/features/library/presentation/library_search_field.dart';
+import 'package:kanyingyin/features/library/presentation/library_toolbar_controls.dart';
+import 'package:kanyingyin/theme/desktop_controls.dart';
 import 'package:kanyingyin/features/settings/application/typed_settings.dart';
 import 'package:kanyingyin/features/library/presentation/immersive_media_card.dart';
 import 'package:kanyingyin/modules/local/local_media_index_item.dart';
@@ -220,10 +222,10 @@ class _LibrarySheetContentState extends State<LibrarySheetContent> {
             return Column(
               children: [
                 _header(cs, tt, library.series.length),
-                _searchBar(cs),
+                _searchBar(),
                 _tagRow(cs, tt, availableCategories, availableGenres,
-                    availableCustomTags),
-                if (all.isNotEmpty) _sortRow(cs, tt),
+                    availableCustomTags,
+                    showSort: all.isNotEmpty),
                 Expanded(
                   child: series.isEmpty
                       ? Center(
@@ -299,6 +301,7 @@ class _LibrarySheetContentState extends State<LibrarySheetContent> {
           ...widget.headerActions,
           IconButton(
             tooltip: '重新扫描',
+            style: DesktopControls.iconStyle(context),
             onPressed:
                 widget.controller.isIndexingLibrary ? null : widget.onRefresh,
             icon: widget.controller.isIndexingLibrary
@@ -311,75 +314,76 @@ class _LibrarySheetContentState extends State<LibrarySheetContent> {
         ]),
       );
 
-  Widget _searchBar(ColorScheme cs) => Padding(
+  Widget _searchBar() => Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-        child: SizedBox(
-          height: 36,
-          child: LibrarySearchField(
-            controller: _searchCtrl,
-            onClear: () {
-              _searchCtrl.clear();
-              setState(() => _query = '');
-            },
-            decoration: InputDecoration(
-              hintText: '搜索系列名称',
-              prefixIcon: const Icon(Icons.search, size: 18),
-              filled: true,
-              fillColor: cs.surfaceContainerHighest.withValues(alpha: 0.45),
-              border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: BorderSide.none),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-              isDense: true,
-            ),
-            onChanged: (v) => setState(() => _query = v.trim()),
-          ),
+        child: LibrarySearchField(
+          controller: _searchCtrl,
+          onClear: () {
+            _searchCtrl.clear();
+            setState(() => _query = '');
+          },
+          decoration: const InputDecoration(hintText: '搜索系列名称'),
+          onChanged: (v) => setState(() => _query = v.trim()),
         ),
       );
 
   Widget _tagRow(ColorScheme cs, TextTheme tt, List<String> availableCategories,
-      List<String> availableGenres, List<String> availableCustomTags) {
+      List<String> availableGenres, List<String> availableCustomTags,
+      {required bool showSort}) {
     final genreStatus = widget.controller.libraryGenreRefreshError;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(children: [
-            Icon(Icons.sell_outlined, size: 17, color: cs.primary),
-            const SizedBox(width: 4),
-            PopupMenuButton<String>(
-              tooltip: '筛选 TMDB 类型',
-              onSelected: (value) => setState(() {
-                if (value == '__clear__') {
-                  _selectedCategories.clear();
-                  _selectedGenres.clear();
-                  _selectedCustomTags.clear();
-                  return;
-                }
-                final separator = value.indexOf(':');
-                if (separator < 0) return;
-                final selected = switch (value.substring(0, separator)) {
-                  'category' => _selectedCategories,
-                  'genre' => _selectedGenres,
-                  'custom' => _selectedCustomTags,
-                  _ => null,
-                };
-                if (selected == null) return;
-                final label = value.substring(separator + 1);
-                if (!selected.remove(label)) selected.add(label);
-              }),
-              itemBuilder: (_) => _tagMenuEntries(
-                availableCategories,
-                availableGenres,
-                availableCustomTags,
-              ),
-              child: Text(
-                _selectedTagCount == 0 ? '类型' : '类型 $_selectedTagCount',
-                style: tt.bodySmall,
-              ),
-            ),
-          ]),
+          Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                LibraryMenuButton<String>(
+                  tooltip: '筛选 TMDB 类型',
+                  icon: const Icon(Icons.filter_list_rounded),
+                  active: _selectedTagCount != 0,
+                  onSelected: (value) => setState(() {
+                    if (value == '__clear__') {
+                      _selectedCategories.clear();
+                      _selectedGenres.clear();
+                      _selectedCustomTags.clear();
+                      return;
+                    }
+                    final separator = value.indexOf(':');
+                    if (separator < 0) return;
+                    final selected = switch (value.substring(0, separator)) {
+                      'category' => _selectedCategories,
+                      'genre' => _selectedGenres,
+                      'custom' => _selectedCustomTags,
+                      _ => null,
+                    };
+                    if (selected == null) return;
+                    final label = value.substring(separator + 1);
+                    if (!selected.remove(label)) selected.add(label);
+                  }),
+                  itemBuilder: (_) => _tagMenuEntries(
+                    availableCategories,
+                    availableGenres,
+                    availableCustomTags,
+                  ),
+                  label:
+                      _selectedTagCount == 0 ? '类型' : '类型 $_selectedTagCount',
+                ),
+                if (showSort)
+                  for (final option in const {
+                    'name': '名称',
+                    'modified': '更新时间',
+                    'rating': '评分',
+                  }.entries)
+                    LibraryChoiceTab(
+                      label: option.value,
+                      compact: true,
+                      selected: _sortBy == option.key,
+                      onPressed: () => setState(() => _sortBy = option.key),
+                    ),
+              ]),
           if (widget.controller.isRefreshingLibraryGenres) ...[
             const SizedBox(height: 5),
             Row(children: [
@@ -482,34 +486,6 @@ class _LibrarySheetContentState extends State<LibrarySheetContent> {
       enabled: false,
       height: 8,
       child: SizedBox.shrink(),
-    );
-  }
-
-  Widget _sortRow(ColorScheme cs, TextTheme tt) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-        child: Row(children: [
-          _chip(cs, tt, '名称', 'name'),
-          const SizedBox(width: 6),
-          _chip(cs, tt, '更新时间', 'modified'),
-          const SizedBox(width: 6),
-          _chip(cs, tt, '评分', 'rating'),
-        ]),
-      );
-
-  Widget _chip(ColorScheme cs, TextTheme tt, String label, String field) {
-    final active = _sortBy == field;
-    return GestureDetector(
-      onTap: () => setState(() => _sortBy = field),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: active ? cs.primaryContainer : Colors.transparent,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Text(label,
-            style: tt.bodySmall
-                ?.copyWith(color: active ? cs.onPrimaryContainer : cs.outline)),
-      ),
     );
   }
 
@@ -688,6 +664,12 @@ class _LibrarySheetContentState extends State<LibrarySheetContent> {
       ),
     );
     if (selected == null || !context.mounted) return;
+    if (selected.mediaType == TmdbMediaType.tv && series.episodes.length == 1) {
+      await confirmLocalEpisodeMatch(context: context,
+          controller: widget.controller,
+          paths: [series.episodes.single.path], selected: selected);
+      return;
+    }
     final selectedResult = await widget.controller.selectTmdbCandidate(
       series.title,
       selected,

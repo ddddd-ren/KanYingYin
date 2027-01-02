@@ -1,7 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/features/library/application/library_versions.dart';
 import 'package:kanyingyin/features/library/application/media_library_category.dart';
 import 'package:kanyingyin/features/library/presentation/immersive_media_card.dart';
+import 'package:kanyingyin/features/library/presentation/library_toolbar_controls.dart';
+import 'package:kanyingyin/theme/desktop_controls.dart';
 import 'package:kanyingyin/modules/cloud/cloud_source.dart';
 import 'package:kanyingyin/pages/cloud/resources/cloud_version_info.dart';
 import 'package:kanyingyin/repositories/cloud_video_info_repository.dart';
@@ -23,7 +25,7 @@ class CloudWallFilters extends StatelessWidget {
       required this.onProvider,
       required this.onCategory});
   final CloudWallDisplay display;
-  final ValueChanged<CloudWallDisplay> onDisplay;
+  final ValueChanged<CloudWallDisplay>? onDisplay;
   final Set<String> available;
   final Map<String, String> connections;
   final String? connection;
@@ -37,81 +39,84 @@ class CloudWallFilters extends StatelessWidget {
   Widget build(BuildContext context) {
     Widget option(String label, String? value, String? current,
             ValueChanged<String?> change) =>
-        ChoiceChip(
-          key: ValueKey('cloud-quick-$label'),
-          label: Text(label),
+        LibraryChoiceTab(
+          chipKey: ValueKey('cloud-quick-$label'),
+          label: label,
           selected: current == value,
-          showCheckmark: false,
-          visualDensity: VisualDensity.compact,
-          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          onSelected: (_) => change(value),
+          compact: true,
+          onPressed: () => change(value),
         );
     final providers =
         ['夸克', '115', '百度', '迅雷', 'OpenList'].where(available.contains);
-    return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 12, 6),
-        child: Align(
-            alignment: Alignment.centerLeft,
-            child: Wrap(spacing: 20, runSpacing: 5, children: [
-              Wrap(spacing: 6, runSpacing: 5, children: [
-                option('全部网盘', null, provider, onProvider),
-                for (final label in providers)
-                  option(label, label, provider, onProvider),
-              ]),
-              if (connections.isNotEmpty)
-                DropdownButtonHideUnderline(
+    return Wrap(
+        spacing: 12,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Wrap(spacing: 2, children: [
+            option('全部网盘', null, provider, onProvider),
+            for (final label in providers)
+              option(label, label, provider, onProvider),
+          ]),
+          if (connections.isNotEmpty)
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                  minHeight: DesktopControls.extent(context), maxWidth: 216),
+              child: DropdownButtonHideUnderline(
                   child: DropdownButton<String>(
-                    key: const ValueKey('cloud-connection-filter'),
-                    value: connection ?? '',
-                    isDense: true,
-                    borderRadius: BorderRadius.circular(12),
-                    items: [
-                      const DropdownMenuItem(value: '', child: Text('全部来源')),
-                      for (final option in connections.entries)
-                        DropdownMenuItem(
-                            value: option.key,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 180),
-                              child: Text(option.value,
-                                  overflow: TextOverflow.ellipsis),
-                            )),
-                    ],
-                    onChanged: (value) =>
-                        onConnection(value == '' ? null : value),
-                  ),
-                ),
-              MenuAnchor(
-                menuChildren: [
-                  for (final mode in CloudWallDisplay.values)
-                    MenuItemButton(
-                      key: ValueKey('cloud-display-${mode.name}'),
-                      leadingIcon:
-                          Icon(display == mode ? Icons.check : null, size: 18),
-                      onPressed: () => onDisplay(mode),
-                      child: Text('${mode.label}显示'),
-                    ),
+                key: const ValueKey('cloud-connection-filter'),
+                value: connection ?? '',
+                isDense: true,
+                itemHeight: null,
+                style: Theme.of(context).textTheme.labelLarge,
+                icon: const Icon(Icons.expand_more_rounded, size: 18),
+                borderRadius: BorderRadius.circular(12),
+                items: [
+                  const DropdownMenuItem(value: '', child: Text('全部来源')),
+                  for (final option in connections.entries)
+                    DropdownMenuItem(
+                        value: option.key,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 180),
+                          child: Text(option.value,
+                              overflow: TextOverflow.ellipsis),
+                        )),
                 ],
-                builder: (context, controller, _) => OutlinedButton.icon(
-                  key: const ValueKey('cloud-display-mode'),
-                  style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-                  onPressed: () => controller.isOpen
+                onChanged: (value) => onConnection(value == '' ? null : value),
+              )),
+            ),
+          MenuAnchor(
+            menuChildren: [
+              for (final mode in CloudWallDisplay.values)
+                MenuItemButton(
+                  key: ValueKey('cloud-display-${mode.name}'),
+                  leadingIcon:
+                      Icon(display == mode ? Icons.check : null, size: 18),
+                  onPressed: () => onDisplay?.call(mode),
+                  style: DesktopControls.buttonStyle(context,
+                      active: display == mode),
+                  child: Text('${mode.label}显示'),
+                ),
+            ],
+            builder: (context, controller, _) => TextButton.icon(
+              key: const ValueKey('cloud-display-mode'),
+              style: DesktopControls.buttonStyle(context,
+                  active: controller.isOpen),
+              onPressed: onDisplay == null
+                  ? null
+                  : () => controller.isOpen
                       ? controller.close()
                       : controller.open(),
-                  icon: const Icon(Icons.view_module_outlined, size: 18),
-                  label: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Text('${display.label}显示'),
-                    const Icon(Icons.arrow_drop_down, size: 18),
-                  ]),
-                ),
-              ),
-              Wrap(spacing: 6, runSpacing: 5, children: [
-                option('全部类型', null, category, onCategory),
-                for (final label in MediaLibraryCategory.labels)
-                  option(label, label, category, onCategory),
-              ]),
-            ])));
+              icon: const Icon(Icons.view_module_outlined, size: 18),
+              label: Text('${display.label}显示',
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          ),
+          Wrap(spacing: 2, children: [
+            option('全部类型', null, category, onCategory),
+            for (final label in MediaLibraryCategory.labels)
+              option(label, label, category, onCategory),
+          ]),
+        ]);
   }
 }
 
@@ -138,10 +143,9 @@ class CloudRefreshMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final available = sources.any(canRefresh);
-    return PopupMenuButton<List<CloudSource>>(
-      key: const ValueKey('cloud-refresh-menu'),
+    return LibraryMenuButton<List<CloudSource>>(
+      menuKey: const ValueKey('cloud-refresh-menu'),
       tooltip: '选择刷新范围',
-      position: PopupMenuPosition.under,
       enabled: available,
       onSelected: onSelected,
       itemBuilder: (context) => [
@@ -186,12 +190,7 @@ class CloudRefreshMenu extends StatelessWidget {
             ]),
           ),
       ],
-      child: SizedBox(
-        width: 30,
-        height: 40,
-        child: Icon(Icons.arrow_drop_down,
-            color: available ? null : Theme.of(context).disabledColor),
-      ),
+      icon: const Icon(Icons.expand_more_rounded),
     );
   }
 }
@@ -247,10 +246,11 @@ class CloudSourceActivities extends StatelessWidget {
                               onPressed: owner.stopping ? null : owner.stopScan,
                               child: Text(owner.stopping ? '正在停止' : '停止'))
                         else ...[
-                          TextButton(
-                              onPressed:
-                                  owner.loading ? null : () => owner.retry(),
-                              child: const Text('重试')),
+                          if (owner.selectedSource?.remoteRoots.isEmpty != true)
+                            TextButton(
+                                onPressed:
+                                    owner.loading ? null : () => owner.retry(),
+                                child: const Text('重试')),
                           if (owner.scanRecoveryLabel case final label?)
                             TextButton(
                                 onPressed: () => onRecover(owner),
@@ -349,7 +349,8 @@ Future<CloudVersionChoice?> chooseCloudVersion(
   }
   bool isPreferred(CloudWallResource resource, LibraryVersion version) =>
       preferred != null &&
-      (version.key == preferred || resource.preferenceKey(version) == preferred);
+      (version.key == preferred ||
+          resource.preferenceKey(version) == preferred);
   final index = options.indexWhere((item) =>
       isPreferred(item.resource, item.version) &&
       !item.resource.owner.unavailable);

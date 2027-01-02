@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:kanyingyin/app/startup_landing.dart';
 import 'package:kanyingyin/pages/menu/menu.dart';
 

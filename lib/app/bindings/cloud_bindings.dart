@@ -154,6 +154,7 @@ void registerCloudBindings(Injector i) {
       seriesMatchRuleRepository: Modular.get<CloudSeriesMatchRuleRepository>(),
       episodeMatchRuleRepository:
           Modular.get<CloudEpisodeMatchRuleRepository>(),
+      workTmdbRepository: Modular.get<CloudWorkTmdbRepository>(),
       minRecognizedVideoSizeBytesProvider: () =>
           Modular.get<MediaRecognitionSettings>().cloudMinSizeBytes,
     ),

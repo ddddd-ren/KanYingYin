@@ -25,6 +25,11 @@ typedef CloudPlaybackClientFactory = CloudDriveClient Function(
   bool allowSelfSignedCertificate,
 );
 
+typedef CloudPlaybackInitializer = Future<CloudResolvedPlayback> Function(
+  CloudPlaybackTarget target, {
+  CloudPlaybackRequestToken? requestToken,
+});
+
 class CloudPlaybackTarget {
   const CloudPlaybackTarget({
     required this.sourceId,
@@ -98,6 +103,19 @@ class CloudPlaybackHttpException implements Exception {
 
 /// 不展示上游异常文本，避免输出临时签名、用户目录和账号信息。
 String cloudPlaybackErrorMessage(Object error) => switch (error) {
+      CloudPlaybackCancelled() ||
+      CloudDriveException(type: CloudDriveErrorType.cancelled) =>
+        '已取消播放',
+      CloudDriveException(addressIssue: CloudPlaybackAddressIssue.missingLink) =>
+        'OpenList 未返回播放直链，请检查挂载目录的下载或代理设置',
+      CloudDriveException(addressIssue: CloudPlaybackAddressIssue.malformedLink) =>
+        'OpenList 返回的直链格式无效，请检查服务地址和挂载设置',
+      CloudDriveException(addressIssue: CloudPlaybackAddressIssue.unsupportedProtocol) =>
+        'OpenList 直链协议不支持，请使用 HTTP 或 HTTPS 播放地址',
+      CloudDriveException(addressIssue: CloudPlaybackAddressIssue.unsupported115Source) =>
+        '当前 OpenList 服务地址不支持 115 取链，请检查来源设置',
+      CloudDriveException(addressIssue: CloudPlaybackAddressIssue.unsupported115Download) =>
+        'OpenList 返回的 115 下载地址不受支持，请检查 115 挂载或同源代理设置',
       CloudDriveException(
         type: CloudDriveErrorType.authentication ||
             CloudDriveErrorType.invalidPassword ||
@@ -111,7 +129,7 @@ String cloudPlaybackErrorMessage(Object error) => switch (error) {
         '网盘请求过于频繁，请稍后重试',
       CloudDriveException(type: CloudDriveErrorType.expiredLink) ||
       CloudRangeRemoteAuthenticationException() ||
-      CloudPlaybackHttpException(statusCode: 401 || 403 || 412) =>
+      CloudPlaybackHttpException(statusCode: 401 || 403 || 410 || 412) =>
         '播放链接已失效，请重新点播。若仍失败，请检查网盘授权',
       CloudDriveException(type: CloudDriveErrorType.notFound) =>
         '未找到网盘文件，请刷新目录后重试',
@@ -143,6 +161,7 @@ String cloudPlaybackErrorDetails(Object error) {
       RegExp(r'^(?:[a-z0-9-]{1,63}\.)?115cdn\.(?:net|com)$').hasMatch(host);
   return 'errorType=${error.runtimeType}'
       '${error is CloudDriveException ? ' reason=${error.type.name}' : ''}'
+      '${error is CloudDriveException && error.addressIssue != null ? ' addressIssue=${error.addressIssue!.name}' : ''}'
       '${publicHost ? ' host=$host' : ''}';
 }
 
@@ -150,6 +169,7 @@ bool shouldRefreshCloudLink(Object error) {
   if (error is CloudPlaybackHttpException) {
     return error.statusCode == 401 ||
         error.statusCode == 403 ||
+        error.statusCode == 410 ||
         error.statusCode == 412;
   }
   if (error is String) {
@@ -158,7 +178,7 @@ bool shouldRefreshCloudLink(Object error) {
       caseSensitive: false,
     ).hasMatch(error);
     return RegExp(
-          r'\b(?:http status|http error|status code)\s*[:=]?\s*(?:401|403|412)\b',
+          r'\b(?:http status|http error|status code)\s*[:=]?\s*(?:401|403|410|412)\b',
           caseSensitive: false,
         ).hasMatch(error) ||
         (!decoderFailure &&
@@ -195,16 +215,41 @@ class CloudPlaybackSessionToken {
 }
 
 class CloudPlaybackRequestToken {
-  const CloudPlaybackRequestToken(this.sessionGeneration, this.requestId);
+  CloudPlaybackRequestToken(this.sessionGeneration, this.requestId);
   final int sessionGeneration;
   final int requestId;
+
+  // 只登记取链和探测期间的资源，已交接给播放器的租约由播放器释放。
+  final _pending = <Future<void> Function()>{};
+  bool _cancelled = false;
+  bool get isCancelled => _cancelled;
+
+  void _throwIfCancelled() {
+    if (_cancelled) throw const CloudPlaybackCancelled();
+  }
+
+  void _cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    for (final close in _pending) {
+      Future<void>.sync(close).ignore();
+    }
+    _pending.clear();
+  }
 }
 
 class CloudPlaybackOperationCoordinator {
   int _sessionGeneration = 0;
   int _requestId = 0;
+  CloudPlaybackRequestToken? _current;
+
+  void cancelRequest() {
+    _current?._cancel();
+    _current = null;
+  }
 
   CloudPlaybackSessionToken beginSession() {
+    cancelRequest();
     _sessionGeneration++;
     _requestId = 0;
     return CloudPlaybackSessionToken(_sessionGeneration);
@@ -212,14 +257,15 @@ class CloudPlaybackOperationCoordinator {
 
   CloudPlaybackRequestToken beginRequest(CloudPlaybackSessionToken session) {
     if (session.generation != _sessionGeneration) {
-      return CloudPlaybackRequestToken(session.generation, -1);
+      return CloudPlaybackRequestToken(session.generation, -1).._cancel();
     }
-    return CloudPlaybackRequestToken(session.generation, ++_requestId);
+    cancelRequest();
+    return _current =
+        CloudPlaybackRequestToken(session.generation, ++_requestId);
   }
 
   bool isCurrent(CloudPlaybackRequestToken request) =>
-      request.sessionGeneration == _sessionGeneration &&
-      request.requestId == _requestId;
+      identical(_current, request) && !request.isCancelled;
 }
 
 class CloudPlaybackNavigationCoordinator {
@@ -390,25 +436,30 @@ class CloudPlaybackResolver {
   final CloudRangeRelayStarter _relayStarter;
   final ConfirmOpenListRoute? confirmOpenListRoute;
 
-  Future<CloudResolvedPlayback> resolve(CloudPlaybackTarget target) =>
-      CloudBackgroundWork.shared.prioritizePlayback(() => _resolve(target));
+  Future<CloudResolvedPlayback> resolve(
+    CloudPlaybackTarget target, {
+    CloudPlaybackRequestToken? requestToken,
+  }) =>
+      CloudBackgroundWork.shared
+          .prioritizePlayback(() => _resolve(target, requestToken));
 
-  Future<CloudResolvedPlayback> _resolve(CloudPlaybackTarget target) async {
+  Future<CloudResolvedPlayback> _resolve(
+    CloudPlaybackTarget target,
+    CloudPlaybackRequestToken? requestToken,
+  ) async {
+    requestToken?._throwIfCancelled();
     final timer = Stopwatch()..start();
     final source = await _sourceRepository.getById(target.sourceId);
+    requestToken?._throwIfCancelled();
     if (source == null || !source.enabled) {
       throw StateError('网盘来源不存在或已停用');
     }
-    CloudDriveClient? client;
     var stage = 'resolve';
     void mark(String name) => AppLogger().i(
         'CloudPlayback: provider=${source.type.name} stage=$name elapsedMs=${timer.elapsedMilliseconds}');
     try {
-      client = _providerRegistry.createClient(source, _credentialStore);
-      final resource = await client.resolvePlayback(CloudRemoteRef(
-        id: target.remoteId.isEmpty ? target.remotePath : target.remoteId,
-        path: target.remotePath,
-      ));
+      final resource = await _fetchResource(source, target, requestToken);
+      requestToken?._throwIfCancelled();
       mark('resolved');
       stage = 'route';
       final server = source.type == CloudSourceType.openList &&
@@ -422,6 +473,7 @@ class CloudPlaybackResolver {
         final allowed = confirm == null
             ? route == OpenListPlaybackRoute.direct
             : await confirm(source, target, route);
+        requestToken?._throwIfCancelled();
         if (!allowed) throw const CloudPlaybackCancelled();
       }
       final is115 = resource.transport == CloudPlaybackTransport.rangeRelay &&
@@ -479,17 +531,28 @@ class CloudPlaybackResolver {
           reader = _providerRegistry.createRangeReader(
             source: source,
             resource: resource,
-            refreshResource: () => CloudBackgroundWork.shared
-                .prioritizePlayback(
-                    () => _refreshRangeResource(source, target, resource)),
+            refreshResource: () => CloudBackgroundWork.shared.prioritizePlayback(
+              () => _refreshRangeResource(source, target, resource, requestToken),
+            ),
             credentialStore: _credentialStore,
           );
-          final relay = await _relayStarter(
-            reader: reader,
-            providerKey: source.id,
-            providerName: _providerRegistry.providerName(source.type),
-            providerType: source.type,
-          );
+          final closeReader = reader.close;
+          requestToken?._pending.add(closeReader);
+          final CloudRangeRelayPlayback relay;
+          try {
+            relay = await _relayStarter(
+              reader: reader,
+              providerKey: source.id,
+              providerName: _providerRegistry.providerName(source.type),
+              providerType: source.type,
+            );
+          } finally {
+            requestToken?._pending.remove(closeReader);
+          }
+          if (requestToken?.isCancelled == true) {
+            await relay.lease.close();
+            throw const CloudPlaybackCancelled();
+          }
           videoUri = relay.uri;
           httpHeaders = const <String, String>{};
           networkRoute = PlaybackNetworkRoute.direct;
@@ -497,7 +560,9 @@ class CloudPlaybackResolver {
           totalBytes = relay.totalLength;
           mark('range-ready');
         } on Object {
+          requestToken?._throwIfCancelled();
           await reader?.close();
+          requestToken?._throwIfCancelled();
           if (source.type != CloudSourceType.quark ||
               !const QuarkRequestPolicy()
                   .isTrustedOriginalDownloadUri(resource.uri)) {
@@ -521,11 +586,28 @@ class CloudPlaybackResolver {
     } on CloudPlaybackCancelled {
       rethrow;
     } on Object catch (error) {
+      requestToken?._throwIfCancelled();
       AppLogger().w('CloudPlayback: provider=${source.type.name} stage=$stage '
           'elapsedMs=${timer.elapsedMilliseconds} ${cloudPlaybackErrorDetails(error)}');
       rethrow;
+    }
+  }
+
+  Future<CloudPlaybackResource> _fetchResource(
+    CloudSource source,
+    CloudPlaybackTarget target,
+    CloudPlaybackRequestToken? requestToken,
+  ) async {
+    requestToken?._throwIfCancelled();
+    final client = _providerRegistry.createClient(source, _credentialStore);
+    Future<void>? closing;
+    Future<void> close() => closing ??= client.close();
+    requestToken?._pending.add(close);
+    try {
+      return await client.resolvePlayback(_remoteRef(target));
     } finally {
-      await client?.close();
+      requestToken?._pending.remove(close);
+      await close();
     }
   }
 
@@ -533,8 +615,11 @@ class CloudPlaybackResolver {
     CloudSource original,
     CloudPlaybackTarget target,
     CloudPlaybackResource previous,
+    CloudPlaybackRequestToken? requestToken,
   ) async {
+    requestToken?._throwIfCancelled();
     final source = await _sourceRepository.getById(original.id);
+    requestToken?._throwIfCancelled();
     if (source == null ||
         !source.enabled ||
         source.type != original.type ||
@@ -544,21 +629,17 @@ class CloudPlaybackResolver {
                 OpenListAddress.normalize(original.baseUrl)) {
       throw StateError('网盘来源不存在或已停用');
     }
-    final client = _providerRegistry.createClient(source, _credentialStore);
-    try {
-      final resource = await client.resolvePlayback(_remoteRef(target));
-      if (source.type == CloudSourceType.openList &&
-          OpenListAddress.isProxyUrl(source.baseUrl, previous.uri) !=
-              OpenListAddress.isProxyUrl(source.baseUrl, resource.uri)) {
-        throw const CloudRangeRemoteProtocolException('播放线路发生变化，请重新选择');
-      }
-      if (resource.transport != CloudPlaybackTransport.rangeRelay) {
-        throw const CloudRangeRemoteProtocolException('刷新后未返回云盘原文件地址');
-      }
-      return resource;
-    } finally {
-      await client.close();
+    final resource = await _fetchResource(source, target, requestToken);
+    requestToken?._throwIfCancelled();
+    if (source.type == CloudSourceType.openList &&
+        OpenListAddress.isProxyUrl(source.baseUrl, previous.uri) !=
+            OpenListAddress.isProxyUrl(source.baseUrl, resource.uri)) {
+      throw const CloudRangeRemoteProtocolException('播放线路发生变化，请重新选择');
     }
+    if (resource.transport != CloudPlaybackTransport.rangeRelay) {
+      throw const CloudRangeRemoteProtocolException('刷新后未返回云盘原文件地址');
+    }
+    return resource;
   }
 
   CloudRemoteRef _remoteRef(CloudPlaybackTarget target) => CloudRemoteRef(

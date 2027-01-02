@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kanyingyin/features/settings/presentation/settings_presentation.dart';
@@ -261,11 +261,12 @@ void main() {
       ),
     );
 
-    final surface = tester.widget<DecoratedBox>(
+    final surface = tester.widget<Material>(
       find.byKey(const ValueKey<String>('settings-page-surface')),
     );
-    final decoration = surface.decoration as BoxDecoration;
-    expect(decoration.borderRadius, BorderRadius.circular(14));
-    expect(decoration.border, isNotNull);
+    final shape = surface.shape as RoundedRectangleBorder;
+    expect(shape.borderRadius, BorderRadius.circular(14));
+    expect(shape.side, isNot(BorderSide.none));
+    expect(surface.color, isNotNull);
   });
 }

@@ -562,7 +562,8 @@ class _CloudResourcePosterWallState extends State<CloudResourcePosterWall> {
   }
 
   bool _needsManualConfirmation(CloudResourceMediaGroup group) =>
-      group.hasConflictingWork || (group.isWorkScoped
+      group.hasConflictingWork ||
+      (group.isWorkScoped
           ? group.workRecord?.status == CloudWorkTmdbStatus.conflict
           : group.record?.status == CloudResourceTmdbStatus.conflict);
 

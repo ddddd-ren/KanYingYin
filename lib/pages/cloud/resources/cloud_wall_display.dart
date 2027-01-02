@@ -41,7 +41,8 @@ List<CloudWallCard> _projectCards(
     }
   }
   for (final seasons in bySeries.values) {
-    final numbers = seasons.map((c) => c.first.group.displaySeasonNumber).toSet();
+    final numbers =
+        seasons.map((c) => c.first.group.displaySeasonNumber).toSet();
     if (numbers.length < 2 ||
         (numbers.length != seasons.length &&
             seasons.first.first._match == null)) {
@@ -49,8 +50,8 @@ List<CloudWallCard> _projectCards(
       continue;
     }
     seasons.sort((a, b) {
-      final order =
-          a.first.group.displaySeasonNumber!.compareTo(b.first.group.displaySeasonNumber!);
+      final order = a.first.group.displaySeasonNumber!
+          .compareTo(b.first.group.displaySeasonNumber!);
       return order != 0
           ? order
           : a.first.source.id.compareTo(b.first.source.id);
@@ -74,10 +75,11 @@ List<CloudWallCard> _projectCards(
         a.seriesTitle.toLowerCase().compareTo(b.seriesTitle.toLowerCase());
     if (title != 0) return title;
     final x = a.first.group, y = b.first.group;
-    final season = (x.displaySeasonNumber ?? -1).compareTo(y.displaySeasonNumber ?? -1);
+    final season =
+        (x.displaySeasonNumber ?? -1).compareTo(y.displaySeasonNumber ?? -1);
     if (season != 0) return season;
-    final episode =
-        (x.displayEpisodeNumber(x.anchor) ?? -1).compareTo(y.displayEpisodeNumber(y.anchor) ?? -1);
+    final episode = (x.displayEpisodeNumber(x.anchor) ?? -1)
+        .compareTo(y.displayEpisodeNumber(y.anchor) ?? -1);
     return episode != 0 ? episode : x.stableKey.compareTo(y.stableKey);
   });
   return result;
@@ -105,6 +107,7 @@ Iterable<CloudWallCard> _episodes(CloudWallCard card) sync* {
           ? 'file:${file.id}|${file.remotePath}'
           : number.toString();
     }
+
     for (final file in group.videos) {
       (buckets[keyOf(file)] ??= []).add(file);
     }

@@ -107,7 +107,8 @@ class LocalMediaScanner implements IProgressiveLocalMediaScanner {
     bool cancelled() => isCancelled?.call() ?? false;
     if (cancelled()) throw const LocalDirectoryScanCancelled();
     final minSizeBytes = _minRecognizedVideoSizeBytesProvider();
-    final subtitleSession = LocalSubtitleScanSession(sourcePath: location.value);
+    final subtitleSession =
+        LocalSubtitleScanSession(sourcePath: location.value);
     final items = <LocalFileItem>[];
     var skippedCount = 0;
     var filteredBySizeCount = 0;

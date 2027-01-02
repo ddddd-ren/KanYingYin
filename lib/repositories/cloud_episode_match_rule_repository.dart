@@ -157,5 +157,4 @@ final class CloudEpisodeMatchRuleRepository {
     }
     return result;
   }
-
 }

@@ -27,7 +27,7 @@ void main() {
     expect(gradle, contains('val androidVersionCode = if (isPrerelease)'));
     expect(
       packageVersion!.group(1),
-      anyOf(startsWith('2.1.'), equals('1.0.19')),
+      anyOf(startsWith('2.1.'), equals('1.0.21')),
     );
   });
 
@@ -54,8 +54,8 @@ void main() {
         gradle,
         contains(
             'val windowsVersionCode = pubspecVersionMatch.groupValues[2].toInt()'));
-    expect(gradle, contains('else "1.0.15"'));
-    expect(gradle, contains('else 10015'));
+    expect(gradle, contains('else "1.0.17"'));
+    expect(gradle, contains('else 10017'));
     expect(gradle, contains('create("mobile")'));
     expect(gradle, contains('create("tvTest")'));
     expect(gradle, contains('versionCode = androidVersionCode'));
@@ -117,6 +117,55 @@ void main() {
     );
   });
 
+  test('Android APK 与 AAB 共享经校验的构建参数文件', () {
+    final script = File(
+      'tool/android/build_signed_release.ps1',
+    ).readAsStringSync();
+    expect(script, contains(r'[string[]]$DartDefineFiles = @()'));
+    expect(script, contains(r'foreach ($defineFile in $DartDefineFiles)'));
+    expect(
+        script, contains(r'Test-Path -LiteralPath $defineFile -PathType Leaf'));
+    expect(script, contains(r'(Resolve-Path -LiteralPath $defineFile).Path'));
+    expect(
+        script,
+        contains(
+            r'$dartDefineArguments += "--dart-define-from-file=$resolvedDefineFile"'));
+    expect(
+      RegExp(r'\) \+ \$dartDefineArguments').allMatches(script),
+      hasLength(2),
+    );
+    final validateFile = script.indexOf(
+      r'Test-Path -LiteralPath $defineFile -PathType Leaf',
+    );
+    expect(validateFile, lessThan(script.indexOf(r'$apkBuildArguments = @(')));
+    expect(validateFile, lessThan(script.indexOf(r'$aabBuildArguments = @(')));
+  });
+
+  test('Android 发布保留 Flutter 3.50.4 所需工具链与依赖校验', () {
+    final settings = File('android/settings.gradle.kts').readAsStringSync();
+    final wrapper = File('android/gradle/wrapper/gradle-wrapper.properties')
+        .readAsStringSync();
+    final properties = File('android/gradle.properties').readAsStringSync();
+    final release =
+        File('tool/android/build_signed_release.ps1').readAsStringSync();
+
+    expect(settings,
+        contains('id("com.android.application") version "9.1.1" apply false'));
+    expect(
+        settings,
+        contains(
+            'id("org.jetbrains.kotlin.android") version "2.4.10" apply false'));
+    expect(wrapper, contains('gradle-9.3.1-bin.zip'));
+    expect(
+        wrapper,
+        contains(
+            'distributionSha256Sum=b266d5ff6b90eada6dc3b20cb090e3731302e553a27c5d3e4df1f0d76beaff06'));
+    expect(properties, contains('android.builtInKotlin=false'));
+    expect(properties, contains('android.newDsl=false'));
+    expect(
+        release, isNot(contains('--android-skip-build-dependency-validation')));
+  });
+
   test('Android Gradle 版本正则严格校验 fixture', () {
     final gradle = File('android/app/build.gradle.kts').readAsStringSync();
     final patternSource = RegExp(
@@ -138,6 +187,52 @@ void main() {
     ]) {
       expect(pattern.hasMatch(invalid), isFalse, reason: invalid);
     }
+  });
+
+  test('Android Kotlin 兼容模式仅为 file_picker 补回编译插件', () {
+    final root = File('android/build.gradle.kts').readAsStringSync();
+    final compatibility = RegExp(
+      r'if \(project\.name == "file_picker" &&([\s\S]*?)\n    \}',
+    ).firstMatch(root)?.group(1);
+
+    expect(compatibility, isNotNull);
+    expect(
+        compatibility,
+        contains(
+            'providers.gradleProperty("android.builtInKotlin").orNull == "false"'));
+    expect(compatibility, contains('plugins.withId("com.android.library")'));
+    expect(compatibility,
+        contains('pluginManager.apply("org.jetbrains.kotlin.android")'));
+    expect(compatibility, isNot(contains('afterEvaluate')));
+  });
+
+  test('Android Kotlin 通过当前 compilerOptions 保持 JVM 17', () {
+    final app = File('android/app/build.gradle.kts').readAsStringSync();
+
+    expect(app, contains('compilerOptions {'));
+    expect(
+        app,
+        contains(
+            'jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)'));
+    expect(app, isNot(contains('kotlinOptions')));
+    expect(app, contains('sourceCompatibility = JavaVersion.VERSION_17'));
+    expect(app, contains('targetCompatibility = JavaVersion.VERSION_17'));
+  });
+
+  test('Android 仅为旧音量插件补齐 compileSdk 依赖要求', () {
+    final root = File('android/build.gradle.kts').readAsStringSync();
+    final compatibility = RegExp(
+      r'if \(project\.name == "flutter_volume_controller"\) \{([\s\S]*?)\n    \}',
+    ).firstMatch(root)?.group(1);
+
+    expect(compatibility, isNotNull);
+    expect(compatibility, contains('plugins.withId("com.android.library")'));
+    expect(compatibility, contains('LibraryAndroidComponentsExtension'));
+    expect(compatibility, contains('finalizeDsl { library ->'));
+    expect(compatibility, contains('library.compileSdk = 36'));
+    expect(compatibility, isNot(contains('targetSdk')));
+    expect(compatibility, isNot(contains('minSdk')));
+    expect(compatibility, isNot(contains('afterEvaluate')));
   });
 
   test(

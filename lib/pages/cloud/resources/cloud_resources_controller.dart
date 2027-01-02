@@ -218,7 +218,8 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
         CloudMediaIndexer(
           repository: _mediaIndexRepository,
           episodeMatchRuleRepository: episodeMatchService?.ruleRepository,
-          workTmdbRepository: _workTmdbRepository ?? _workTmdbCoordinator?.repository,
+          workTmdbRepository:
+              _workTmdbRepository ?? _workTmdbCoordinator?.repository,
           minRecognizedVideoSizeBytesProvider:
               _minRecognizedVideoSizeBytesProvider,
         );
@@ -494,8 +495,8 @@ abstract class _CloudResourcesControllerBase extends ChangeNotifier {
     required String remotePath,
   });
   CloudMediaIndexItem? _indexedItemFor(CloudFileEntry entry);
-  Future<void> _bindMappedWork(CloudSource source, CloudResourceMediaGroup group,
-      Set<String> mapped, TmdbMetadata metadata);
+  Future<void> _bindMappedWork(CloudSource source,
+      CloudResourceMediaGroup group, Set<String> mapped, TmdbMetadata metadata);
   void _reconcileDirectoryScope();
   void _reconcileSelectedGenres();
   Future<void> reloadMediaLibrarySnapshot(

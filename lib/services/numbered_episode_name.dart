@@ -24,7 +24,8 @@ class NumberedEpisodeName {
       );
 
   static NumberedEpisodeName? fromAnalysis(MediaNameAnalysis analysis) {
-    if (!analysis.isAbsoluteNumber || analysis.episodeNumber == null ||
+    if (!analysis.isAbsoluteNumber ||
+        analysis.episodeNumber == null ||
         analysis.titleCandidates.isEmpty) {
       return null;
     }

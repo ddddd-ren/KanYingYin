@@ -101,10 +101,13 @@ class CloudTmdbMetadataService {
   }) async {
     final items = await _repository.getBySource(sourceId);
     final normalizedSeries = seriesName.trim().toLowerCase();
-    final scoped = items.where((item) =>
-        item.seriesName.trim().toLowerCase() == normalizedSeries).toList();
-    final identities = scoped.map((item) =>
-        item.workKey ?? p.posix.dirname(item.remotePath)).toSet();
+    final scoped = items
+        .where(
+            (item) => item.seriesName.trim().toLowerCase() == normalizedSeries)
+        .toList();
+    final identities = scoped
+        .map((item) => item.workKey ?? p.posix.dirname(item.remotePath))
+        .toSet();
     if (identities.length > 1) {
       throw StateError('多个目录存在同名剧集，请在网盘中选择具体作品');
     }
@@ -145,8 +148,10 @@ class CloudTmdbMetadataService {
     }
     final matchedCount = await _repository.updateMatchingBatch(
       sourceId,
-      (item) => item.seriesName.trim().toLowerCase() == normalizedSeries &&
-          identities.contains(item.workKey ?? p.posix.dirname(item.remotePath)) &&
+      (item) =>
+          item.seriesName.trim().toLowerCase() == normalizedSeries &&
+          identities
+              .contains(item.workKey ?? p.posix.dirname(item.remotePath)) &&
           (item.tmdbId == null || item.tmdbId == merged.id),
       (batch) => CloudEpisodeBinding.sync(batch, merged, cachePath,
           preserveExisting: preserveExisting),

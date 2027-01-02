@@ -39,16 +39,23 @@ class CloudMediaNameParser {
     final analysis = _nameAnalyzer.analyze(source, isDirectory: isDirectory);
     // 站点前缀只用于过滤广告资源。用于搜索的目录名仍可从清理后的正文提取季度和年份。
     final parsed = analysis.role == MediaNodeRole.advertisement
-        ? _nameAnalyzer.analyze(_cleaner.clean(source), isDirectory: isDirectory)
+        ? _nameAnalyzer.analyze(_cleaner.clean(source),
+            isDirectory: isDirectory)
         : analysis;
     final episodeNumber = parsed.isCandidate ? null : parsed.episodeNumber;
     final seasonNumber = parsed.seasonNumber;
     final custom = preferred != null && preferred.isNotEmpty;
-    final titleSource = custom ? preferred : !isDirectory && episodeNumber != null
-        ? parsed.titleCandidates.firstOrNull ?? source : source;
-    final year = (custom ? _nameAnalyzer.analyze(preferred, isDirectory: true).year : null)
-        ?? parsed.year;
-    final searchTitle = _removeYearWhenTitleRemains(_cleanTitle(titleSource), year);
+    final titleSource = custom
+        ? preferred
+        : !isDirectory && episodeNumber != null
+            ? parsed.titleCandidates.firstOrNull ?? source
+            : source;
+    final year = (custom
+            ? _nameAnalyzer.analyze(preferred, isDirectory: true).year
+            : null) ??
+        parsed.year;
+    final searchTitle =
+        _removeYearWhenTitleRemains(_cleanTitle(titleSource), year);
     return TmdbMatchDraft(
       originalName: originalName,
       searchTitle: searchTitle.isEmpty ? source : searchTitle,
@@ -90,5 +97,4 @@ class CloudMediaNameParser {
         .trim();
     return withoutYear.isEmpty ? value : withoutYear;
   }
-
 }

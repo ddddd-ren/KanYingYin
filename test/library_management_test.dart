@@ -176,10 +176,12 @@ void main() {
       episode(3),
       episode(1, sharedFrom: '原版'),
     ]);
-    final index = LibraryVersionIndex([first, extra, pending, borrowed, overlap]);
+    final index =
+        LibraryVersionIndex([first, extra, pending, borrowed, overlap]);
     expect(index.optionsFor(first).map((v) => v.series), [first, overlap]);
     expect(index.optionsFor(pending).map((v) => v.series), [pending]);
-    expect(index.optionsFor(borrowed).map((v) => v.series), isNot(contains(first)));
+    expect(index.optionsFor(borrowed).map((v) => v.series),
+        isNot(contains(first)));
   });
 
   test('本地目录版本逐份核对身份和真实重复集号，待确认或独立补集不冒充新版本', () {

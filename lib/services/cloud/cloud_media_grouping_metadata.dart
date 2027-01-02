@@ -7,7 +7,8 @@ class CloudMediaGroupingMetadata {
   static final CloudMediaPathParser _pathParser = CloudMediaPathParser();
 
   static int? seasonNumber(CloudMediaIndexItem item) {
-    if (item.mediaType == CloudMediaType.special && !item.manualEpisodeOverride) {
+    if (item.mediaType == CloudMediaType.special &&
+        !item.manualEpisodeOverride) {
       return 0;
     }
     final indexedSeason = item.seasonNumber;

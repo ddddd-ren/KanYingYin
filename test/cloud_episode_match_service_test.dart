@@ -10,30 +10,36 @@ import 'package:kanyingyin/repositories/cloud_media_index_repository.dart';
 
 void main() {
   test('第 0 季人工匹配持久化并拒绝另一部作品覆写', () async {
-    final index = CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
+    final index =
+        CloudMediaIndexRepository(storage: MemoryCloudMediaIndexStorage());
     final rules = CloudEpisodeMatchRuleRepository(
         storage: MemoryCloudEpisodeMatchRuleStorage());
     await _seedIndex(index);
     final item = (await index.getBySource('quark-1')).first;
-    final service = CloudEpisodeMatchService(ruleRepository: rules, indexRepository: index);
+    final service =
+        CloudEpisodeMatchService(ruleRepository: rules, indexRepository: index);
     final metadata = _metadata().copyWith(seasons: const [
       TmdbSeasonMetadata(
         id: 99,
         seasonNumber: 0,
         name: '特别篇',
         episodeCount: 1,
-        episodes: [TmdbEpisodeMetadata(id: 9901, episodeNumber: 1, name: '番外故事')],
+        episodes: [
+          TmdbEpisodeMetadata(id: 9901, episodeNumber: 1, name: '番外故事')
+        ],
       ),
     ]);
-    Future<CloudEpisodeMatchSaveOutcome> save(TmdbMetadata selected) => service.save(
-      sourceId: item.sourceId,
-      resourceIds: [item.remoteId],
-      assignments: [
-        ManualEpisodeAssignment.mapped(resourceId: item.remoteId, seasonNumber: 0, episodeNumber: 1),
-      ],
-      metadata: selected,
-      selectedSeasonNumber: 0,
-    );
+    Future<CloudEpisodeMatchSaveOutcome> save(TmdbMetadata selected) =>
+        service.save(
+          sourceId: item.sourceId,
+          resourceIds: [item.remoteId],
+          assignments: [
+            ManualEpisodeAssignment.mapped(
+                resourceId: item.remoteId, seasonNumber: 0, episodeNumber: 1),
+          ],
+          metadata: selected,
+          selectedSeasonNumber: 0,
+        );
     expect((await save(metadata)).indexSynced, isTrue);
     final mapped = (await index.getBySource(item.sourceId)).first;
     expect(mapped.manualEpisodeOverride, isTrue);

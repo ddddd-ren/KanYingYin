@@ -10,7 +10,15 @@ void main() {
     test('季度横线后的画质、年份、位深和声道标记不是集号', () {
       const parser = EpisodeNameParser();
       for (final token in [
-        '4K', '8K', '1080p', '2160P', '576i', '1920x1080', '2026', '10bit', '3Audio',
+        '4K',
+        '8K',
+        '1080p',
+        '2160P',
+        '576i',
+        '1920x1080',
+        '2026',
+        '10bit',
+        '3Audio',
       ]) {
         final name = '作品 S4 - $token [BD 1920x1080 x264 FLAC].mkv';
         expect(parser.parse(name), isNull, reason: token);
@@ -152,14 +160,12 @@ void main() {
           episode: 9,
         ),
         (
-          name:
-              '[ZIIT×DAY][獣拳戦隊ゲキレンジャー][修行その 09 ケナケナの女].mkv',
+          name: '[ZIIT×DAY][獣拳戦隊ゲキレンジャー][修行その 09 ケナケナの女].mkv',
           series: '獣拳戦隊ゲキレンジャー',
           episode: 9,
         ),
         (
-          name:
-              '[DAY&DBD-Raws][爆竜戦隊アバレンジャー][第50話 アバレた数だけ].mkv',
+          name: '[DAY&DBD-Raws][爆竜戦隊アバレンジャー][第50話 アバレた数だけ].mkv',
           series: '爆竜戦隊アバレンジャー',
           episode: 50,
         ),

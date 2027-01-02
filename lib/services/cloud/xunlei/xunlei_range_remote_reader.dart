@@ -16,7 +16,7 @@ class XunleiRangeRemoteReader extends SignedUrlRangeRemoteReader {
     super.delay,
     super.requestTimeout,
   }) : super(
-          uriValidator: uriValidator ??
-              const XunleiRequestPolicy().isTrustedDownloadUri,
+          uriValidator:
+              uriValidator ?? const XunleiRequestPolicy().isTrustedDownloadUri,
         );
 }

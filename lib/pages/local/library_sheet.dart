@@ -665,9 +665,11 @@ class _LibrarySheetContentState extends State<LibrarySheetContent> {
     );
     if (selected == null || !context.mounted) return;
     if (selected.mediaType == TmdbMediaType.tv && series.episodes.length == 1) {
-      await confirmLocalEpisodeMatch(context: context,
+      await confirmLocalEpisodeMatch(
+          context: context,
           controller: widget.controller,
-          paths: [series.episodes.single.path], selected: selected);
+          paths: [series.episodes.single.path],
+          selected: selected);
       return;
     }
     final selectedResult = await widget.controller.selectTmdbCandidate(

@@ -15,6 +15,14 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: 准备 Flutter 解压工具
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          choco install unzip --version=6.0.0.20250209 --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter 解压工具安装失败' }
+          Get-Command unzip -CommandType Application -ErrorAction Stop | Out-Null
+
       - name: 配置 Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
@@ -31,7 +39,17 @@ jobs:
         run: flutter analyze --no-pub
 
       - name: Flutter 测试
-        run: flutter test --no-pub
+        run: flutter test --no-pub --concurrency=1
+
+      - name: 准备已验证的 Windows 播放器组件
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $componentRoot = Join-Path $env:RUNNER_TEMP 'kanyingyin-libmpv/20260730-ad59ff1b4-ffmpeg8.1.2-r2'
+          & .\tool\windows\prepare_ci_libmpv.ps1 `
+            -TemporaryWorkspace $env:RUNNER_TEMP `
+            -DestinationDirectory $componentRoot
+          "KANYINGYIN_WINDOWS_LIBMPV_ROOT=$componentRoot" >> $env:GITHUB_ENV
 
       - name: 构建 Windows Release
         run: flutter build windows --release --no-pub
@@ -66,4 +84,4 @@ jobs:
         run: flutter test --no-pub
 
       - name: 构建 Android Debug APK
-        run: flutter build apk --debug --no-pub
+        run: flutter build apk --debug --no-pub --flavor mobile

@@ -35,10 +35,40 @@ Future<void> _openVersionChangelogDialog(
 }
 
 void main() {
-  testWidgets('Windows 2.1.274 更新弹窗说明播放、缓冲和蓝光字幕修复', (tester) async {
-    expect(AppVersion.current, '2.1.274');
+  testWidgets('Windows 1.0.21 正式版更新弹窗展示本轮剧集、匹配和播放改进', (tester) async {
+    expect(AppVersion.current, '1.0.21');
     final entries = versionHistoryForCurrent(AppVersion.current,
         platform: AppPlatformKind.windows);
+    expect(entries.single.isPrerelease, isFalse);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v1.0.21  正式版  2027-01-02'), findsOneWidget);
+    for (final text in [
+      '联动匹配',
+      '撤销自动匹配',
+      '旧索引',
+      '匹配规则',
+      'TMDB 手动搜索',
+      '后台整理写入资料',
+      '自定义显示剧名',
+      '115 OpenList',
+      '立即进入播放器',
+      '蓝光目录结构',
+      '移除黑底缩略预览和整窗缩放',
+      '供流不足、解码掉帧和画面呈现掉帧',
+      '原始视频和字幕',
+    ]) {
+      expect(find.textContaining(text), findsOneWidget);
+    }
+    final changes = entries.single.changes.join('\n');
+    for (final text in ['测试版', 'Android TV', '海报上浮', '外观设置']) {
+      expect(changes, isNot(contains(text)));
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 2.1.274 保留播放、缓冲和蓝光字幕修复记录', (tester) async {
+    final entries =
+        versionHistoryForCurrent('2.1.274', platform: AppPlatformKind.windows);
     await _openVersionChangelogDialog(tester, versions: entries);
     expect(find.text('v2.1.274  测试版  2027-01-02'), findsOneWidget);
     for (final text in [
@@ -55,8 +85,8 @@ void main() {
   });
 
   testWidgets('Windows 2.1.273 更新弹窗说明刮削与匹配响应优化', (tester) async {
-    final entries = versionHistoryForCurrent('2.1.273',
-        platform: AppPlatformKind.windows);
+    final entries =
+        versionHistoryForCurrent('2.1.273', platform: AppPlatformKind.windows);
     await _openVersionChangelogDialog(tester, versions: entries);
     expect(find.text('v2.1.273  测试版  2027-01-02'), findsOneWidget);
     for (final text in [
@@ -460,9 +490,58 @@ void main() {
     }
   });
 
-  test('当前 Android 测试版只展示手机同步更新', () {
+  testWidgets('当前 Android 1.0.17 只展示手机版正式更新', (tester) async {
     final entries = versionHistoryForCurrent(
       AppVersion.current,
+      platform: AppPlatformKind.android,
+    );
+    expect(entries, hasLength(1));
+    expect(entries.single.version, '1.0.17');
+    expect(entries.single.date, '2027-01-02');
+    expect(entries.single.isPrerelease, isFalse);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v1.0.17  正式版  2027-01-02'), findsOneWidget);
+    final changes = entries.single.changes.join('\n');
+    for (final text in [
+      '本地和网盘',
+      '联动匹配',
+      '人工匹配',
+      '不同画质',
+      '撤销自动匹配',
+      '旧索引',
+      '匹配规则',
+      'TMDB',
+      '显示进度',
+      '中文提示',
+      'AI 识别超时',
+      '网盘支持查找视频上级',
+      '蓝光目录结构',
+      '重复选择同一音轨或字幕',
+      '不会修改'
+    ]) {
+      expect(changes, contains(text));
+    }
+    for (final text in [
+      'Windows',
+      '全屏',
+      '窗口',
+      '大型本地索引',
+      '自定义显示剧名',
+      '本地和网盘支持查找视频上级',
+      '仅同步',
+      '不交付 Android 安装包',
+      '测试版',
+      'Android TV',
+      '首次正式发布'
+    ]) {
+      expect(changes, isNot(contains(text)));
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  test('历史 Android 2.1.274 保留手机同步更新记录', () {
+    final entries = versionHistoryForCurrent(
+      '2.1.274',
       platform: AppPlatformKind.android,
     );
     expect(entries, hasLength(1));
@@ -482,11 +561,54 @@ void main() {
 
   test('正式版按平台展示，未知版本保留原版本号', () {
     expect(
+      displayVersionForPlatform(AppVersion.current, AppPlatformKind.windows),
+      '1.0.21',
+    );
+    expect(
+      displayVersionForPlatform(AppVersion.current, AppPlatformKind.android),
+      '1.0.17',
+    );
+    expect(
         displayVersionForPlatform('1.0.19', AppPlatformKind.windows), '1.0.19');
     expect(
         displayVersionForPlatform('1.0.19', AppPlatformKind.android), '1.0.15');
     expect(
         displayVersionForPlatform('9.8.7', AppPlatformKind.android), '9.8.7');
+  });
+
+  testWidgets('1.0.20 保留 Windows 正式版历史', (tester) async {
+    final entries = versionHistoryForCurrent(
+      '1.0.20',
+      platform: AppPlatformKind.windows,
+    );
+    expect(entries, hasLength(1));
+    expect(entries.single.isPrerelease, isFalse);
+    await _openVersionChangelogDialog(tester, versions: entries);
+    expect(find.text('v1.0.20  正式版  2027-01-02'), findsOneWidget);
+    for (final text in ['115 网盘接入', '综艺', '跨网盘', 'SUP', '外观设置']) {
+      expect(find.textContaining(text), findsWidgets);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  test('1.0.20 保留 Android 1.0.16 正式版历史映射', () {
+    final entries = versionHistoryForCurrent(
+      '1.0.20',
+      platform: AppPlatformKind.android,
+    );
+    expect(entries, hasLength(1));
+    expect(entries.single.version, '1.0.16');
+    expect(entries.single.date, '2027-01-02');
+    expect(entries.single.isPrerelease, isFalse);
+    expect(
+        displayVersionForPlatform('1.0.20', AppPlatformKind.android), '1.0.16');
+    final changes = entries.single.changes.join('\n');
+    for (final text in ['综艺', '115 网盘', 'TMDB ID', 'SUP', '外观设置']) {
+      expect(changes, contains(text));
+    }
+    for (final text in ['Windows', '测试版', '首次正式发布']) {
+      expect(changes, isNot(contains(text)));
+    }
   });
 
   testWidgets('1.0.19 保留 Windows 正式版更新', (tester) async {

@@ -94,7 +94,7 @@ void main() {
     expect(source, isNot(contains('stdout.writeln(appKey')));
   });
 
-  test('Release 工作流从四项 Secret 构建并在 finally 清理临时 JSON', () async {
+  test('公开 Release 工作流不嵌入尚未确认可公开分发的迅雷凭据', () async {
     final workflow =
         await File('.github/workflows/release.yaml').readAsString();
     final buildStart = workflow.indexOf('- name: 构建 Windows Release');
@@ -109,27 +109,12 @@ void main() {
       'KANYINGYIN_XUNLEI_WEB_CLIENT_ID',
       'KANYINGYIN_XUNLEI_APP_KEY',
     ]) {
-      expect(
-        buildStep,
-        contains(r'${{ secrets.' + name + r' }}'),
-        reason: name,
-      );
-      expect(buildStep, contains(r'$env:' + name), reason: name);
+      expect(buildStep, isNot(contains(name)), reason: name);
     }
-    expect(buildStep, contains('export_xunlei_build_define.dart'));
-    expect(buildStep, contains('--dart-define-from-file'));
-    expect(buildStep, contains('IsNullOrWhiteSpace'));
-    expect(buildStep, contains('迅雷 Release 构建缺少必要 Secret'));
-    expect(buildStep, contains('try {'));
-    expect(buildStep, contains('finally {'));
-    expect(buildStep, contains('RUNNER_TEMP'));
-    expect(
-      buildStep,
-      contains('[System.IO.Path]::GetFullPath(\$env:RUNNER_TEMP)'),
-    );
-    expect(buildStep, contains('StartsWith('));
-    expect(buildStep, contains('OrdinalIgnoreCase'));
-    expect(buildStep, contains('Remove-Item'));
+    expect(buildStep, contains('flutter build windows --release --no-pub'));
+    expect(buildStep, isNot(contains('export_xunlei_build_define.dart')));
+    expect(buildStep, isNot(contains('--dart-define-from-file')));
+    expect(buildStep, isNot(contains(r'${{ secrets.')));
   });
 
   test('PR 工作流仍允许不带迅雷凭据构建', () async {

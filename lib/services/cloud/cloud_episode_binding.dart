@@ -67,7 +67,10 @@ abstract final class CloudEpisodeBinding {
     if (url != null || cached != null) {
       return (url: url ?? present(metadata.posterUrl), cachePath: cached);
     }
-    return (url: present(metadata.posterUrl), cachePath: present(workCachePath));
+    return (
+      url: present(metadata.posterUrl),
+      cachePath: present(workCachePath)
+    );
   }
 
   static CloudMediaIndexItem withMetadata(
@@ -76,8 +79,8 @@ abstract final class CloudEpisodeBinding {
     String? workCachePath,
   ) {
     final movie = metadata.mediaType == TmdbMediaType.movie;
-    final poster = posterFor(
-        metadata, movie ? null : item.seasonNumber, workCachePath);
+    final poster =
+        posterFor(metadata, movie ? null : item.seasonNumber, workCachePath);
     final result = item.replaceTmdb(
       tmdbId: metadata.id,
       tmdbTitle: metadata.title,
@@ -103,29 +106,33 @@ abstract final class CloudEpisodeBinding {
   }) {
     final episode = metadata.seasons
         .where((season) => season.seasonNumber == seasonNumber)
-        .single.episodes
-        .where((episode) => episode.episodeNumber == episodeNumber).single;
+        .single
+        .episodes
+        .where((episode) => episode.episodeNumber == episodeNumber)
+        .single;
     final title = work?.effectiveTitle(metadata.title) ?? metadata.title;
-    final mapped = file.withEpisodeMapping(
-      seasonNumber: seasonNumber,
-      episodeNumber: episodeNumber,
-      tmdbId: metadata.id,
-      keepOriginal: false,
-      manualEpisodeOverride: manual,
-      workKey: work?.workKey,
-      workRootId: work?.workRootId,
-      workRootPath: work?.workRootPath,
-    ).copyWith(
-      recognitionVersion: CloudMediaIndexItem.currentRecognitionVersion,
-      seriesName: title,
-      displayName: const TmdbEpisodeTitleResolver().resolveWithExtension(
-        seriesTitle: title,
-        seasonNumber: seasonNumber,
-        episodeNumber: episodeNumber,
-        episodeName: episode.name,
-        originalFileName: file.remoteName,
-      ),
-    );
+    final mapped = file
+        .withEpisodeMapping(
+          seasonNumber: seasonNumber,
+          episodeNumber: episodeNumber,
+          tmdbId: metadata.id,
+          keepOriginal: false,
+          manualEpisodeOverride: manual,
+          workKey: work?.workKey,
+          workRootId: work?.workRootId,
+          workRootPath: work?.workRootPath,
+        )
+        .copyWith(
+          recognitionVersion: CloudMediaIndexItem.currentRecognitionVersion,
+          seriesName: title,
+          displayName: const TmdbEpisodeTitleResolver().resolveWithExtension(
+            seriesTitle: title,
+            seasonNumber: seasonNumber,
+            episodeNumber: episodeNumber,
+            episodeName: episode.name,
+            originalFileName: file.remoteName,
+          ),
+        );
     return withMetadata(mapped, metadata, work?.posterCachePath);
   }
 
@@ -139,7 +146,8 @@ abstract final class CloudEpisodeBinding {
             path: episode.entry.remotePath,
             seasonNumber: episode.seasonNumber,
             episodeNumber: episode.episodeNumber,
-            absoluteEpisodeNumber: work.usesAbsoluteNumbers ? episode.episodeNumber : null,
+            absoluteEpisodeNumber:
+                work.usesAbsoluteNumbers ? episode.episodeNumber : null,
             special: episode.seasonNumber == 0,
           ),
     ]);
@@ -174,20 +182,26 @@ abstract final class CloudEpisodeBinding {
           items.where((item) => item.remotePath.startsWith(prefix)), metadata);
       return;
     }
-    final anchor = items.where((item) =>
-        item.remoteId == target.id && item.remotePath == path).firstOrNull;
+    final anchor = items
+        .where((item) => item.remoteId == target.id && item.remotePath == path)
+        .firstOrNull;
     if (anchor == null) return;
     final parent = p.posix.dirname(path);
-    final series = CloudSeriesIdentityResolver.normalizeSeriesName(anchor.seriesName);
-    checkIndexedCatalog(items.where((item) =>
-        item.workKey == anchor.workKey &&
-        p.posix.dirname(item.remotePath) == parent &&
-        (item.workKey != null ||
-            CloudSeriesIdentityResolver.normalizeSeriesName(item.seriesName) == series)),
+    final series =
+        CloudSeriesIdentityResolver.normalizeSeriesName(anchor.seriesName);
+    checkIndexedCatalog(
+        items.where((item) =>
+            item.workKey == anchor.workKey &&
+            p.posix.dirname(item.remotePath) == parent &&
+            (item.workKey != null ||
+                CloudSeriesIdentityResolver.normalizeSeriesName(
+                        item.seriesName) ==
+                    series)),
         metadata);
   }
 
-  static void _checkCatalog(TmdbMetadata metadata, List<TmdbEpisodeSource> files) {
+  static void _checkCatalog(
+      TmdbMetadata metadata, List<TmdbEpisodeSource> files) {
     if (files.length < 2) return;
     final matches = const TmdbEpisodeMatcher().match(metadata, files);
     if (matches.values.any((match) => match.catalogConflict)) {
@@ -195,7 +209,8 @@ abstract final class CloudEpisodeBinding {
     }
   }
 
-  static TmdbEpisodeSource _source(CloudMediaIndexItem item) => TmdbEpisodeSource(
+  static TmdbEpisodeSource _source(CloudMediaIndexItem item) =>
+      TmdbEpisodeSource(
         id: item.remotePath,
         path: item.remotePath,
         seasonNumber: item.seasonNumber,
@@ -222,7 +237,8 @@ abstract final class CloudEpisodeBinding {
           CloudSeriesIdentityResolver.normalizeRemotePath(item.remotePath));
       final identity = item.workKey ??
           CloudSeriesIdentityResolver.normalizeSeriesName(item.seriesName);
-      final pattern = CloudSeriesIdentityResolver.numberingPattern(item.remotePath);
+      final pattern =
+          CloudSeriesIdentityResolver.numberingPattern(item.remotePath);
       (batches[(item.sourceId, directory, identity, pattern)] ??= []).add(i);
     }
     for (final indexes in batches.values) {
@@ -264,7 +280,8 @@ abstract final class CloudEpisodeBinding {
             seriesTitle: metadata.title,
             seasonNumber: season,
             episodeNumber: episode,
-            episodeName: options.scrapeEpisodeNames ? decision.episode?.name : null,
+            episodeName:
+                options.scrapeEpisodeNames ? decision.episode?.name : null,
             originalFileName: item.remoteName,
           ),
         );
@@ -292,7 +309,8 @@ abstract final class CloudEpisodeBinding {
         final changePoster = imageEdit.kind == TmdbImageKind.poster;
         if (!sameWork(item, metadata) ||
             imageEdit.kind == TmdbImageKind.still ||
-            (changePoster && imageEdit.seasonNumber != null &&
+            (changePoster &&
+                imageEdit.seasonNumber != null &&
                 imageEdit.seasonNumber != item.seasonNumber)) {
           continue;
         }
@@ -321,7 +339,8 @@ abstract final class CloudEpisodeBinding {
         }
         continue;
       }
-      if ((item.manualEpisodeOverride && metadata.mediaType == TmdbMediaType.movie) ||
+      if ((item.manualEpisodeOverride &&
+              metadata.mediaType == TmdbMediaType.movie) ||
           (preserveExisting || item.manualEpisodeOverride) &&
               item.tmdbId != null &&
               !sameWork(item, metadata)) {
@@ -336,9 +355,10 @@ abstract final class CloudEpisodeBinding {
           : base.copyWith(tmdbId: metadata.id));
     }
     final decisions = <String, TmdbEpisodeDecision>{};
-    final mapped = preserveExisting && eligible.every((item) => item.tmdbId != null)
-        ? eligible
-        : bind(eligible, metadata, decisions: decisions);
+    final mapped =
+        preserveExisting && eligible.every((item) => item.tmdbId != null)
+            ? eligible
+            : bind(eligible, metadata, decisions: decisions);
     for (var i = 0; i < mapped.length; i++) {
       final index = positions[i];
       final original = items[index];

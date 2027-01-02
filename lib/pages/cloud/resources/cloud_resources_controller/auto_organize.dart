@@ -1,7 +1,8 @@
 part of '../cloud_resources_controller.dart';
 
 /// 自动整理：按 TMDB 规则批量整理当前来源。
-mixin _CloudAutoOrganizeMixin on _CloudResourcesControllerBase, _CloudFilterTagsMixin {
+mixin _CloudAutoOrganizeMixin
+    on _CloudResourcesControllerBase, _CloudFilterTagsMixin {
   /// 作品与零散文件分别入队。已匹配的作品不能在过滤后退回逐文件刮削。
   ({List<CloudWorkIdentity> works, List<CloudFileEntry> entries, int skipped})
       get pendingScrapeBatch {
@@ -52,7 +53,8 @@ mixin _CloudAutoOrganizeMixin on _CloudResourcesControllerBase, _CloudFilterTags
   }) {
     final result = _ProtectedCloudTargets();
     for (final record in storedWorks.followedBy(workTmdbRecords.values)) {
-      if (record.sourceId != selectedSource?.id || !record.protectedFromAutoMatch) {
+      if (record.sourceId != selectedSource?.id ||
+          !record.protectedFromAutoMatch) {
         continue;
       }
       result.works.add(record.workKey);
@@ -60,7 +62,8 @@ mixin _CloudAutoOrganizeMixin on _CloudResourcesControllerBase, _CloudFilterTags
       result.protectParents(record.workRootPath);
     }
     for (final record in stored.followedBy(tmdbRecords.values)) {
-      if (record.sourceId != selectedSource?.id || !record.protectedFromAutoMatch) {
+      if (record.sourceId != selectedSource?.id ||
+          !record.protectedFromAutoMatch) {
         continue;
       }
       if (record.resourceKind == CloudResourceKind.directory) {
@@ -130,7 +133,8 @@ mixin _CloudAutoOrganizeMixin on _CloudResourcesControllerBase, _CloudFilterTags
       checkSource();
       final protected = _protectedTargets(
         stored: await coordinator.storedForSource(source.id),
-        storedWorks: await _workTmdbRepository?.getBySource(source.id) ?? const [],
+        storedWorks:
+            await _workTmdbRepository?.getBySource(source.id) ?? const [],
         indexed: await _mediaIndexRepository.getBySource(source.id),
       );
       checkSource();
@@ -141,7 +145,8 @@ mixin _CloudAutoOrganizeMixin on _CloudResourcesControllerBase, _CloudFilterTags
       for (final target in discovery.candidates) {
         checkSource();
         if (protected.contains(target) ||
-            coordinator.records[target.stableKey]?.protectedFromAutoMatch == true ||
+            coordinator.records[target.stableKey]?.protectedFromAutoMatch ==
+                true ||
             coordinator.scrapingKeys.contains(target.stableKey)) {
           skipped++;
           continue;
@@ -188,7 +193,8 @@ mixin _CloudAutoOrganizeMixin on _CloudResourcesControllerBase, _CloudFilterTags
       for (final target in targets) {
         checkSource();
         try {
-          if (coordinator.records[target.stableKey]?.protectedFromAutoMatch == true) {
+          if (coordinator.records[target.stableKey]?.protectedFromAutoMatch ==
+              true) {
             skipped++;
             continue;
           }
@@ -243,7 +249,8 @@ class _ProtectedCloudTargets {
   // 目录级刮削会作用于整棵子树，不能覆盖其中已确认的文件。
   void protectParents(String raw) {
     final path = _normalizeCloudPath(raw);
-    for (var end = path.lastIndexOf('/'); end > 0;
+    for (var end = path.lastIndexOf('/');
+        end > 0;
         end = path.lastIndexOf('/', end - 1)) {
       if (!directories.add(path.substring(0, end))) break;
     }

@@ -503,7 +503,8 @@ class CloudMediaLibraryAggregator {
     TmdbEpisodeSection? section,
   ) {
     final workKey = item.workKey?.trim() ?? '';
-    final groupKey = _workGroupingPolicy.matchedGroupKey(item.sourceId, record) ??
+    final groupKey = _workGroupingPolicy.matchedGroupKey(
+            item.sourceId, record) ??
         (item.tmdbId != null
             ? '${item.sourceId}|tmdb|${item.mediaType == CloudMediaType.movie ? 'movie' : 'tv'}|${item.tmdbId}'
             : workKey.isNotEmpty
@@ -518,7 +519,8 @@ class CloudMediaLibraryAggregator {
     Map<String, CloudWorkTmdbRecord> records,
   ) {
     final record = records[item.workKey];
-    if (record == null || record.sourceId != item.sourceId ||
+    if (record == null ||
+        record.sourceId != item.sourceId ||
         record.workKey != item.workKey ||
         (item.tmdbId != null && record.metadata?.id != item.tmdbId)) {
       return null;
@@ -573,7 +575,8 @@ class CloudMediaLibraryAggregator {
         : item.seriesName.trim().isEmpty
             ? item.name
             : item.seriesName.trim();
-    final season = section?.seasonHint ?? CloudMediaGroupingMetadata.seasonNumber(item);
+    final season =
+        section?.seasonHint ?? CloudMediaGroupingMetadata.seasonNumber(item);
     if (season == 0) return '$name 特别篇';
     if (season != null && season > 0) {
       return '$name S${season.toString().padLeft(2, '0')}';
@@ -589,7 +592,8 @@ class CloudMediaLibraryAggregator {
   }) {
     if (item.episodeMatchPending ||
         (item.manualEpisodeOverride && item.episodeNumber == null) ||
-        (item.mediaType == CloudMediaType.episode && item.seasonNumber == null)) {
+        (item.mediaType == CloudMediaType.episode &&
+            item.seasonNumber == null)) {
       return item.remoteName;
     }
     final metadata = workMetadata ??
@@ -621,7 +625,8 @@ class CloudMediaLibraryAggregator {
     return const TmdbEpisodeTitleResolver().resolveWithExtension(
       seriesTitle: seriesTitle ?? metadata?.title,
       seasonNumber: section?.seasonHint ?? seasonNumber,
-      episodeNumber: section?.byEpisode[episodeNumber]?.ordinal ?? episodeNumber,
+      episodeNumber:
+          section?.byEpisode[episodeNumber]?.ordinal ?? episodeNumber,
       episodeName: episodeName,
       originalFileName: originalName,
     );
@@ -656,10 +661,12 @@ class CloudMediaLibraryAggregator {
     return 'season:${season ?? 'unknown'}';
   }
 
-  static int _compareCloudEpisodes(
-      CloudMediaIndexItem a, CloudMediaIndexItem b, TmdbEpisodeSection? section) {
+  static int _compareCloudEpisodes(CloudMediaIndexItem a, CloudMediaIndexItem b,
+      TmdbEpisodeSection? section) {
     int ordinal(CloudMediaIndexItem item) =>
-        section?.byEpisode[item.episodeNumber]?.ordinal ?? item.episodeNumber ?? 0;
+        section?.byEpisode[item.episodeNumber]?.ordinal ??
+        item.episodeNumber ??
+        0;
     final episode = ordinal(a).compareTo(ordinal(b));
     return episode != 0 ? episode : a.name.compareTo(b.name);
   }

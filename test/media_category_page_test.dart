@@ -392,13 +392,15 @@ void main() {
   });
 
   testWidgets('整页海报共用一次进度读取，替换后的文件不继承旧进度', (tester) async {
-    final movies = List.generate(8, (i) => _series(
-        key: 'local|$i',
-        title: '电影$i',
-        sourceKind: MediaSourceKind.local,
-        sourceId: 'local',
-        sourceName: '本地',
-        mediaType: TmdbMediaType.movie));
+    final movies = List.generate(
+        8,
+        (i) => _series(
+            key: 'local|$i',
+            title: '电影$i',
+            sourceKind: MediaSourceKind.local,
+            sourceId: 'local',
+            sourceName: '本地',
+            mediaType: TmdbMediaType.movie));
     final library = CloudMediaLibrary(
         series: movies,
         filters: const [MediaLibrarySourceFilter('all', '全部', null)]);
@@ -429,8 +431,8 @@ void main() {
       onPlayEpisode: (_, __) async {},
     )));
     await tester.pumpAndSettle();
-    final cards = tester.widgetList<ImmersiveMediaCard>(
-        find.byType(ImmersiveMediaCard));
+    final cards =
+        tester.widgetList<ImmersiveMediaCard>(find.byType(ImmersiveMediaCard));
     expect(cards.length, greaterThan(2));
     expect(reads, builds);
     expect(cards.firstWhere((card) => card.title == '电影0').watchProgress, 0);

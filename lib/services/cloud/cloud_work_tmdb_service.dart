@@ -23,7 +23,8 @@ import 'package:kanyingyin/services/tmdb/tmdb_scrape_subject.dart';
 import 'package:kanyingyin/services/tmdb/tmdb_scrape_cache.dart';
 
 class CloudWorkTmdbOutcome {
-  const CloudWorkTmdbOutcome({required this.candidates, this.selected, this.skipped = false});
+  const CloudWorkTmdbOutcome(
+      {required this.candidates, this.selected, this.skipped = false});
 
   final List<TmdbMetadata> candidates;
   final CloudWorkTmdbRecord? selected;
@@ -439,12 +440,14 @@ class CloudWorkTmdbService {
         await _engine.hydrateSeasons(
           fetched,
           subject: pendingSection == null ? subject : null,
-          seasonNumbers: [if (pendingSection != null) pendingSection.seasonNumber],
+          seasonNumbers: [
+            if (pendingSection != null) pendingSection.seasonNumber
+          ],
           language: options.language,
         );
     if (pendingSection != null) {
-      final current = TmdbEpisodeSection.virtualSeason(
-          hydrated, pendingSection.seasonHint);
+      final current =
+          TmdbEpisodeSection.virtualSeason(hydrated, pendingSection.seasonHint);
       if (current == null || !current.sameMappingAs(pendingSection)) {
         throw StateError('TMDB 季度编排已变化或暂不可用，请刷新后再匹配');
       }
@@ -717,8 +720,8 @@ class CloudWorkTmdbService {
             CloudEpisodeBinding.canInherit(item, record.metadata!) &&
             (isCurrent == null || isCurrent(record));
       },
-      (items) => CloudEpisodeBinding.syncWorks(items, matched,
-          imageEdit: imageEdit),
+      (items) =>
+          CloudEpisodeBinding.syncWorks(items, matched, imageEdit: imageEdit),
     );
   }
 

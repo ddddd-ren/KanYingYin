@@ -34,7 +34,8 @@ class CloudRelayStatusPresenter {
             status.bytesPerSecond > 0 &&
             status.bytesPerSecond < requiredBytesPerSecond);
     final degraded = status.phase == CloudRangeRelayPhase.degraded ||
-        (status.phase == CloudRangeRelayPhase.ready && measuredLow &&
+        (status.phase == CloudRangeRelayPhase.ready &&
+            measuredLow &&
             (continuousBuffer == null || continuousBuffer.inSeconds < 5) &&
             (diagnostics == null || diagnostics.buffer < 5));
     final speed = _speedText(status.bytesPerSecond);

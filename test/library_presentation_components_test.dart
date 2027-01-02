@@ -261,9 +261,12 @@ void main() {
       final add = find.byTooltip('添加文件夹');
       final sort = find.byTooltip('排序');
       expect(tester.getCenter(search).dy, closeTo(tester.getCenter(add).dy, 1));
-      expect(tester.getBottomLeft(search).dy, lessThan(tester.getTopLeft(surface).dy));
-      expect(tester.getCenter(surface).dy, closeTo(tester.getCenter(sort).dy, 1));
-      expect(tester.getTopRight(surface).dx, lessThan(tester.getTopLeft(sort).dx));
+      expect(tester.getBottomLeft(search).dy,
+          lessThan(tester.getTopLeft(surface).dy));
+      expect(
+          tester.getCenter(surface).dy, closeTo(tester.getCenter(sort).dy, 1));
+      expect(
+          tester.getTopRight(surface).dx, lessThan(tester.getTopLeft(sort).dx));
       final upButton = find.byTooltip('上级目录');
       expect(
         find.descendant(
@@ -1739,7 +1742,8 @@ void main() {
       await tester.pumpWidget(MaterialApp(
           home: Scaffold(
               body: LibraryMediaGrid(
-        data: LibraryMediaGridViewData(currentPath: 'D:/电影', hasSearchFilter: true),
+        data: LibraryMediaGridViewData(
+            currentPath: 'D:/电影', hasSearchFilter: true),
         onResetDirectoryFilter: () => reset = true,
         onClearSearch: () => cleared = true,
       ))));

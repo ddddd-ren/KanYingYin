@@ -225,7 +225,8 @@ class CloudMediaIndexRepository {
     List<String> indexedRoots, {
     List<CloudMediaIndexItem>? scanBaseline,
     Future<Map<String, CloudMediaIndexItem>?> Function(
-        List<CloudMediaIndexItem> merged)? resolveScanMatches,
+            List<CloudMediaIndexItem> merged)?
+        resolveScanMatches,
   }) =>
       _lock.synchronized(() async {
         final data = await _storage.read();
@@ -239,9 +240,7 @@ class CloudMediaIndexRepository {
           for (final item in _sourceItems(sourceId, data)) {
             final key = (item.remoteId, item.remotePath);
             final old = before[key];
-            if (old == null ||
-                item.hasSavedMatch ||
-                !sameItem(old, item)) {
+            if (old == null || item.hasSavedMatch || !sameItem(old, item)) {
               concurrent[key] = item;
             }
           }
@@ -262,7 +261,8 @@ class CloudMediaIndexRepository {
                       file,
               ];
         // 新文件的映射依赖其他文件。持锁合并最新人工结果后才能判断，避免沿用已撤销的联动。
-        final matches = await resolveScanMatches?.call(List.unmodifiable(merged));
+        final matches =
+            await resolveScanMatches?.call(List.unmodifiable(merged));
         // 查询本地规则期间用户仍可取消扫描，空结果表示整批不写入。
         if (resolveScanMatches != null && matches == null) return;
         for (final file in merged) {
@@ -396,6 +396,7 @@ class CloudMediaIndexRepository {
             commit: transaction == null ? null : () async {},
           );
         }
+
         if (transaction == null) {
           await commit();
         } else {

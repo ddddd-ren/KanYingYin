@@ -373,7 +373,8 @@ class PlayerItemState extends State<PlayerItem>
   void handleShortcutExitFullscreen() {
     if (!_acceptingInput) return;
     if (_fullscreenRequested == false) return;
-    if ((_fullscreenRequested ?? videoPageController.isFullscreen) && !Utils.isTablet()) {
+    if ((_fullscreenRequested ?? videoPageController.isFullscreen) &&
+        !Utils.isTablet()) {
       handleFullscreen();
     } else {
       playerController.pause();
@@ -689,7 +690,8 @@ class PlayerItemState extends State<PlayerItem>
 
   void handleFullscreen() {
     if (!_acceptingInput) return;
-    final entering = !(_fullscreenRequested ?? videoPageController.isFullscreen);
+    final entering =
+        !(_fullscreenRequested ?? videoPageController.isFullscreen);
     _fullscreenRequested = entering;
     unawaited(_toggleFullscreen(entering, ++_fullscreenRequest));
   }
@@ -1372,66 +1374,56 @@ class PlayerItemState extends State<PlayerItem>
 
   Widget _controlPanel(BuildContext context) {
     return _wrapTvControlFocus(
-                      (needFullPanel(context))
-                          ? PlayerItemPanel(
-                              onBackPressed: widget.onBackPressed,
-                              setPlaybackSpeed: setPlaybackSpeed,
-                              changeEpisode: widget.changeEpisode,
-                              openMenu: widget.openMenu,
-                              handleFullscreen: handleFullscreen,
-                              handleProgressBarDragStart:
-                                  handleProgressBarDragStart,
-                              handleProgressBarDragEnd:
-                                  handleProgressBarDragEnd,
-                              handleSuperResolutionChange:
-                                  handleSuperResolutionChange,
-                              handlePreNextEpisode: handlePreNextEpisode,
-                              animationController: animationController!,
-                              keyboardFocus: widget.keyboardFocus,
-                              startHideTimer: startHideTimer,
-                              cancelHideTimer: cancelHideTimer,
-                              showVideoInfo: showVideoInfo,
-                              showSubtitleSettings: showSubtitleSettings,
-                              showBookmarks: showPlayerBookmarks,
-                              onConfirmTrackLanguage:
-                                  _showTrackLanguageConfirmationForTrack,
-                              pauseForTimedShutdown:
-                                  widget.pauseForTimedShutdown,
-                              disableAnimations: widget.disableAnimations,
-                              handleScreenShot: handleScreenshot,
-                              skipOP: skipOP,
-                              tvMode: _isAndroidTv,
-                              onTvBack: _handleTvBack,
-                            )
-                          : SmallestPlayerItemPanel(
-                              onBackPressed: widget.onBackPressed,
-                              setPlaybackSpeed: setPlaybackSpeed,
-                              handleFullscreen: handleFullscreen,
-                              handleProgressBarDragStart:
-                                  handleProgressBarDragStart,
-                              handleProgressBarDragEnd:
-                                  handleProgressBarDragEnd,
-                              handleSuperResolutionChange:
-                                  handleSuperResolutionChange,
-                              animationController: animationController!,
-                              keyboardFocus: widget.keyboardFocus,
-                              handleHove: _handleHove,
-                              startHideTimer: startHideTimer,
-                              cancelHideTimer: cancelHideTimer,
-                              showVideoInfo: showVideoInfo,
-                              showSubtitleSettings: showSubtitleSettings,
-                              showBookmarks: showPlayerBookmarks,
-                              onConfirmTrackLanguage:
-                                  _showTrackLanguageConfirmationForTrack,
-                              pauseForTimedShutdown:
-                                  widget.pauseForTimedShutdown,
-                              disableAnimations: widget.disableAnimations,
-                              skipOP: skipOP,
-                              openMenu: widget.openMenu,
-                              tvMode: _isAndroidTv,
-                              onTvBack: _handleTvBack,
-                            ),
-                    );
+      (needFullPanel(context))
+          ? PlayerItemPanel(
+              onBackPressed: widget.onBackPressed,
+              setPlaybackSpeed: setPlaybackSpeed,
+              changeEpisode: widget.changeEpisode,
+              openMenu: widget.openMenu,
+              handleFullscreen: handleFullscreen,
+              handleProgressBarDragStart: handleProgressBarDragStart,
+              handleProgressBarDragEnd: handleProgressBarDragEnd,
+              handleSuperResolutionChange: handleSuperResolutionChange,
+              handlePreNextEpisode: handlePreNextEpisode,
+              animationController: animationController!,
+              keyboardFocus: widget.keyboardFocus,
+              startHideTimer: startHideTimer,
+              cancelHideTimer: cancelHideTimer,
+              showVideoInfo: showVideoInfo,
+              showSubtitleSettings: showSubtitleSettings,
+              showBookmarks: showPlayerBookmarks,
+              onConfirmTrackLanguage: _showTrackLanguageConfirmationForTrack,
+              pauseForTimedShutdown: widget.pauseForTimedShutdown,
+              disableAnimations: widget.disableAnimations,
+              handleScreenShot: handleScreenshot,
+              skipOP: skipOP,
+              tvMode: _isAndroidTv,
+              onTvBack: _handleTvBack,
+            )
+          : SmallestPlayerItemPanel(
+              onBackPressed: widget.onBackPressed,
+              setPlaybackSpeed: setPlaybackSpeed,
+              handleFullscreen: handleFullscreen,
+              handleProgressBarDragStart: handleProgressBarDragStart,
+              handleProgressBarDragEnd: handleProgressBarDragEnd,
+              handleSuperResolutionChange: handleSuperResolutionChange,
+              animationController: animationController!,
+              keyboardFocus: widget.keyboardFocus,
+              handleHove: _handleHove,
+              startHideTimer: startHideTimer,
+              cancelHideTimer: cancelHideTimer,
+              showVideoInfo: showVideoInfo,
+              showSubtitleSettings: showSubtitleSettings,
+              showBookmarks: showPlayerBookmarks,
+              onConfirmTrackLanguage: _showTrackLanguageConfirmationForTrack,
+              pauseForTimedShutdown: widget.pauseForTimedShutdown,
+              disableAnimations: widget.disableAnimations,
+              skipOP: skipOP,
+              openMenu: widget.openMenu,
+              tvMode: _isAndroidTv,
+              onTvBack: _handleTvBack,
+            ),
+    );
   }
 
   /// Used to decide which panel is used.
@@ -1480,7 +1472,8 @@ class PlayerItemState extends State<PlayerItem>
     _capabilities = widget.capabilities ?? detectAppPlatform();
     if (_capabilities.isWindows) {
       WindowUtils.liveFullscreen.value = setting.getTyped<bool>(
-        SettingBoxKey.liveFullscreen, defaultValue: true,
+        SettingBoxKey.liveFullscreen,
+        defaultValue: true,
       );
     }
     _exitCoordinator = widget.exitCoordinator;
@@ -1550,7 +1543,9 @@ class PlayerItemState extends State<PlayerItem>
     _exitCoordinator.removeListener(_stopInteractiveWorkForExit);
     _stopInteractiveWorkForExit();
     _fullscreenListener();
-    if (_fullscreenRequested != null) playerController.setWindowTransition(false);
+    if (_fullscreenRequested != null) {
+      playerController.setWindowTransition(false);
+    }
     _playerSizeListener();
     _anime4kStateReaction();
     WidgetsBinding.instance.removeObserver(this);

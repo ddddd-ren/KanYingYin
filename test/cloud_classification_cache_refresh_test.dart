@@ -21,8 +21,8 @@ void main() {
     addTearDown(fixture.dispose);
     final controller = fixture.controller;
     final old = controller.detailsFor(_video);
-    await controller.saveTmdbImageForItem(
-        old, kind: TmdbImageKind.poster, filePath: '/chosen.jpg');
+    await controller.saveTmdbImageForItem(old,
+        kind: TmdbImageKind.poster, filePath: '/chosen.jpg');
     expect(controller.detailsFor(_video).tmdbPosterUrl, '/chosen.jpg');
     await controller.clearTmdbImageForItem(old, kind: TmdbImageKind.poster);
     expect(controller.detailsFor(_video).tmdbPosterUrl, old.tmdbPosterUrl);

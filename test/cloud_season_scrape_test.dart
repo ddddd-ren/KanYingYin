@@ -480,8 +480,8 @@ void main() {
       expect(sortY, greaterThan(titleY));
       expect(sortY, closeTo(tester.getCenter(find.byTooltip('筛选')).dy, 1));
       if (size.width == 1280) {
-        expect(tester.getCenter(find.byTooltip('刷新当前来源')).dy,
-            closeTo(titleY, 1));
+        expect(
+            tester.getCenter(find.byTooltip('刷新当前来源')).dy, closeTo(titleY, 1));
       }
       await tester.tap(find.byTooltip('资源操作').first);
       await tester.pumpAndSettle();

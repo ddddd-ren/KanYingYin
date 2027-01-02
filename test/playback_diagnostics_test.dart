@@ -60,8 +60,7 @@ void main() {
         StreamDiagnosticsTile(status: _relay(limited: true)),
       ]),
     )));
-    expect(find.textContaining('缓冲中 · 网盘供流不足 · 解码掉帧 · 画面呈现掉帧'),
-        findsOneWidget);
+    expect(find.textContaining('缓冲中 · 网盘供流不足 · 解码掉帧 · 画面呈现掉帧'), findsOneWidget);
     expect(find.textContaining('连续缓存 0.0 秒'), findsOneWidget);
     expect(find.textContaining('请求响应 134 ms'), findsOneWidget);
     expect(tester.takeException(), isNull);

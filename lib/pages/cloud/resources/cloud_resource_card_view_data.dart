@@ -61,11 +61,12 @@ class CloudResourceCardViewData {
             : null;
     final effectiveTitle =
         (record?.customTitle ?? record?.title ?? cached?.tmdbTitle)?.trim();
-    final title = group?.isSeries == true && (group?.displaySeasonNumber ?? 0) > 1
-        ? group!.displayName
-        : effectiveTitle != null && effectiveTitle.isNotEmpty
-            ? effectiveTitle
-            : fallbackTitle ?? record?.effectiveTitle ?? entry.name;
+    final title =
+        group?.isSeries == true && (group?.displaySeasonNumber ?? 0) > 1
+            ? group!.displayName
+            : effectiveTitle != null && effectiveTitle.isNotEmpty
+                ? effectiveTitle
+                : fallbackTitle ?? record?.effectiveTitle ?? entry.name;
     final badges = <ImmersiveMediaCardBadge>[];
     final status = _episodeStatus(
         group,

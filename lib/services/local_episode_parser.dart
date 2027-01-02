@@ -20,7 +20,8 @@ class LocalEpisodeParser {
     final special = entry.isSpecial;
     final number = entry.episodeNumber;
     final title = entry.title.replaceAll(RegExp(r'[\s._\-]+'), ' ').trim();
-    if (title.isEmpty || entry.contentHint == MediaContentHint.movie ||
+    if (title.isEmpty ||
+        entry.contentHint == MediaContentHint.movie ||
         entry.contentHint == MediaContentHint.extra ||
         !special && !entry.isEpisode && !entry.hasSeasonConflict) {
       return null;

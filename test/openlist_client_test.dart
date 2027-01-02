@@ -379,12 +379,15 @@ void main() {
           'code': code,
           'message': code == 403 ? 'signature expired token=secret' : 'gone',
         };
-        await expectLater(client.resolvePlayback('/示例.mp4'),
-          throwsA(isA<CloudDriveException>()
-            .having((e) => cloudPlaybackErrorMessage(e), '提示', contains('链接已失效'))
-            .having((e) => shouldRefreshCloudLink(e), '重试', isTrue)));
+        await expectLater(
+            client.resolvePlayback('/示例.mp4'),
+            throwsA(isA<CloudDriveException>()
+                .having((e) => cloudPlaybackErrorMessage(e), '提示',
+                    contains('链接已失效'))
+                .having((e) => shouldRefreshCloudLink(e), '重试', isTrue)));
       }
-      expect(shouldRefreshCloudLink(const CloudPlaybackHttpException(410)), isTrue);
+      expect(shouldRefreshCloudLink(const CloudPlaybackHttpException(410)),
+          isTrue);
     });
 
     test('服务错误映射为不泄露敏感内容的领域异常', () async {

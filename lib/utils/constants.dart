@@ -12,7 +12,9 @@ abstract final class AppMotion {
   static const curve = Curves.easeOutCubic;
 
   static Duration duration(BuildContext context, Duration normal) =>
-      MediaQuery.disableAnimationsOf(context) && normal > press ? press : normal;
+      MediaQuery.disableAnimationsOf(context) && normal > press
+          ? press
+          : normal;
 
   static AnimationStyle menuAnimation(BuildContext context) =>
       MediaQuery.disableAnimationsOf(context)

@@ -282,8 +282,7 @@ class OpenListStreamPolicy {
     final urgent = buffer < 10 || demand.buffering;
     final slow = short < need * 1.15 && (urgent || falling);
     // 恢复一条相邻段流水线，避免一整段的等待吞掉剩余缓冲。
-    final refillAt = (chunkSize / max(need, short) +
-            recentMs / 1000 + 5)
+    final refillAt = (chunkSize / max(need, short) + recentMs / 1000 + 5)
         .clamp(10.0, target * .6);
     if (_filled || congested) {
       reads = 1;
@@ -305,12 +304,14 @@ class OpenListStreamPolicy {
         _trialBaseline = null;
       } else if (slow &&
           !demand.seeking &&
-          busy && short > 0 &&
+          busy &&
+          short > 0 &&
           reads < _ceiling &&
           !(downBusy && lag)) {
         _trialBaseline = max(1.0, short);
         reads++;
-      } else if (!urgent && (short >= need * 1.6 || downBusy) &&
+      } else if (!urgent &&
+          (short >= need * 1.6 || downBusy) &&
           reads > (downBusy ? 1 : 2)) {
         reads--;
       } else if (reads == 1 &&

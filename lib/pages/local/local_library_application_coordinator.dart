@@ -90,8 +90,8 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       if (requestId != _derivedRequestId) return;
       if (repaired > 0) runInAction(_reloadLocalLibraryIndexSafe);
     } on Object catch (error, stackTrace) {
-      AppLogger().w('媒体库剧集整理暂未完成，将在下次加载时重试',
-          error: error, stackTrace: stackTrace);
+      AppLogger()
+          .w('媒体库剧集整理暂未完成，将在下次加载时重试', error: error, stackTrace: stackTrace);
     }
     if (cachedLocalLibraryItems.any(
         (item) => item.location.isFile && !item.hasCurrentDerivedMetadata)) {
@@ -784,7 +784,9 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
   }) {
     final parser = LocalEpisodeParser();
     final entries = parser.directoryAnalyzer.analyze(
-      indexedItems.where((item) => item.location.isFile).map((item) => item.path),
+      indexedItems
+          .where((item) => item.location.isFile)
+          .map((item) => item.path),
     );
     final byDirectory = <String, List<LocalFileItem>>{};
     for (final item in indexedItems) {
@@ -1718,8 +1720,10 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
   ManualEpisodeMatchController manualEpisodeMatchControllerForPaths({
     required Iterable<String> paths,
     required TmdbMetadata selectedSeries,
-  }) => manualEpisodeMatchSessionForPaths(
-        paths: paths, selectedSeries: selectedSeries).controller;
+  }) =>
+      manualEpisodeMatchSessionForPaths(
+              paths: paths, selectedSeries: selectedSeries)
+          .controller;
 
   ({
     ManualEpisodeMatchController controller,
@@ -1753,13 +1757,17 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     if (selectedItems.length != ids.length) {
       throw StateError('请先扫描媒体库，再进行剧集匹配');
     }
-    final directories = selectedItems.map((item) =>
-        (item.sourceLocation.stableId, item.parentLocation.stableId)).toSet();
+    final directories = selectedItems
+        .map((item) =>
+            (item.sourceLocation.stableId, item.parentLocation.stableId))
+        .toSet();
     final related = const EpisodeLinkPlanner().relatedIds(
       selectedIds: ids,
-      items: indexedById.values.where((item) => directories.contains(
-        (item.sourceLocation.stableId, item.parentLocation.stableId),
-      )).map(LocalEpisodeRecognition.matchItem),
+      items: indexedById.values
+          .where((item) => directories.contains(
+                (item.sourceLocation.stableId, item.parentLocation.stableId),
+              ))
+          .map(LocalEpisodeRecognition.matchItem),
     );
     final snapshot = {
       for (final item in selectedItems) item.id: item,
@@ -1831,9 +1839,11 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
       for (final item in snapshot?.values ?? const <LocalMediaIndexItem>[])
         if (item.location.isDocument) item.path: item.id,
     };
-    final outcome = await LocalEpisodeMatchService(repository: _mediaIndexRepository).save(
+    final outcome =
+        await LocalEpisodeMatchService(repository: _mediaIndexRepository).save(
       resourceIds: paths
-          .map((path) => documentIds[path] ?? LocalMediaIndexItem.normalizePath(path))
+          .map((path) =>
+              documentIds[path] ?? LocalMediaIndexItem.normalizePath(path))
           .toSet(),
       assignments: assignments,
       metadata: metadata,
@@ -1848,10 +1858,12 @@ mixin _LocalLibraryApplicationCoordinator on _LocalController {
     final undo = outcome.undoAutomatic;
     return LocalEpisodeMatchOutcome(
       automatic: outcome.automatic,
-      undoAutomatic: undo == null ? null : () async {
-        await undo();
-        runInAction(_reloadLocalLibraryIndexSafe);
-      },
+      undoAutomatic: undo == null
+          ? null
+          : () async {
+              await undo();
+              runInAction(_reloadLocalLibraryIndexSafe);
+            },
     );
   }
 

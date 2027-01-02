@@ -46,8 +46,8 @@ class CloudMediaPathParser {
         : null;
     return CloudMediaPathMatch(
       seriesName: info?.seriesName,
-      seasonNumber: info?.seasonNumber ??
-          (standalone ? entry.seasonNumber : zeroSeason),
+      seasonNumber:
+          info?.seasonNumber ?? (standalone ? entry.seasonNumber : zeroSeason),
       episodeNumber:
           info?.episodeNumber ?? (standalone ? entry.episodeNumber : null),
       folderSeasonNumber: entry.folderSeasonNumber,

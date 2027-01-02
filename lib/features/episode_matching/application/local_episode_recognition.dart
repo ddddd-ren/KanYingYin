@@ -55,7 +55,8 @@ final class LocalEpisodeRecognition {
                   ?.contains(directory.first.parentLocation.stableId) !=
               true &&
           directory.every((item) =>
-              !_canRepair(item) || item.episodeRecognitionVersion >= _version)) {
+              !_canRepair(item) ||
+              item.episodeRecognitionVersion >= _version)) {
         continue;
       }
       final overrides = customTitle?.call(directory.first.parentPath);
@@ -79,38 +80,42 @@ final class LocalEpisodeRecognition {
         final wrongMovie = item.tmdbMatchOrigin == TmdbMatchOrigin.automatic &&
             item.tmdb?.mediaType == TmdbMediaType.movie;
         if (result != null &&
-              result.isEpisode &&
-              !result.hasSeasonConflict &&
-              result.episodeNumber != null) {
-            final tags = result.releaseTags;
-            updated = item
-                .copyWith(
-                  releaseGroup: tags.releaseGroup,
-                  source: tags.source,
-                  resolution: tags.resolution,
-                  codec: tags.codec,
-                  clearTmdb: wrongMovie,
-                  clearTmdbIdentity: wrongMovie,
-                  scrapeStatus: wrongMovie ? TmdbScrapeStatus.pending : null,
-                )
-                .withEpisodeMapping(
-                  seriesName: overrides ??
-                      (knownNames.contains((result.identity, result.seasonNumber, item.seriesName))
-                          ? item.seriesName
-                          : result.title),
-                  seasonNumber: result.seasonNumber,
-                  episodeNumber: result.episodeNumber,
-                  manualOverride: false,
-                );
-          } else if (overrides == null &&
-              _emptyBrackets.hasMatch(item.seriesName)) {
-            final cleaned = item.seriesName
-                .replaceAll(_emptyBrackets, ' ')
-                .replaceAll(RegExp(r'\s+'), ' ')
-                .trim();
-            if (cleaned.isNotEmpty) {
-              updated = item.copyWith(seriesName: cleaned);
-            }
+            result.isEpisode &&
+            !result.hasSeasonConflict &&
+            result.episodeNumber != null) {
+          final tags = result.releaseTags;
+          updated = item
+              .copyWith(
+                releaseGroup: tags.releaseGroup,
+                source: tags.source,
+                resolution: tags.resolution,
+                codec: tags.codec,
+                clearTmdb: wrongMovie,
+                clearTmdbIdentity: wrongMovie,
+                scrapeStatus: wrongMovie ? TmdbScrapeStatus.pending : null,
+              )
+              .withEpisodeMapping(
+                seriesName: overrides ??
+                    (knownNames.contains((
+                      result.identity,
+                      result.seasonNumber,
+                      item.seriesName
+                    ))
+                        ? item.seriesName
+                        : result.title),
+                seasonNumber: result.seasonNumber,
+                episodeNumber: result.episodeNumber,
+                manualOverride: false,
+              );
+        } else if (overrides == null &&
+            _emptyBrackets.hasMatch(item.seriesName)) {
+          final cleaned = item.seriesName
+              .replaceAll(_emptyBrackets, ' ')
+              .replaceAll(RegExp(r'\s+'), ' ')
+              .trim();
+          if (cleaned.isNotEmpty) {
+            updated = item.copyWith(seriesName: cleaned);
+          }
         }
         if (item.episodeRecognitionVersion < _version || updated != item) {
           updates[item.id] =

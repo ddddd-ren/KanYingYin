@@ -78,8 +78,8 @@ void registerLibraryBindings(Injector i) {
           if (key.isEmpty) throw const EpisodeRepairMissingKey();
           final context =
               Modular.get<TmdbClientContextRegistry>().contextFor(key);
-          final engine = TmdbScrapeEngine(
-              client: context.client, cache: context.cache);
+          final engine =
+              TmdbScrapeEngine(client: context.client, cache: context.cache);
           final series =
               await engine.details(id, TmdbMediaType.tv, language: language);
           return engine.hydrateSeasons(series,

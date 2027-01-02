@@ -68,11 +68,21 @@ void main() {
         expect(series.map((w) => w.workKey).toSet(), hasLength(3));
         final first = series.singleWhere((w) => w.seasons.first.year == 2020);
         expect(first.seasons.map((s) => s.seasonNumber), [1, 2]);
-        expect(first.seasons.last.episodes.map((e) => e.episodeNumber), [2, 2, 9]);
-        expect(first.seasons.last.episodes.take(2).map((e) => e.releaseTags.resolution),
+        expect(
+            first.seasons.last.episodes.map((e) => e.episodeNumber), [2, 2, 9]);
+        expect(
+            first.seasons.last.episodes
+                .take(2)
+                .map((e) => e.releaseTags.resolution),
             unorderedEquals(['1080p', '4K']));
-        expect(series.singleWhere((w) => w.displayTitle == '乙剧').seasons.single
-            .episodes.map((e) => e.episodeNumber), [2, 8]);
+        expect(
+            series
+                .singleWhere((w) => w.displayTitle == '乙剧')
+                .seasons
+                .single
+                .episodes
+                .map((e) => e.episodeNumber),
+            [2, 8]);
         expect(tree.works.expand((w) => w.standaloneVideos).map((e) => e.name),
             unorderedEquals(names.skip(7)));
       }
@@ -101,7 +111,8 @@ void main() {
       expect(episodes.map((item) => item.episodeNumber), [1, 1, 3, 3, 12]);
       expect(episodes.take(2).map((e) => e.releaseTags.resolution),
           unorderedEquals(['1080p', '4K']));
-      expect(episodes.take(4).every((e) => e.releaseTags.source == 'BD'), isTrue);
+      expect(
+          episodes.take(4).every((e) => e.releaseTags.source == 'BD'), isTrue);
     });
 
     test('含剧名的季度目录单独配置和从上级发现时均保留剧名、规格和冲突', () {
@@ -140,11 +151,14 @@ void main() {
             '/视频': [_dir('shows', root, '剧集')],
             root: [for (final name in names) _dir(name, '$root/$name', name)],
             for (final name in names)
-              '$root/$name': [_video('$name-1', '$root/$name/01.mkv', '01.mkv')],
+              '$root/$name': [
+                _video('$name-1', '$root/$name/01.mkv', '01.mkv')
+              ],
           },
           minSizeBytes: 100,
         );
-        expect(tree.works.map((w) => w.displayTitle), unorderedEquals(['甲剧', '乙剧']),
+        expect(tree.works.map((w) => w.displayTitle),
+            unorderedEquals(['甲剧', '乙剧']),
             reason: scanRoot);
         expect(tree.works.map((w) => w.workKey).toSet(), hasLength(2));
         for (final work in tree.works) {

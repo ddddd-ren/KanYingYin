@@ -22,8 +22,10 @@ class PlaybackDiagnosticsMonitor {
     if (seeking || !playing || reset) {
       _recent.clear();
     } else {
-      _recent.add((increase(decoderDrops, _decoded),
-          increase(presentationDrops, _presented)));
+      _recent.add((
+        increase(decoderDrops, _decoded),
+        increase(presentationDrops, _presented)
+      ));
       if (_recent.length > 5) _recent.removeAt(0);
     }
     _decoded = decoderDrops;

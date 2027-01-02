@@ -40,9 +40,8 @@ class CloudSeriesIdentityResolver {
         (RegExp(r'^\d+$').hasMatch(p.posix.basenameWithoutExtension(name))
             ? 'number'
             : 'suffix');
-    final season = TmdbEpisodeMatcher.isSpecial(path)
-        ? 0
-        : parsed?.seasonNumber;
+    final season =
+        TmdbEpisodeMatcher.isSpecial(path) ? 0 : parsed?.seasonNumber;
     return '$kind|${season ?? 'unknown'}';
   }
 

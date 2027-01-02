@@ -106,7 +106,8 @@ class _AppWidgetState extends State<AppWidget> {
         : defaultDarkTheme;
     final app = MaterialApp.router(
       title: AppIdentity.displayName,
-      localizationsDelegates: GlobalMaterialLocalizations.delegates, // ignore: deprecated_member_use
+      // ignore: deprecated_member_use
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       supportedLocales: const [
         Locale.fromSubtags(
           languageCode: 'zh',

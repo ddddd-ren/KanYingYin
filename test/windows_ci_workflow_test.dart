@@ -47,7 +47,11 @@ void main() {
     expect(android, contains('flutter pub get'));
     expect(android, contains('flutter analyze --no-pub'));
     expect(android, contains('flutter test --no-pub'));
-    expect(android, contains('flutter build apk --debug --no-pub'));
+    expect(
+      android,
+      contains('flutter build apk --debug --no-pub --flavor mobile'),
+    );
+    expect(android, isNot(contains('tvTest')));
     expect(android, isNot(contains('KANYINGYIN_ANDROID_')));
   });
 
@@ -133,6 +137,54 @@ void main() {
     expect(versionCheck, contains('git rev-list -n 1'));
   });
 
+  test('Windows 作业在配置 Flutter 前安装并验证固定版本的解压工具', () {
+    for (final job in [
+      _jobBlock(prWorkflow, 'windows-quality'),
+      _jobBlock(releaseWorkflow, 'windows-release'),
+    ]) {
+      final preparation = _stepBlock(job, '准备 Flutter 解压工具');
+      expect(preparation, contains('shell: pwsh'));
+      expect(
+        preparation,
+        contains(
+            'choco install unzip --version=6.0.0.20250209 --no-progress -y'),
+      );
+      expect(preparation, contains(r'$LASTEXITCODE -ne 0'));
+      expect(
+        preparation,
+        contains(
+            'Get-Command unzip -CommandType Application -ErrorAction Stop'),
+      );
+      expect(
+        job.indexOf('准备 Flutter 解压工具'),
+        lessThan(job.indexOf('配置 Flutter')),
+      );
+    }
+    expect(_jobBlock(prWorkflow, 'android-quality'), isNot(contains('choco ')));
+  });
+
+  test('Windows 作业串行测试并在构建前准备经过校验的播放器组件', () {
+    for (final job in [
+      _jobBlock(prWorkflow, 'windows-quality'),
+      _jobBlock(releaseWorkflow, 'windows-release'),
+    ]) {
+      expect(job, contains('flutter test --no-pub --concurrency=1'));
+      final preparation = _stepBlock(job, '准备已验证的 Windows 播放器组件');
+      expect(preparation, contains('shell: pwsh'));
+      expect(preparation, contains('prepare_ci_libmpv.ps1'));
+      expect(preparation, contains(r'-TemporaryWorkspace $env:RUNNER_TEMP'));
+      expect(preparation, contains(r'-DestinationDirectory $componentRoot'));
+      expect(
+        preparation,
+        contains(r'"KANYINGYIN_WINDOWS_LIBMPV_ROOT=$componentRoot"'),
+      );
+      expect(
+        job.indexOf('准备已验证的 Windows 播放器组件'),
+        lessThan(job.indexOf('构建 Windows Release')),
+      );
+    }
+  });
+
   test('PowerShell 不直接内插 ref 且严格校验三段版本', () {
     for (final block in _powerShellStepBlocks(releaseWorkflow)) {
       expect(block, isNot(contains(r'${{ github.ref')));
@@ -176,6 +228,9 @@ void main() {
         r'files: build/windows/exe_output/KanYingYin-${{ env.APP_VERSION }}.exe',
       ),
     );
+    expect(release, contains('draft: true'));
+    expect(release, contains('prerelease: false'));
+    expect(release, contains('make_latest: false'));
     expect(
       releaseWorkflow.indexOf('验证 EXE 安装程序'),
       lessThan(releaseWorkflow.indexOf('发布 GitHub Release')),

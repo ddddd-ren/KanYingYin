@@ -42,8 +42,8 @@ val pubspecVersionMatch =
 val windowsVersionName = pubspecVersionMatch.groupValues[1]
 val windowsVersionCode = pubspecVersionMatch.groupValues[2].toInt()
 val isPrerelease = windowsVersionName.startsWith("2.1.")
-val androidVersionName = if (isPrerelease) windowsVersionName else "1.0.15"
-val androidVersionCode = if (isPrerelease) windowsVersionCode else 10015
+val androidVersionName = if (isPrerelease) windowsVersionName else "1.0.17"
+val androidVersionCode = if (isPrerelease) windowsVersionCode else 10017
 
 android {
     namespace = "com.kanyingyin.player"
@@ -53,10 +53,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
     }
 
     defaultConfig {
@@ -100,6 +96,12 @@ android {
                 "proguard-rules.pro",
             )
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 

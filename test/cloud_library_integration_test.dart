@@ -461,11 +461,13 @@ void main() {
       );
 
       expect(library.series, hasLength(2));
-      final known = library.series.singleWhere((series) => series.tmdbMetadata != null);
+      final known =
+          library.series.singleWhere((series) => series.tmdbMetadata != null);
       expect(known.title, '$title S02');
       expect(known.tmdbPosterUrl, '/mushoku-season-2.jpg');
       expect(known.episodes.single.remotePath, matched.remotePath);
-      final pending = library.series.singleWhere((series) => series.tmdbMetadata == null);
+      final pending =
+          library.series.singleWhere((series) => series.tmdbMetadata == null);
       expect(pending.episodes.single.remotePath, unmatchedSpecial.remotePath);
       expect(pending.tmdbPosterUrl, isNull);
     });
@@ -528,7 +530,8 @@ void main() {
       );
 
       expect(library.series, hasLength(2));
-      final pending = library.series.singleWhere((series) => series.tmdbMetadata == null);
+      final pending =
+          library.series.singleWhere((series) => series.tmdbMetadata == null);
       expect(pending.episodes.single.remotePath, standalone.remotePath);
       expect(pending.episodes.single.seasonNumber, 2);
       expect(pending.tmdbPosterUrl, isNull);

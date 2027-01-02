@@ -140,10 +140,11 @@ void main() {
     final initialized = <PlaybackInitParams>[];
     final cloud = LocalVideoController(
       initializePlayer: (params) async => initialized.add(params),
-      resolveCloudPlayback: (target, {requestToken}) async => CloudResolvedPlayback(
-          target: target,
-          videoUrl: 'https://example.invalid',
-          httpHeaders: const {}),
+      resolveCloudPlayback: (target, {requestToken}) async =>
+          CloudResolvedPlayback(
+              target: target,
+              videoUrl: 'https://example.invalid',
+              httpHeaders: const {}),
     );
     await cloud.openCloudPlayback(
       seriesTitle: '同名作品',
@@ -238,10 +239,11 @@ void main() {
       final initialized = <PlaybackInitParams>[];
       final controller = LocalVideoController(
         initializePlayer: (params) async => initialized.add(params),
-        resolveCloudPlayback: (target, {requestToken}) async => CloudResolvedPlayback(
-            target: target,
-            videoUrl: 'https://example.invalid',
-            httpHeaders: const {}),
+        resolveCloudPlayback: (target, {requestToken}) async =>
+            CloudResolvedPlayback(
+                target: target,
+                videoUrl: 'https://example.invalid',
+                httpHeaders: const {}),
       );
       final targets = [
         for (final episode in [1, 2])
@@ -572,7 +574,8 @@ void main() {
       'lib/pages/player/smallest_player_item_panel.dart',
     ).readAsStringSync();
 
-    expect(item, contains('_fullscreenRequested ?? videoPageController.isFullscreen'));
+    expect(item,
+        contains('_fullscreenRequested ?? videoPageController.isFullscreen'));
     expect(item, contains('request == _fullscreenRequest'));
     expect(item, contains('playerController.setWindowTransition(false)'));
     expect(item, contains('await videoPageController.enterFullScreen();'));

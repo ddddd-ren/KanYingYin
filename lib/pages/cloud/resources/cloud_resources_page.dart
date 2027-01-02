@@ -474,7 +474,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         context,
         '选择季度',
         card.parts,
-        (part) => '第 ${part.first.group.displaySeasonNumber} 季 · ${part.seriesTitle}',
+        (part) =>
+            '第 ${part.first.group.displaySeasonNumber} 季 · ${part.seriesTitle}',
         (part) => [
               '${part.episodeCount} 集 · ${UnifiedMediaCardInfoBuilder.formatBytes(part.totalBytes)}',
               for (final resource in part.members)
@@ -550,9 +551,11 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
               },
       );
       rememberEpisode = (entry) async {
-        final version = resource.versionForPlaybackKey(entry.playbackVersionKey);
+        final version =
+            resource.versionForPlaybackKey(entry.playbackVersionKey);
         if (version != null) {
-          await savePreference(remember ? resource.preferenceKey(version) : null);
+          await savePreference(
+              remember ? resource.preferenceKey(version) : null);
         }
       };
     } else if (card.merged ||
@@ -1190,7 +1193,9 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
         ),
       );
       if (mounted && saved) {
-        showEpisodeMatchResult(context, controller,
+        showEpisodeMatchResult(
+          context,
+          controller,
           undoAutomatic: saveOutcome?.undoAutomatic,
           warning: saveOutcome?.indexSynced == false
               ? '剧集匹配规则已保存，将在下次扫描时生效'
@@ -1235,7 +1240,9 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       final sourceId = owner.selectedSource?.id;
       final seasonScoped =
           workGroup && group.seasonNumber != null && !wholeWork;
-      final allowLink = !wholeWork && !seasonScoped && selection == null &&
+      final allowLink = !wholeWork &&
+          !seasonScoped &&
+          selection == null &&
           owner.supportsFileSelection &&
           (singleVideo != null || group.videos.length == 1);
       TmdbMetadata? seriesToReview;
@@ -1256,8 +1263,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
           safetyText: allowLink
               ? '选择剧集后可预览同目录的关联结果，也可仅匹配当前文件。原文件保持不变。'
               : scope == null
-              ? '仅更新看影音中的资料，不会修改网盘文件'
-              : '只修改所选 ${scope.files.length} 个文件的匹配资料，不影响同目录其他视频',
+                  ? '仅更新看影音中的资料，不会修改网盘文件'
+                  : '只修改所选 ${scope.files.length} 个文件的匹配资料，不影响同目录其他视频',
           draft: first != null
               ? const CloudMediaNameParser()
                   .parse(originalName: first.remoteName, isDirectory: false)
@@ -1282,7 +1289,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
             }
             return owner.searchTmdb(entry, request);
           },
-          onReviewSeries: allowLink ? (series) => seriesToReview = series : null,
+          onReviewSeries:
+              allowLink ? (series) => seriesToReview = series : null,
           onApply: (candidate, options) async {
             _requireSource(owner, sourceId);
             if (scope == null && (singleVideo != null || !workGroup)) {
@@ -1375,16 +1383,18 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
       if (!mounted) return;
       if (seriesToReview case final series?) {
         _requireSource(owner, sourceId);
-        final target = singleVideo == null ? group : CloudResourceMediaGroup(
-          stableKey: group.stableKey,
-          seriesName: group.seriesName,
-          isSeries: true,
-          videos: [singleVideo],
-          seasons: const [],
-          record: group.record,
-          workKey: group.workKey,
-          seasonNumber: group.seasonNumber,
-        );
+        final target = singleVideo == null
+            ? group
+            : CloudResourceMediaGroup(
+                stableKey: group.stableKey,
+                seriesName: group.seriesName,
+                isSeries: true,
+                videos: [singleVideo],
+                seasons: const [],
+                record: group.record,
+                workKey: group.workKey,
+                seasonNumber: group.seasonNumber,
+              );
         await _confirmEpisodeMatch(owner, target, series);
         return;
       }
@@ -1757,9 +1767,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     final batch = owner.pendingScrapeBatch;
     var skipped = batch.skipped;
     if (batch.works.isEmpty && batch.entries.isEmpty) {
-      _showMessage(skipped == 0
-          ? '当前来源没有需要刮削的资源'
-          : '已保留 $skipped 项已有资料，当前来源没有需要刮削的资源');
+      _showMessage(
+          skipped == 0 ? '当前来源没有需要刮削的资源' : '已保留 $skipped 项已有资料，当前来源没有需要刮削的资源');
       return;
     }
     setState(() {
@@ -2091,7 +2100,8 @@ class _CloudResourcesPageState extends State<CloudResourcesPage> {
     final refreshHint = switch (refreshScope.targets.length) {
       0 when multiple => '当前筛选下没有可刷新的网盘',
       _ when !multiple && provider == null => '刷新当前来源',
-      1 => '刷新 ${cloudRefreshSourceLabel(refreshScope.targets.single, sources)}',
+      1 =>
+        '刷新 ${cloudRefreshSourceLabel(refreshScope.targets.single, sources)}',
       _ when refreshScope.refreshAll => '刷新全部网盘',
       _ => '选择要刷新的网盘',
     };

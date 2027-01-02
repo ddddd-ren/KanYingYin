@@ -330,7 +330,8 @@ class OpenListClient implements CloudDriveClient {
           .hasMatch('${response['message']}')) {
         throw const CloudDriveException(CloudDriveErrorType.rateLimited);
       }
-      if (!authenticationRequest && _expiredLink.hasMatch('${response['message']}')) {
+      if (!authenticationRequest &&
+          _expiredLink.hasMatch('${response['message']}')) {
         throw const CloudDriveException(CloudDriveErrorType.expiredLink);
       }
       throw CloudDriveException(
@@ -373,7 +374,8 @@ class OpenListClient implements CloudDriveClient {
     }
     final status = error.response?.statusCode;
     final body = error.response?.data;
-    if (!authenticationRequest && body is Map &&
+    if (!authenticationRequest &&
+        body is Map &&
         _expiredLink.hasMatch('${body['message']}')) {
       return const CloudDriveException(CloudDriveErrorType.expiredLink);
     }

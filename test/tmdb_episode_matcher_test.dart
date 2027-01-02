@@ -57,15 +57,17 @@ void main() {
       _file('/作品 S01-S02/高清/作品.S02E02.mkv'),
       _file('/作品 S02/作品.S01E01.mkv'),
     ]);
-    expect(mapped.values.map((d) => (d.matched, d.seasonNumber, d.episodeNumber)), [
-      (true, 1, 1),
-      (true, 2, 1),
-      (false, null, 2),
-      (true, 0, 1),
-      (false, 0, null),
-      (true, 2, 2),
-      (false, 1, 1),
-    ]);
+    expect(
+        mapped.values.map((d) => (d.matched, d.seasonNumber, d.episodeNumber)),
+        [
+          (true, 1, 1),
+          (true, 2, 1),
+          (false, null, 2),
+          (true, 0, 1),
+          (false, 0, null),
+          (true, 2, 2),
+          (false, 1, 1),
+        ]);
   });
 
   test('混合合集按真实标题分季，集号 20 至 29 不会拼成续季名', () {
@@ -94,8 +96,11 @@ void main() {
         }
       }
       final mapped = matcher.match(show, files);
-      expect(mapped.values.map((d) => (d.matched, d.seasonNumber, d.episodeNumber)),
-          expected, reason: '同目录=$together');
+      expect(
+          mapped.values
+              .map((d) => (d.matched, d.seasonNumber, d.episodeNumber)),
+          expected,
+          reason: '同目录=$together');
     }
   });
 
@@ -109,13 +114,15 @@ void main() {
       _file('/Specials/剧集/作品 第二季/02.mkv'),
       _file('$dir/OVA/01.mkv'),
     ]);
-    expect(mapped.values.map((d) => (d.matched, d.seasonNumber, d.episodeNumber)), [
-      (true, 2, 3),
-      (true, 0, 2),
-      (true, 0, 3),
-      (true, 2, 2),
-      (true, 0, 1),
-    ]);
+    expect(
+        mapped.values.map((d) => (d.matched, d.seasonNumber, d.episodeNumber)),
+        [
+          (true, 2, 3),
+          (true, 0, 2),
+          (true, 0, 3),
+          (true, 2, 2),
+          (true, 0, 1),
+        ]);
   });
 
   test('正季全目录连续编号与显式总集号可换算，缺集时保留歧义', () {

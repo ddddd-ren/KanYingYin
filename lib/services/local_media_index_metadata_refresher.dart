@@ -53,7 +53,8 @@ class LocalMediaIndexMetadataRefresher {
             item.episodeNumber != null;
     final subtitlePath = await _subtitleMatcher.findForVideo(
       item.path,
-      scanSession: scanSession ?? LocalSubtitleScanSession(sourcePath: item.sourcePath),
+      scanSession:
+          scanSession ?? LocalSubtitleScanSession(sourcePath: item.sourcePath),
     );
     return LocalMediaIndexItem(
       path: item.path,
@@ -82,7 +83,8 @@ class LocalMediaIndexMetadataRefresher {
       resolution: item.manualOverride
           ? item.resolution
           : parsedInfo?.resolution ?? item.resolution,
-      source: item.manualOverride ? item.source : parsedInfo?.source ?? item.source,
+      source:
+          item.manualOverride ? item.source : parsedInfo?.source ?? item.source,
       codec: item.manualOverride ? item.codec : parsedInfo?.codec ?? item.codec,
       originalNames: item.originalNames,
       tmdb: item.tmdb,
@@ -132,7 +134,8 @@ class LocalMediaIndexMetadataRefresher {
     final changedCounts = <LocalMediaSourceSnapshot, int>{};
     for (final snapshot in snapshots) {
       if (cancelled()) break;
-      final scanSession = LocalSubtitleScanSession(sourcePath: snapshot.location.value);
+      final scanSession =
+          LocalSubtitleScanSession(sourcePath: snapshot.location.value);
       for (var i = 0; i < snapshot.items.length; i++) {
         final item = snapshot.items[i];
         if (!item.location.isFile || !needsRefresh(item)) continue;

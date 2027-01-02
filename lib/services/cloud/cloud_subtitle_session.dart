@@ -196,8 +196,10 @@ class CloudSubtitleSession {
         complete = false;
         return const [];
       }
+
       for (final path in scope.directories) {
-        final children = path == directory ? entries : await readOptional(folder(path));
+        final children =
+            path == directory ? entries : await readOptional(folder(path));
         for (final child in children) {
           if (!child.isDirectory) {
             subs.add(child);
@@ -209,7 +211,8 @@ class CloudSubtitleSession {
       final standard = subs.matcher(videos, scope);
       final linkedMatcher = linked == null
           ? null
-          : CloudSubtitleMatcher(videos, await read(linked), linkedFolder: true);
+          : CloudSubtitleMatcher(videos, await read(linked),
+              linkedFolder: true);
       final matches = <String, List<CloudRemoteRef>>{};
       for (final item in videos) {
         final found = <CloudRemoteRef>{
@@ -218,7 +221,8 @@ class CloudSubtitleSession {
         };
         matches[item.remotePath] = found.toList();
       }
-      final fallback = complete ? const <CloudRemoteRef>[] : candidates.values.toList();
+      final fallback =
+          complete ? const <CloudRemoteRef>[] : candidates.values.toList();
       candidates.clear();
       add(preferred);
       for (final sub in matches[video.path]!) {

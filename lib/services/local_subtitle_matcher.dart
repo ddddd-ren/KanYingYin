@@ -93,7 +93,8 @@ class LocalSubtitleMatcher {
     for (final entry in siblings) {
       if (entry.isDirectory || !isSupportedSubtitlePath(entry.name)) continue;
       final sameName = _isSameName(entry.name, videoBaseName) ||
-          SubtitleSearchScope.subtitleKey(p.basenameWithoutExtension(entry.name)) ==
+          SubtitleSearchScope.subtitleKey(
+                  p.basenameWithoutExtension(entry.name)) ==
               SubtitleSearchScope.nameKey(videoBaseName);
       final episodeMatch = _matchesEpisode(
         videoEpisodePath: video.name,
@@ -141,7 +142,8 @@ class LocalSubtitleMatcher {
     return scored.first.path;
   }
 
-  Future<List<String>> findAllForVideo(String videoPath, {String? sourcePath}) async {
+  Future<List<String>> findAllForVideo(String videoPath,
+      {String? sourcePath}) async {
     final scored = await _scoredSubtitleCandidates(
       videoPath,
       scanSession: LocalSubtitleScanSession(sourcePath: sourcePath),
@@ -167,11 +169,12 @@ class LocalSubtitleMatcher {
     for (final dir in scope.directories) {
       final nearby = dir == videoDir;
       final candidates = await session._candidates.putIfAbsent(
-        dir, () => _subtitleCandidates(dir, session),
+        dir,
+        () => _subtitleCandidates(dir, session),
       );
       if (candidates.files.isEmpty) continue;
-      final relevant = nearby ? candidates.files :
-          candidates.named({videoKey, ...workKeys});
+      final relevant =
+          nearby ? candidates.files : candidates.named({videoKey, ...workKeys});
       for (final candidate in relevant) {
         if (!seen.add(candidate.path)) continue;
         final exact = candidate.base == videoBaseName;
@@ -179,16 +182,29 @@ class LocalSubtitleMatcher {
         final work = !named && workKeys.contains(candidate.key);
         // 上级可能是整个媒体库。集号相同或仅有一份字幕都不足以认定作品。
         if (!nearby && !named && !work) continue;
-        final episodeMatch = !named && !work && !scope.isDisc &&
-            videoEpisode != null && _sameEpisode(videoEpisode,
-              session._episodes.putIfAbsent(candidate.path,
-                  () => _episodeParser.parse(candidate.path)));
+        final episodeMatch = !named &&
+            !work &&
+            !scope.isDisc &&
+            videoEpisode != null &&
+            _sameEpisode(
+                videoEpisode,
+                session._episodes.putIfAbsent(candidate.path,
+                    () => _episodeParser.parse(candidate.path)));
         final inSub = p.dirname(candidate.path) != dir;
         scored.add(_SubtitleScore(
           path: candidate.path,
-          priority: exact && nearby ? 0 : named ? 1 : work ? 2 :
-              episodeMatch ? (inSub ? 3 : 4) : 5,
-          score: (nearby ? 50 : 0) + (exact ? 20 : 0) + (inSub ? 0 : 10) +
+          priority: exact && nearby
+              ? 0
+              : named
+                  ? 1
+                  : work
+                      ? 2
+                      : episodeMatch
+                          ? (inSub ? 3 : 4)
+                          : 5,
+          score: (nearby ? 50 : 0) +
+              (exact ? 20 : 0) +
+              (inSub ? 0 : 10) +
               _languageScore(candidate.base),
           autoSelectable: named || work || episodeMatch,
         ));
@@ -206,7 +222,8 @@ class LocalSubtitleMatcher {
         _episodeParser.parse(subtitlePath));
   }
 
-  bool _sameEpisode(LocalEpisodeInfo? videoEpisode, LocalEpisodeInfo? subtitleEpisode) {
+  bool _sameEpisode(
+      LocalEpisodeInfo? videoEpisode, LocalEpisodeInfo? subtitleEpisode) {
     if (videoEpisode == null || subtitleEpisode == null) return false;
     if (videoEpisode.episodeNumber == null ||
         subtitleEpisode.episodeNumber != videoEpisode.episodeNumber) {
@@ -307,7 +324,8 @@ class LocalSubtitleMatcher {
       }
     }
 
-    return score + _languageScore(p.basenameWithoutExtension(subtitlePath).toLowerCase());
+    return score +
+        _languageScore(p.basenameWithoutExtension(subtitlePath).toLowerCase());
   }
 
   int _languageScore(String name) {

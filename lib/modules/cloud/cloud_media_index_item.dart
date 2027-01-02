@@ -61,8 +61,10 @@ class CloudMediaIndexItem {
 
   /// 连号剧在当前剧目内的原始顺序。人工指定季集时清空，避免再次自动分季。
   final int? absoluteEpisodeNumber;
+
   /// 显式指定季集或保留原名的文件，自动刮削和重扫不能重排。
   final bool manualEpisodeOverride;
+
   /// 用户取消勾选或撤销联动后，保留原归属，直到再次主动匹配该文件。
   final bool episodeLinkExcluded;
   final bool episodeMatchPending;
@@ -193,7 +195,8 @@ class CloudMediaIndexItem {
         episodeLinkExcluded: episodeLinkExcluded ?? this.episodeLinkExcluded,
         episodeMatchPending: episodeMatchPending,
         mediaType: mediaType,
-        subtitlePaths: subtitleRefs?.map((ref) => ref.path).toList() ?? subtitlePaths,
+        subtitlePaths:
+            subtitleRefs?.map((ref) => ref.path).toList() ?? subtitlePaths,
         subtitleRefs: subtitleRefs ?? this.subtitleRefs,
         tmdbId: tmdbId ?? this.tmdbId,
         tmdbTitle: tmdbTitle ?? this.tmdbTitle,
@@ -295,9 +298,8 @@ class CloudMediaIndexItem {
       absoluteEpisodeNumber: absoluteEpisodeNumber,
       manualEpisodeOverride: manualEpisodeOverride,
       episodeMatchPending: episodeMatchPending,
-      mediaType: seasonNumber == 0
-          ? CloudMediaType.special
-          : CloudMediaType.episode,
+      mediaType:
+          seasonNumber == 0 ? CloudMediaType.special : CloudMediaType.episode,
       subtitlePaths: subtitlePaths,
       subtitleRefs: subtitleRefs,
       tmdbId: tmdbId ?? this.tmdbId,

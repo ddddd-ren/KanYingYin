@@ -393,13 +393,15 @@ class CloudResourceTmdbService {
   Future<bool> syncRecordToIndex(
     CloudResourceTmdbTarget target,
     CloudResourceTmdbRecord record,
-  ) => _syncRecord(target, record);
+  ) =>
+      _syncRecord(target, record);
 
   Future<bool> syncImageToIndex(
     CloudResourceTmdbTarget target,
     CloudResourceTmdbRecord record,
     CloudImageEdit imageEdit,
-  ) => _syncRecord(target, record, imageEdit: imageEdit);
+  ) =>
+      _syncRecord(target, record, imageEdit: imageEdit);
 
   Future<bool> _syncRecord(
     CloudResourceTmdbTarget target,

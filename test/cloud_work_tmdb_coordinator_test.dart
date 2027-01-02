@@ -47,7 +47,8 @@ void main() {
   test('恢复作品只补新文件，保留旧集资料并支持主动换图', () async {
     final fixture = _Fixture();
     final work = _work('preserved');
-    final record = _workRecord(work, origin: TmdbMatchOrigin.automatic, ruleVersion: 0);
+    final record =
+        _workRecord(work, origin: TmdbMatchOrigin.automatic, ruleVersion: 0);
     await fixture.repository.upsert(record);
     final old = _indexItem(work).copyWith(
       tmdbId: 42,
@@ -60,8 +61,8 @@ void main() {
       displayName: '原虚拟名.mkv',
     );
     final added = _indexItem(_work('added')).copyWith(workKey: work.workKey);
-    await fixture.indexRepository.replaceSource(
-        work.sourceId, [old, added], {}, {}, ['/影视']);
+    await fixture.indexRepository
+        .replaceSource(work.sourceId, [old, added], {}, {}, ['/影视']);
     await fixture.coordinator.loadAndSchedule(_tree([work]));
     final saved = await fixture.indexRepository.getBySource(work.sourceId);
     expect(saved.first.tmdbBackdropUrl, '/old.jpg');
@@ -72,9 +73,10 @@ void main() {
     expect((await fixture.coordinator.scrape(work)).skipped, isTrue);
     expect(fixture.client.searchCalls, 0);
 
-    await fixture.coordinator.saveImageOverride(
-        work, kind: TmdbImageKind.backdrop, filePath: '/new.jpg');
-    final edited = (await fixture.indexRepository.getBySource(work.sourceId)).first;
+    await fixture.coordinator.saveImageOverride(work,
+        kind: TmdbImageKind.backdrop, filePath: '/new.jpg');
+    final edited =
+        (await fixture.indexRepository.getBySource(work.sourceId)).first;
     expect(edited.tmdbBackdropUrl, '/new.jpg');
     expect(edited.tmdbPosterUrl, old.tmdbPosterUrl);
     expect(edited.posterCachePath, old.posterCachePath);
@@ -90,7 +92,11 @@ void main() {
     final named = _work('named');
     final conflict = _work('conflict');
     await fixture.indexRepository.replaceSource(
-      indexed.sourceId, [_indexItem(indexed).copyWith(tmdbId: 123)], {}, {}, ['/影视'],
+      indexed.sourceId,
+      [_indexItem(indexed).copyWith(tmdbId: 123)],
+      {},
+      {},
+      ['/影视'],
     );
     final now = DateTime.utc(2026);
     await fixture.repository.upsertAll([
@@ -105,12 +111,15 @@ void main() {
         checkedAt: now,
       ),
     ]);
-    await fixture.coordinator.loadAndSchedule(_tree([indexed, named, conflict]));
+    await fixture.coordinator
+        .loadAndSchedule(_tree([indexed, named, conflict]));
     expect(fixture.coordinator.totalCount, 0);
     expect(fixture.client.searchCalls, 0);
     expect(await fixture.repository.get(indexed.workKey), isNull);
-    expect((await fixture.repository.get(named.workKey))?.scrapeTitleOverride, '人工名称');
-    expect((await fixture.repository.get(conflict.workKey))?.status, CloudWorkTmdbStatus.conflict);
+    expect((await fixture.repository.get(named.workKey))?.scrapeTitleOverride,
+        '人工名称');
+    expect((await fixture.repository.get(conflict.workKey))?.status,
+        CloudWorkTmdbStatus.conflict);
   });
 
   test('同一目录的两部连号剧只继承各自标题匹配的人工结果', () async {

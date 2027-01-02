@@ -33,12 +33,12 @@ void main() {
         releaseNotes,
         contains(isPrerelease
             ? 'Windows EXE 安装器版本：$expectedVersion'
-            : 'Windows EXE 安装器版本：$expectedVersion'));
+            : 'Windows EXE 安装器版本 $expectedVersion'));
     expect(
       releaseNotes,
       contains(isPrerelease
           ? 'Android 手机测试版：$expectedVersion ($expectedBuildNumber)'
-          : 'Android 正式版：1.0.15 (10015)'),
+          : 'Android 正式版 1.0.17 (10017)'),
     );
     expect(
       readme,

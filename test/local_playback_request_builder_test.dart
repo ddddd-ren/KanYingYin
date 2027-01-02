@@ -21,7 +21,8 @@ void main() {
     }
 
     final builder = LocalPlaybackRequestBuilder();
-    Future<void> check(String source, String? expected, {String? selected}) async {
+    Future<void> check(String source, String? expected,
+        {String? selected}) async {
       final session = await builder.buildSession(
         filePath: video,
         fileName: '千年女优',
@@ -38,6 +39,7 @@ void main() {
       expect(session.currentEpisode.subtitleSearchRoot, source);
       expect(session.currentEpisode.subtitlePath, expected);
     }
+
     await check(work, auto);
     await check(stream, null);
     await check(work, manual, selected: manual);

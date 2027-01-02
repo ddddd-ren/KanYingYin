@@ -37,11 +37,17 @@ void main() {
         tmdbOverview: '新简介',
       ),
     );
-    await scanner.replaceSource('source', [
-      old.copyWith(size: 20, subtitleRefs: const [
-        CloudRemoteRef(id: 'sub', path: '/剧集/01.srt'),
-      ]),
-    ], {}, {}, ['/剧集'], scanBaseline: baseline);
+    await scanner.replaceSource(
+        'source',
+        [
+          old.copyWith(size: 20, subtitleRefs: const [
+            CloudRemoteRef(id: 'sub', path: '/剧集/01.srt'),
+          ]),
+        ],
+        {},
+        {},
+        ['/剧集'],
+        scanBaseline: baseline);
     final saved = (await editor.getBySource('source')).single;
     expect(saved.displayName, '新剧名 01.mkv');
     expect(saved.tmdbTitle, '新剧名');

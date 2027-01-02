@@ -155,8 +155,12 @@ class EpisodeNameParser {
     }
     final dash = RegExp(r'[-–—－_]\s*\d+$').hasMatch(stem);
     if (text.length == 1 && !dash && !tagged) return null;
-    if (separated != null && !dash && text.length >= 3 &&
-        !text.startsWith('0') && !tagged && !hasReleaseSpecs) {
+    if (separated != null &&
+        !dash &&
+        text.length >= 3 &&
+        !text.startsWith('0') &&
+        !tagged &&
+        !hasReleaseSpecs) {
       return null;
     }
     // 标题末尾带数字时必须存在清楚的分隔，例如“作品 2 - 07”。

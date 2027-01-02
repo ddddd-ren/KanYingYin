@@ -64,8 +64,11 @@ class LocalSeriesGrouper {
           yearsByTitle[bucket.displayTitle.toLowerCase()]!.length > 1;
       return LocalVideoGroup(
         episodes: sorted,
-        titleOverride: distinguishYear ? '${bucket.displayTitle} ($year)' : bucket.displayTitle,
-        searchTitleOverride: distinguishYear ? '${bucket.baseTitle} ($year)' : bucket.baseTitle,
+        titleOverride: distinguishYear
+            ? '${bucket.displayTitle} ($year)'
+            : bucket.displayTitle,
+        searchTitleOverride:
+            distinguishYear ? '${bucket.baseTitle} ($year)' : bucket.baseTitle,
       );
     }).toList(growable: false);
   }
@@ -416,7 +419,8 @@ class _SeriesDescriptor {
       ? baseTitle
       : '$baseTitle $collectionLabel'.trim();
 
-  factory _SeriesDescriptor.fromItem(LocalFileItem item, MediaDirectoryEntry? entry) {
+  factory _SeriesDescriptor.fromItem(
+      LocalFileItem item, MediaDirectoryEntry? entry) {
     final rawTitle = _sourceTitle(item, entry);
     final override = item.seriesTitleOverride?.trim();
     final hasTitleOverride = override != null && override.isNotEmpty;
@@ -455,9 +459,12 @@ class _SeriesDescriptor {
 
   static String _sourceTitle(LocalFileItem item, MediaDirectoryEntry? entry) {
     final seriesName = item.episodeInfo?.seriesName.trim();
-    if (entry != null && item.tmdbIdentity == null && entry.isEpisode &&
+    if (entry != null &&
+        item.tmdbIdentity == null &&
+        entry.isEpisode &&
         entry.analysis.titleCandidates.isNotEmpty &&
-        (seriesName == null || _keyTitle(seriesName) != _keyTitle(entry.title))) {
+        (seriesName == null ||
+            _keyTitle(seriesName) != _keyTitle(entry.title))) {
       return entry.title;
     }
     if (seriesName != null && seriesName.isNotEmpty) {
@@ -473,7 +480,9 @@ class _SeriesDescriptor {
         if (entry.year != null && parentName.contains('${entry.year}')) {
           return parentName;
         }
-        return const MediaNameAnalyzer().standaloneTitles(entry.analysis).firstOrNull ??
+        return const MediaNameAnalyzer()
+                .standaloneTitles(entry.analysis)
+                .firstOrNull ??
             entry.title;
       }
       return entry.title;
@@ -693,7 +702,8 @@ class _CollectionDescriptor {
         label: 'S${season.toString().padLeft(2, '0')}',
       );
     }
-    final sequel = item.episodeInfo == null ? null : _trailingSequelNumber(rawTitle);
+    final sequel =
+        item.episodeInfo == null ? null : _trailingSequelNumber(rawTitle);
     if (sequel != null) {
       return _CollectionDescriptor(key: 'sequel$sequel', label: '$sequel');
     }

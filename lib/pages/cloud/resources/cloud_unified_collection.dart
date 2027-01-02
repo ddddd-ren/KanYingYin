@@ -42,8 +42,8 @@ class CloudWallResource {
     if (parent == null) return version.key;
     final episode = version.episodes.firstOrNull;
     if (episode == null) return version.key;
-    final matching = parent.versions.where((candidate) =>
-        candidate.episodes.any((file) =>
+    final matching = parent.versions.where((candidate) => candidate.episodes
+        .any((file) =>
             file.playbackVersionKey == episode.playbackVersionKey &&
             file.remoteId == episode.remoteId &&
             file.remotePath == episode.remotePath));
@@ -148,7 +148,9 @@ class CloudWallResource {
 
   ({String identity, String versionKey})? _verifiedMatch() {
     final item = series;
-    if (item == null || item.episodes.isEmpty || group.hasPendingEpisodes ||
+    if (item == null ||
+        item.episodes.isEmpty ||
+        group.hasPendingEpisodes ||
         group.hasConflictingWork) {
       return null;
     }
@@ -225,7 +227,8 @@ class CloudWallResource {
     final scope = section == null ? '' : ':section:${section.displayKey}';
     return (
       identity: identity,
-      versionKey: '$identity:season:$season$scope:episodes:${ordered.join(',')}',
+      versionKey:
+          '$identity:season:$season$scope:episodes:${ordered.join(',')}',
     );
   }
 }
@@ -251,7 +254,8 @@ class CloudWallCard {
       final group = part.first.group;
       final episodes =
           group.videos.map(group.displayEpisodeNumber).nonNulls.toSet();
-      numbers.addAll(episodes.map((number) => (group.displaySeasonNumber, number)));
+      numbers.addAll(
+          episodes.map((number) => (group.displaySeasonNumber, number)));
       if (group.uniqueEpisodeCount > episodes.length) {
         unnumbered += group.uniqueEpisodeCount - episodes.length;
       }
@@ -277,6 +281,7 @@ class CloudWallCard {
         ? 'cloud:${resource.mergeKey!.split(':episodes:').first}'
         : 'cloud:source:${resource.source.id}:${resource.group.stableKey}';
   }
+
   late final List<String> labels =
       resources.map((m) => m.label).toSet().toList();
   String tooltipFor(String label) => resources
@@ -412,14 +417,14 @@ class CloudUnifiedCollection {
 
   Set<String>? _subtitleKeys;
   Set<String> get subtitleKeys => _subtitleKeys ??= {
-    for (final owner in _collections.keys)
-      for (final entry in owner.entries)
-        if (owner.hasSubtitle(entry))
-          cloudResourceTmdbKey(
-              sourceId: owner.selectedSource!.id,
-              remoteId: entry.id,
-              remotePath: entry.remotePath),
-  };
+        for (final owner in _collections.keys)
+          for (final entry in owner.entries)
+            if (owner.hasSubtitle(entry))
+              cloudResourceTmdbKey(
+                  sourceId: owner.selectedSource!.id,
+                  remoteId: entry.id,
+                  remotePath: entry.remotePath),
+      };
   final cards = <CloudResourceMediaGroup, CloudWallCard>{};
   late final CloudResourceCollection collection;
 }

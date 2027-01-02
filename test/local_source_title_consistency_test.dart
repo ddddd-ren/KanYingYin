@@ -49,7 +49,8 @@ void main() {
     expect(aliases[second.id], isNot(contains('索引中的剧名 S01')));
     final series = controller.localMediaLibrary.series;
     expect(series.map((item) => item.key).toSet(), hasLength(2));
-    expect(series.map((item) => item.title), unorderedEquals(['作品甲 S01', '作品乙 S01']));
+    expect(series.map((item) => item.title),
+        unorderedEquals(['作品甲 S01', '作品乙 S01']));
     for (final item in series) {
       final id = item.episodes.single.stableId;
       expect(item.title, id == first.id ? '作品甲 S01' : '作品乙 S01');

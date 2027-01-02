@@ -58,8 +58,10 @@ Future<void> scrapeLocalEpisode({
     ));
     return;
   }
-  messenger.showSnackBar(SnackBar(content: Text(result.error == null
-      ? '此集 TMDB 刮削失败' : tmdbErrorMessage(result.error!))));
+  messenger.showSnackBar(SnackBar(
+      content: Text(result.error == null
+          ? '此集 TMDB 刮削失败'
+          : tmdbErrorMessage(result.error!))));
 }
 
 Future<void> openLocalEpisodeTmdbDialog({
@@ -93,7 +95,8 @@ Future<void> openLocalEpisodeTmdbDialog({
           ),
         ),
         onReviewSeries: (series) => seriesToReview = series,
-        onApply: (candidate, options) => controller.selectTmdbCandidateForEpisode(
+        onApply: (candidate, options) =>
+            controller.selectTmdbCandidateForEpisode(
           episode.id,
           candidate.metadata,
           seriesNameOverride:
@@ -131,6 +134,7 @@ Future<void> openLocalEpisodeTmdbDialog({
     ));
   } on Object catch (error) {
     if (!context.mounted) return;
-    messenger.showSnackBar(SnackBar(content: Text(tmdbErrorMessage(error, fallback: '此集 TMDB 操作失败'))));
+    messenger.showSnackBar(SnackBar(
+        content: Text(tmdbErrorMessage(error, fallback: '此集 TMDB 操作失败'))));
   }
 }

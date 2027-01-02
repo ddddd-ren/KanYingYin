@@ -204,7 +204,8 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
           candidate.metadata,
           options: options);
     }
-    if (rootConflict || (!wholeWork && group.episodeSection != null) ||
+    if (rootConflict ||
+        (!wholeWork && group.episodeSection != null) ||
         (!wholeWork &&
             !group.usesAbsoluteNumbers &&
             ((group.workRecord?.metadata == null && otherFiles.isNotEmpty) ||
@@ -357,7 +358,8 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
         // 跨挂载的作品留给整盘刷新，避免一次局部刷新改动另一盘的季集资料。
         bool inScope(CloudWorkIdentity work) =>
             included(work.root.remotePath) &&
-            work.standaloneVideos.every((video) => included(video.remotePath)) &&
+            work.standaloneVideos
+                .every((video) => included(video.remotePath)) &&
             work.seasons.every((season) => season.episodes
                 .every((episode) => included(episode.entry.remotePath)));
         tree = CloudMediaTree(
@@ -389,9 +391,7 @@ mixin _CloudTmdbWorkMixin on _CloudResourcesControllerBase {
                     CloudRemoteRef(id: 'library:${source.id}', path: '/'),
                 entries: loose,
                 isConfiguredRoot: true,
-                indexedItemsByKey: {
-                  for (final key in keys) key: indexed[key]!
-                },
+                indexedItemsByKey: {for (final key in keys) key: indexed[key]!},
               ));
         unawaited(restore.catchError((Object error) {
           AppLogger().w('零散视频匹配记录读取失败', error: error);

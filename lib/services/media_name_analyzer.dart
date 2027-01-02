@@ -22,8 +22,10 @@ class MediaNameAnalyzer {
     caseSensitive: false,
     unicode: true,
   );
-  static final _ovaPattern = RegExp(r'(?<![a-z])OVA(?![a-z])', caseSensitive: false);
-  static final _oadPattern = RegExp(r'(?<![a-z])OAD(?![a-z])', caseSensitive: false);
+  static final _ovaPattern =
+      RegExp(r'(?<![a-z])OVA(?![a-z])', caseSensitive: false);
+  static final _oadPattern =
+      RegExp(r'(?<![a-z])OAD(?![a-z])', caseSensitive: false);
   static final RegExp _specialPattern = RegExp(
     r'特别篇|特別篇|特別編|特别编|特别版|番外篇?|(?<![a-z])SP(?:ECIALS?)?(?![a-z])',
     caseSensitive: false,
@@ -148,7 +150,8 @@ class MediaNameAnalyzer {
     String name, {
     required bool isDirectory,
   }) {
-    final base = isDirectory ? name.trim() : EpisodeNameParser.withoutExtension(name);
+    final base =
+        isDirectory ? name.trim() : EpisodeNameParser.withoutExtension(name);
     final normalized = _normalize(base);
     if (_advertisementPattern.hasMatch(normalized)) {
       return MediaNameAnalysis(
@@ -181,13 +184,17 @@ class MediaNameAnalyzer {
         ? _standaloneEpisodePattern.firstMatch(structural)
         : null;
     final standaloneNumber = int.tryParse(standalone?[1] ?? '');
-    final numeric = standaloneNumber != null && standaloneNumber > 0 &&
+    final numeric = standaloneNumber != null &&
+        standaloneNumber > 0 &&
         (standaloneNumber < 1900 || standaloneNumber > 2099);
-    final hasReleaseSpecs = tags.source != null || tags.resolution != null ||
-        tags.codec != null;
+    final hasReleaseSpecs =
+        tags.source != null || tags.resolution != null || tags.codec != null;
     final tagged = hasReleaseSpecs || tags.releaseGroup != null;
-    final suffix = !isDirectory && marked == null && !numeric &&
-            hint == MediaContentHint.unknown && version == null
+    final suffix = !isDirectory &&
+            marked == null &&
+            !numeric &&
+            hint == MediaContentHint.unknown &&
+            version == null
         ? _episodeNameParser.parseTrailingNumber(
             structural.replaceAll(directorySeasonPattern, ' ').trim(),
             tagged: tags.releaseGroup != null &&
@@ -197,41 +204,71 @@ class MediaNameAnalyzer {
         : null;
     final dash = _delimitedEpisodePattern.firstMatch(structural);
     final dashNumber = int.tryParse(dash?[1] ?? '');
-    final useDash = !isDirectory && hint == MediaContentHint.unknown &&
-        dashNumber != null && dashNumber > 0 &&
+    final useDash = !isDirectory &&
+        hint == MediaContentHint.unknown &&
+        dashNumber != null &&
+        dashNumber > 0 &&
         (dashNumber < 1900 || dashNumber > 2099);
-    final episode = marked?.episodeNumber ?? (numeric ? standaloneNumber : null) ??
-        suffix?.episodeNumber ?? (useDash ? dashNumber : null);
+    final episode = marked?.episodeNumber ??
+        (numeric ? standaloneNumber : null) ??
+        suffix?.episodeNumber ??
+        (useDash ? dashNumber : null);
     final joined = suffix?.kind == EpisodeNameMatchKind.joinedNumber;
     final padded = RegExp(r'(?:^|[\s._–—－-])0\d{1,3}$').hasMatch(structural);
     final quoted = structural.startsWith('《') && structural.contains('》');
-    final specAfterNumber = RegExp(r'\d\s*(?:[\[（(【]|[._-]+\D)').hasMatch(normalized);
+    final specAfterNumber =
+        RegExp(r'\d\s*(?:[\[（(【]|[._-]+\D)').hasMatch(normalized);
     final explicitDash = RegExp(r'[-–—－]\s*\d{3,4}$').hasMatch(structural) &&
         !const {480, 576, 720, 1080, 1440, 2160, 4320}.contains(episode);
     // 空格后的三四位数字也可能是片名的一部分，即使有画质标签也需其他集佐证。
-    final candidate = suffix != null && season == null && !quoted &&
-        !useDash && !explicitDash &&
-        (joined || !padded && (!specAfterNumber || suffix.episodeNumber >= 100) || !tagged ||
-            year != null && !RegExp(r'[（(\[【](?:19|20)\d{2}[）)\]】]').hasMatch(normalized));
-    final absolute = season == null && hint == MediaContentHint.unknown &&
-        (suffix != null || marked?.kind == EpisodeNameMatchKind.chineseEpisode &&
-            marked!.series.isNotEmpty && marked.episodeTitle.trim().isEmpty);
-    final role = transparent || version != null ? MediaNodeRole.version
-        : episode != null && (!candidate || joined) ? MediaNodeRole.episode
-        : season != null ? MediaNodeRole.season
-        : normalized.isEmpty ? MediaNodeRole.unknown : MediaNodeRole.work;
-    final main = marked?.series ?? suffix?.series ??
-        (numeric ? '' : useDash ? structural.substring(0, dash!.start) : structural);
-    final titleCandidates = transparent ? const <String>[] : _titleCandidates(
-      main,
-      releaseGroup: tags.releaseGroup,
-      year: year,
-      unmodified: normalized == structural && role == MediaNodeRole.work &&
-          year == null && suffix == null && !_needsCleanup.hasMatch(normalized),
-    );
+    final candidate = suffix != null &&
+        season == null &&
+        !quoted &&
+        !useDash &&
+        !explicitDash &&
+        (joined ||
+            !padded && (!specAfterNumber || suffix.episodeNumber >= 100) ||
+            !tagged ||
+            year != null &&
+                !RegExp(r'[（(\[【](?:19|20)\d{2}[）)\]】]').hasMatch(normalized));
+    final absolute = season == null &&
+        hint == MediaContentHint.unknown &&
+        (suffix != null ||
+            marked?.kind == EpisodeNameMatchKind.chineseEpisode &&
+                marked!.series.isNotEmpty &&
+                marked.episodeTitle.trim().isEmpty);
+    final role = transparent || version != null
+        ? MediaNodeRole.version
+        : episode != null && (!candidate || joined)
+            ? MediaNodeRole.episode
+            : season != null
+                ? MediaNodeRole.season
+                : normalized.isEmpty
+                    ? MediaNodeRole.unknown
+                    : MediaNodeRole.work;
+    final main = marked?.series ??
+        suffix?.series ??
+        (numeric
+            ? ''
+            : useDash
+                ? structural.substring(0, dash!.start)
+                : structural);
+    final titleCandidates = transparent
+        ? const <String>[]
+        : _titleCandidates(
+            main,
+            releaseGroup: tags.releaseGroup,
+            year: year,
+            unmodified: normalized == structural &&
+                role == MediaNodeRole.work &&
+                year == null &&
+                suffix == null &&
+                !_needsCleanup.hasMatch(normalized),
+          );
     final rawTail = marked?.episodeTitle ??
         (useDash && suffix == null ? structural.substring(dash!.end) : '');
-    final tail = _trimSeparators(rawTail.replaceAll(RegExp(r'[\[\]【】()（）]'), ' '));
+    final tail =
+        _trimSeparators(rawTail.replaceAll(RegExp(r'[\[\]【】()（）]'), ' '));
     return MediaNameAnalysis(
       originalName: name,
       role: role,
@@ -245,12 +282,17 @@ class MediaNameAnalyzer {
       year: year,
       releaseTags: tags,
       contentHint: hint,
-      confidence: candidate ? 0.6 : switch (role) {
-        MediaNodeRole.advertisement => 1,
-        MediaNodeRole.season || MediaNodeRole.episode || MediaNodeRole.version => 0.9,
-        MediaNodeRole.work => 0.7,
-        MediaNodeRole.unknown => 0,
-      },
+      confidence: candidate
+          ? 0.6
+          : switch (role) {
+              MediaNodeRole.advertisement => 1,
+              MediaNodeRole.season ||
+              MediaNodeRole.episode ||
+              MediaNodeRole.version =>
+                0.9,
+              MediaNodeRole.work => 0.7,
+              MediaNodeRole.unknown => 0,
+            },
       evidence: [
         if (version != null) _versionEvidence(version[0]!),
         if (season != null) 'season-token',
@@ -311,22 +353,22 @@ class MediaNameAnalyzer {
 
   String cleanReleaseTokens(String value) {
     return removeEmptyWrappers(value
-        .replaceAll(_resolutionPattern, ' ')
-        .replaceAll(_sourcePattern, ' ')
-        .replaceAll(_codecPattern, ' ')
-        .replaceAll(_audioCodecPattern, ' ')
-        .replaceAll(_audioTrackCountPattern, ' ')
-        .replaceAll(_bitDepthPattern, ' ')
-        .replaceAll(_trailingChecksumPattern, ' ')
-        .replaceAll(_dvPattern, ' ')
-        .replaceAll(_hdrPattern, ' ')
-        .replaceAll(_ddpPattern, ' ')
-        .replaceAll(_atmosPattern, ' ')
-        .replaceAll(_bitratePattern, ' ')
-        .replaceAll(_subtitlePattern, ' ')
-        .replaceAll(_subtitleTrackCountPattern, ' ')
-        .replaceAll(_languagePattern, ' ')
-        .replaceAll(_trailingReleaseGroupPattern, ' '))
+            .replaceAll(_resolutionPattern, ' ')
+            .replaceAll(_sourcePattern, ' ')
+            .replaceAll(_codecPattern, ' ')
+            .replaceAll(_audioCodecPattern, ' ')
+            .replaceAll(_audioTrackCountPattern, ' ')
+            .replaceAll(_bitDepthPattern, ' ')
+            .replaceAll(_trailingChecksumPattern, ' ')
+            .replaceAll(_dvPattern, ' ')
+            .replaceAll(_hdrPattern, ' ')
+            .replaceAll(_ddpPattern, ' ')
+            .replaceAll(_atmosPattern, ' ')
+            .replaceAll(_bitratePattern, ' ')
+            .replaceAll(_subtitlePattern, ' ')
+            .replaceAll(_subtitleTrackCountPattern, ' ')
+            .replaceAll(_languagePattern, ' ')
+            .replaceAll(_trailingReleaseGroupPattern, ' '))
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
   }
@@ -398,23 +440,29 @@ class MediaNameAnalyzer {
   String? _releaseGroup(String value) {
     final match = _leadingReleaseGroupPattern.firstMatch(value);
     final group = (match?.group(1) ?? match?.group(2))?.trim();
-    if (group != null && group.isNotEmpty && !_isReleaseNoise(group) &&
+    if (group != null &&
+        group.isNotEmpty &&
+        !_isReleaseNoise(group) &&
         !RegExp(r'^\d+$').hasMatch(group)) {
       final rest = cleanReleaseTokens(value.substring(match!.end));
       if (rest.isNotEmpty && !RegExp(r'^[\s.()（）\d]+$').hasMatch(rest)) {
         return group;
       }
     }
-    return _trailingReleaseGroupPattern.firstMatch(value)?[0]?.substring(1).trim();
+    return _trailingReleaseGroupPattern
+        .firstMatch(value)?[0]
+        ?.substring(1)
+        .trim();
   }
 
-  static final _needsCleanup = RegExp(
-    r'^\d{4,}[\s._-]+|全\s*\d+\s*集|全集|内附|[《》【】\[\]]|\.[a-zA-Z]|_');
+  static final _needsCleanup =
+      RegExp(r'^\d{4,}[\s._-]+|全\s*\d+\s*集|全集|内附|[《》【】\[\]]|\.[a-zA-Z]|_');
   static final _trimming = RegExp(r'^[\s&+.,_\-–—:：]+|[\s&+.,_\-–—:：]+$');
-  static String _trimSeparators(String text) => text
-      .replaceAll(_trimming, '').replaceAll(RegExp(r'\s+'), ' ').trim();
+  static String _trimSeparators(String text) =>
+      text.replaceAll(_trimming, '').replaceAll(RegExp(r'\s+'), ' ').trim();
 
-  List<String> _titleCandidates(String value, {
+  List<String> _titleCandidates(
+    String value, {
     required String? releaseGroup,
     required int? year,
     required bool unmodified,
@@ -438,7 +486,8 @@ class MediaNameAnalyzer {
       cleaned = cleaned.replaceFirst(RegExp('(?<!\\d)$year(?!\\d)'), ' ');
     }
     cleaned = removeEmptyWrappers(cleaned);
-    if (releaseGroup == null && RegExp(r'^\[[a-zA-Z]{2,8}\]$').hasMatch(cleaned)) {
+    if (releaseGroup == null &&
+        RegExp(r'^\[[a-zA-Z]{2,8}\]$').hasMatch(cleaned)) {
       return [cleaned];
     }
     final candidates = <String>[];
@@ -449,11 +498,14 @@ class MediaNameAnalyzer {
           .replaceAll(RegExp(r'[._]+'), ' '));
       if (text.isNotEmpty && !candidates.contains(text)) candidates.add(text);
     }
+
     final quoted = RegExp(r'《([^》]+)》').firstMatch(cleaned);
     add(quoted?[1]);
     final parts = cleaned.split(RegExp(r'\s*(?:[|｜/／]|\]\s*\[|】\s*【)\s*'));
     if (parts.length > 1) {
-      for (final part in parts) { add(part); }
+      for (final part in parts) {
+        add(part);
+      }
     } else {
       final alias = RegExp(r'^(.+?)\s*[（(]([^()（）]+)[）)]$').firstMatch(cleaned);
       if (alias != null && _differentScripts(alias[1]!, alias[2]!)) {
@@ -482,8 +534,10 @@ class MediaNameAnalyzer {
         (match.start == 0 || !'（(【['.contains(value[match.start - 1]))) {
       return null;
     }
-    if (match.start == 0 && cleanReleaseTokens(value.substring(match.end))
-          .replaceAll(RegExp(r'[\s._-]+'), '').isEmpty) {
+    if (match.start == 0 &&
+        cleanReleaseTokens(value.substring(match.end))
+            .replaceAll(RegExp(r'[\s._-]+'), '')
+            .isEmpty) {
       return null;
     }
     return year;

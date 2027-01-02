@@ -118,10 +118,14 @@ class TrackSelectionPreferences {
     await _save(workKey, track.type, track.language);
   }
 
-  Future<void> saveCloudSubtitle(String workKey) => _save(workKey,
-      EmbeddedTrackType.subtitle, const TrackLanguageChoice(
-          code: 'cloud-external', label: '网盘外挂字幕',
-          kind: TrackLanguageKind.other, source: TrackLanguageSource.user));
+  Future<void> saveCloudSubtitle(String workKey) => _save(
+      workKey,
+      EmbeddedTrackType.subtitle,
+      const TrackLanguageChoice(
+          code: 'cloud-external',
+          label: '网盘外挂字幕',
+          kind: TrackLanguageKind.other,
+          source: TrackLanguageSource.user));
 
   Future<void> saveSubtitleOff(String workKey) =>
       _save(workKey, EmbeddedTrackType.subtitle, subtitleOffPreference);

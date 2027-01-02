@@ -147,7 +147,8 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
       final conflicts = await _repository.patchRecords(
         {for (final record in records) record.workKey: record},
         originals: {
-          for (final record in records) record.workKey: _records[record.workKey],
+          for (final record in records)
+            record.workKey: _records[record.workKey],
         },
         skipConflicts: true,
       );
@@ -157,7 +158,8 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
         if (generation != _generation) return;
         _records
           ..clear()
-          ..addEntries(current.map((record) => MapEntry(record.workKey, record)));
+          ..addEntries(
+              current.map((record) => MapEntry(record.workKey, record)));
         return;
       }
       for (final record in records) {
@@ -861,7 +863,8 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
           ...work.standaloneVideos,
           for (final season in work.seasons)
             for (final episode in season.episodes) episode.entry,
-        ]) (_normalizePath(entry.remotePath), entry.id),
+        ])
+          (_normalizePath(entry.remotePath), entry.id),
       };
       final scoped = legacy.where((record) {
         final path = _normalizePath(record.remotePath);
@@ -869,8 +872,9 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
           return roots[rootPath] == 1 &&
               !work.usesAbsoluteNumbers &&
               (path == rootPath ||
-                  work.seasons.expand((season) => season.remoteDirectories)
-                      .any((directory) => _normalizePath(directory.remotePath) == path));
+                  work.seasons.expand((season) => season.remoteDirectories).any(
+                      (directory) =>
+                          _normalizePath(directory.remotePath) == path));
         }
         // 旧单文件记录不能凭所在目录升级成其他分集的整剧绑定。
         if (!files.contains((path, record.remoteId)) ||
@@ -879,7 +883,8 @@ class CloudWorkTmdbCoordinator extends ChangeNotifier {
         }
         return !work.usesAbsoluteNumbers ||
             (record.mediaType == TmdbMediaType.tv &&
-                work.titleCandidates.map(_normalizeTitle)
+                work.titleCandidates
+                    .map(_normalizeTitle)
                     .contains(_normalizeTitle(record.title)));
       }).toList(growable: false);
       if (scoped.isEmpty) continue;

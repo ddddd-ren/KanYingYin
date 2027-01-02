@@ -179,7 +179,8 @@ class _LocalPort implements LocalLibraryPort {
   String? updatedTitle;
 
   @override
-  Future<bool> updateSeriesTitle(Iterable<String> videoPaths, String title) async {
+  Future<bool> updateSeriesTitle(
+      Iterable<String> videoPaths, String title) async {
     updatedPaths
       ..clear()
       ..addAll(videoPaths);

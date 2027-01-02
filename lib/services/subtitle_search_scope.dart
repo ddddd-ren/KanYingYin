@@ -69,12 +69,15 @@ final class SubtitleSearchScope {
     final name = isDisc ? _workDirectory : fileName;
     if (name == null) return const {};
     return _workKeys.putIfAbsent(name, () {
-      final parsed = const MediaNameAnalyzer().analyze(name, isDirectory: isDisc);
+      final parsed =
+          const MediaNameAnalyzer().analyze(name, isDirectory: isDisc);
       // 不把剧集名缩减成剧名，避免把同一份字幕关联到整季。
-      if (!isDisc && (parsed.role != MediaNodeRole.work ||
-          parsed.episodeNumber != null || parsed.seasonNumber != null ||
-          parsed.contentHint != MediaContentHint.movie &&
-              parsed.contentHint != MediaContentHint.unknown)) {
+      if (!isDisc &&
+          (parsed.role != MediaNodeRole.work ||
+              parsed.episodeNumber != null ||
+              parsed.seasonNumber != null ||
+              parsed.contentHint != MediaContentHint.movie &&
+                  parsed.contentHint != MediaContentHint.unknown)) {
         return const {};
       }
       return {

@@ -90,10 +90,12 @@ void main() {
       );
       expect(groups, hasLength(6));
       expect(groups.map((g) => g.key).toSet(), hasLength(6));
-      expect(groups.map((g) => g.episodeCount), unorderedEquals([2, 1, 1, 1, 2, 1]));
+      expect(groups.map((g) => g.episodeCount),
+          unorderedEquals([2, 1, 1, 1, 2, 1]));
       expect(groups.expand((g) => g.episodes).toSet(), entries.toSet());
       expect(groups.where((g) => g.title == '同名剧 S01'), hasLength(3));
-      expect(groups.singleWhere((g) => g.episodes.contains(entries[0])).episodes,
+      expect(
+          groups.singleWhere((g) => g.episodes.contains(entries[0])).episodes,
           unorderedEquals(entries.take(2)));
     }
   });
@@ -134,7 +136,8 @@ void main() {
     ];
     for (final input in [videos, videos.reversed]) {
       final groups = const LocalSeriesGrouper().group(input);
-      expect(groups.map((g) => g.title), unorderedEquals(['光阴之外 S01', '光阴之外续章 S02']));
+      expect(groups.map((g) => g.title),
+          unorderedEquals(['光阴之外 S01', '光阴之外续章 S02']));
     }
   });
 
@@ -153,7 +156,10 @@ void main() {
         seriesName: '同名剧',
         seasonNumber: 1,
         episodeNumber: 1);
-    for (final items in [[matched, unknown], [unknown, matched]]) {
+    for (final items in [
+      [matched, unknown],
+      [unknown, matched]
+    ]) {
       final groups = const LocalSeriesGrouper().group(items);
       expect(groups, hasLength(2));
       expect(groups.singleWhere((g) => g.episodes.contains(unknown)).cover,

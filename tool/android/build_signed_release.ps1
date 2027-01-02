@@ -5,7 +5,8 @@ param(
     [ValidateSet('mobile', 'tvTest')]
     [string]$Flavor = 'mobile',
     [switch]$ApkOnly,
-    [string[]]$DartDefines = @()
+    [string[]]$DartDefines = @(),
+    [string[]]$DartDefineFiles = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -64,8 +65,8 @@ if ($VersionOnly) {
     return
 }
 $isPrerelease = $pubspecVersion.Name.StartsWith('2.1.')
-$androidVersion = if ($isPrerelease) { $pubspecVersion.Name } else { '1.0.15' }
-$androidVersionCode = if ($isPrerelease) { $pubspecVersion.Code } else { 10015 }
+$androidVersion = if ($isPrerelease) { $pubspecVersion.Name } else { '1.0.17' }
+$androidVersionCode = if ($isPrerelease) { $pubspecVersion.Code } else { 10017 }
 $requiredVariables = @(
     'KANYINGYIN_ANDROID_KEYSTORE',
     'KANYINGYIN_ANDROID_STORE_PASSWORD',
@@ -93,7 +94,7 @@ try {
         throw 'Android signing keystore does not exist'
     }
     if (-not (Test-Path -LiteralPath $flutter -PathType Leaf)) {
-        throw 'D:\flutter 3.41.9 was not found'
+        throw 'D:\flutter 3.50.4 was not found'
     }
 
     $expectedPackage = if ($Flavor -eq 'tvTest') {
@@ -108,6 +109,14 @@ try {
         }
         $dartDefineArguments += '--dart-define'
         $dartDefineArguments += $define
+    }
+    foreach ($defineFile in $DartDefineFiles) {
+        if ([string]::IsNullOrWhiteSpace($defineFile) -or
+            -not (Test-Path -LiteralPath $defineFile -PathType Leaf)) {
+            throw 'Dart define file does not exist'
+        }
+        $resolvedDefineFile = (Resolve-Path -LiteralPath $defineFile).Path
+        $dartDefineArguments += "--dart-define-from-file=$resolvedDefineFile"
     }
 
     Push-Location $projectRoot

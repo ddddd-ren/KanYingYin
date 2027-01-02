@@ -115,13 +115,24 @@ void main() {
 
   test('未确认作品或季集时，同集号和规格冲突都不能跨目录拆版或补集', () {
     for (final items in [
-      [episode('a1', 1, tmdbId: null), episode('a2', 2, tmdbId: null),
-        episode('b1', 1, directory: 'B', tmdbId: null, hdr: true)],
-      [episode('a1', 1, root: 'a'), episode('a2', 2, root: 'a'),
-        episode('b1', 1, root: 'b', directory: 'B', pending: true)],
-      [episode('a1', 1, root: 'a', pending: true),
-        episode('b1', 1, root: 'b', pending: true)],
-      [episode('a1', 1, tmdbId: 0), episode('b1', 1, directory: 'B', tmdbId: 0)],
+      [
+        episode('a1', 1, tmdbId: null),
+        episode('a2', 2, tmdbId: null),
+        episode('b1', 1, directory: 'B', tmdbId: null, hdr: true)
+      ],
+      [
+        episode('a1', 1, root: 'a'),
+        episode('a2', 2, root: 'a'),
+        episode('b1', 1, root: 'b', directory: 'B', pending: true)
+      ],
+      [
+        episode('a1', 1, root: 'a', pending: true),
+        episode('b1', 1, root: 'b', pending: true)
+      ],
+      [
+        episode('a1', 1, tmdbId: 0),
+        episode('b1', 1, directory: 'B', tmdbId: 0)
+      ],
     ]) {
       final result = group(items);
       expect(result.versions, isEmpty);
@@ -141,8 +152,11 @@ void main() {
       expect(version.videos.map((v) => v.episodeNumber), [1, 2]);
       expect(version.videos.last.id, 'c2');
     }
-    expect(result.versions.expand((v) => v.videos)
-        .where((v) => v.id == 'c2' && !v.isShared), hasLength(1));
+    expect(
+        result.versions
+            .expand((v) => v.videos)
+            .where((v) => v.id == 'c2' && !v.isShared),
+        hasLength(1));
   });
 
   test('明确的手工季集不依赖在线集名，低分自动结果不能借索引编号拆版', () {
@@ -150,28 +164,40 @@ void main() {
       final items = [
         for (final dir in ['A', 'B'])
           episode(dir, 1, directory: dir, root: dir).withEpisodeMapping(
-            seasonNumber: 1, episodeNumber: 1, manualEpisodeOverride: manual,
+            seasonNumber: 1,
+            episodeNumber: 1,
+            manualEpisodeOverride: manual,
             keepOriginal: false,
           ),
       ];
-      final groups = CloudResourceCollectionGrouper().group(
-        items: items,
-        recordsByWorkKey: {
-          for (final item in items)
-            item.workKey!: CloudWorkTmdbRecord.matched(
-              sourceId: item.sourceId, workKey: item.workKey!,
-              workRootId: item.workRootId!, workRootPath: item.workRootPath!,
-              remoteName: '示例剧', checkedAt: DateTime.utc(2026),
-              tmdbMatchOrigin: manual ? TmdbMatchOrigin.manual : TmdbMatchOrigin.automatic,
-              metadata: TmdbMetadata(
-                id: 42, mediaType: TmdbMediaType.tv, title: '示例剧',
-                language: 'zh-CN', matchedAt: DateTime.utc(2026),
-                matchConfidence: .4,
-              ),
-            ),
-        },
-        query: '',
-      ).groups;
+      final groups = CloudResourceCollectionGrouper()
+          .group(
+            items: items,
+            recordsByWorkKey: {
+              for (final item in items)
+                item.workKey!: CloudWorkTmdbRecord.matched(
+                  sourceId: item.sourceId,
+                  workKey: item.workKey!,
+                  workRootId: item.workRootId!,
+                  workRootPath: item.workRootPath!,
+                  remoteName: '示例剧',
+                  checkedAt: DateTime.utc(2026),
+                  tmdbMatchOrigin: manual
+                      ? TmdbMatchOrigin.manual
+                      : TmdbMatchOrigin.automatic,
+                  metadata: TmdbMetadata(
+                    id: 42,
+                    mediaType: TmdbMediaType.tv,
+                    title: '示例剧',
+                    language: 'zh-CN',
+                    matchedAt: DateTime.utc(2026),
+                    matchConfidence: .4,
+                  ),
+                ),
+            },
+            query: '',
+          )
+          .groups;
       expect(groups.single.versions, hasLength(manual ? 2 : 0));
     }
   });
@@ -183,7 +209,8 @@ void main() {
       episode('b1', 1, directory: '篇章乙'),
     ]);
     expect(separate.versions, hasLength(2));
-    expect(separate.versions.expand((v) => v.videos).where((v) => v.isShared), isEmpty);
+    expect(separate.versions.expand((v) => v.videos).where((v) => v.isShared),
+        isEmpty);
     final chain = group([
       episode('a1', 1),
       episode('b1', 1, directory: 'B'),
@@ -191,8 +218,8 @@ void main() {
       episode('c2', 2, directory: 'C'),
       episode('c3', 3, directory: 'C'),
     ]);
-    final first = chain.versions.singleWhere((v) =>
-        v.videos.any((video) => video.id == 'a1' && !video.isShared));
+    final first = chain.versions.singleWhere(
+        (v) => v.videos.any((video) => video.id == 'a1' && !video.isShared));
     expect(first.videos.map((v) => v.id), ['a1', 'b2']);
   });
 

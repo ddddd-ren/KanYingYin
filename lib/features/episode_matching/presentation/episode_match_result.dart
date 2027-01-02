@@ -18,11 +18,17 @@ void showEpisodeMatchResult(
     return;
   }
   final title = controller.metadata.title;
-  final names = {for (final item in controller.items) item.resourceId: item.originalName};
-  final mapped = assignments.where((a) => a.mode == ManualEpisodeAssignmentMode.mapped).toList();
+  final names = {
+    for (final item in controller.items) item.resourceId: item.originalName
+  };
+  final mapped = assignments
+      .where((a) => a.mode == ManualEpisodeAssignmentMode.mapped)
+      .toList();
   final unique = mapped.map((a) => (a.seasonNumber, a.episodeNumber)).toSet();
-  final manual = mapped.where((a) => !automatic.contains(a.resourceId))
-      .map((a) => (a.seasonNumber, a.episodeNumber)).toSet();
+  final manual = mapped
+      .where((a) => !automatic.contains(a.resourceId))
+      .map((a) => (a.seasonNumber, a.episodeNumber))
+      .toSet();
   final count = unique.length - manual.length;
   final description = '自动关联另外 $count 集，共 ${unique.length} 集'
       '${mapped.length == unique.length ? '' : '（${mapped.length} 个视频）'}。';
@@ -38,7 +44,9 @@ void showEpisodeMatchResult(
     } on Object catch (error) {
       message = tmdbErrorMessage(error, fallback: '无法撤销，请刷新后核对匹配结果');
     }
-    if (messenger.mounted) messenger.showSnackBar(SnackBar(content: Text(message)));
+    if (messenger.mounted) {
+      messenger.showSnackBar(SnackBar(content: Text(message)));
+    }
   }
 
   Future<void> review() async {
@@ -57,14 +65,18 @@ void showEpisodeMatchResult(
               final mode = automatic.contains(a.resourceId) ? '自动匹配' : '人工确认';
               return ListTile(
                 title: Text(names[a.resourceId] ?? '视频文件'),
-                subtitle: Text('第 ${a.seasonNumber} 季第 ${a.episodeNumber} 集 · $mode'),
+                subtitle:
+                    Text('第 ${a.seasonNumber} 季第 ${a.episodeNumber} 集 · $mode'),
               );
             },
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('撤销自动匹配')),
-          FilledButton(onPressed: () => Navigator.pop(context), child: const Text('关闭')),
+          TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('撤销自动匹配')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context), child: const Text('关闭')),
         ],
       ),
     );
@@ -79,8 +91,10 @@ void showEpisodeMatchResult(
       children: [
         Text('已匹配《$title》\n$description${warning == null ? '' : '\n$warning'}'),
         TextButtonTheme(
-          data: TextButtonThemeData(style: TextButton.styleFrom(
-              foregroundColor: Theme.of(context).colorScheme.inversePrimary)),
+          data: TextButtonThemeData(
+              style: TextButton.styleFrom(
+                  foregroundColor:
+                      Theme.of(context).colorScheme.inversePrimary)),
           child: Wrap(children: [
             TextButton(onPressed: review, child: const Text('查看匹配结果')),
             TextButton(onPressed: undo, child: const Text('撤销自动匹配')),

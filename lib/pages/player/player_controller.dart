@@ -178,7 +178,8 @@ abstract class _PlayerController with Store {
   final cloudSubtitleBusy = Observable(false);
   int _cloudSubtitleRevision = 0;
   Future<bool> selectCloudSubtitle(CloudRemoteRef ref);
-  Future<void> refreshCloudSubtitles({CloudRemoteRef? link, bool unlink = false});
+  Future<void> refreshCloudSubtitles(
+      {CloudRemoteRef? link, bool unlink = false});
 
   final TrackLanguageConfirmationState _trackLanguageConfirmationState =
       TrackLanguageConfirmationState();

@@ -49,6 +49,7 @@ class LocalMediaIndexItem {
   final TmdbMatchOrigin tmdbMatchOrigin;
   final int tmdbRuleVersion;
   final bool manualOverride;
+
   /// 仅匹配当前文件、明确取消或撤销过的文件，不再参与自动联动。
   final bool episodeLinkDisabled;
   final int episodeRecognitionVersion;
@@ -385,7 +386,8 @@ class LocalMediaIndexItem {
     return normalizedSeries;
   }
 
-  LocalEpisodeInfo? get episodeInfo => _episodeInfo(seasonNumber, episodeNumber);
+  LocalEpisodeInfo? get episodeInfo =>
+      _episodeInfo(seasonNumber, episodeNumber);
 
   LocalEpisodeInfo? get displayEpisodeInfo =>
       _episodeInfo(displaySeasonNumber, displayEpisodeNumber);

@@ -36,10 +36,26 @@ void main() {
       ('假面骑士空我 01 [1080P].mkv', '假面骑士空我', null, 1, '1080p', null, null),
       ('海贼王 - 1123 [BDRip].mkv', '海贼王', null, 1123, null, 'BDRip', null),
       ('[字幕组]进击的巨人[03][1080P].mkv', '进击的巨人', null, 3, '1080p', null, '字幕组'),
-      ('Breaking.Bad.S02E05.1080p.mkv', 'Breaking Bad', 2, 5, '1080p', null, null),
+      (
+        'Breaking.Bad.S02E05.1080p.mkv',
+        'Breaking Bad',
+        2,
+        5,
+        '1080p',
+        null,
+        null
+      ),
       ('庆余年 第二季 第08集.mkv', '庆余年', 2, 8, null, null, null),
       ('鬼灭之刃 EP.12 WEB-DL.mkv', '鬼灭之刃', null, 12, null, 'Web-DL', null),
-      ('【字幕组】仮面ライダーBLACK RX 第１２話 闘いの時 (BD).mkv', '仮面ライダーBLACK RX', null, 12, null, 'BD', '字幕组'),
+      (
+        '【字幕组】仮面ライダーBLACK RX 第１２話 闘いの時 (BD).mkv',
+        '仮面ライダーBLACK RX',
+        null,
+        12,
+        null,
+        'BD',
+        '字幕组'
+      ),
     ]) {
       final path = '/剧集/$name';
       final info = local.parse(path);
@@ -49,14 +65,28 @@ void main() {
         isDirectory: false,
       );
       final expected = (title, season, number);
-      expect((info?.seriesName, info?.seasonNumber, info?.episodeNumber),
-          expected, reason: name);
-      expect((remote.seriesName, remote.seasonNumber, remote.episodeNumber),
-          expected, reason: name);
-      expect((draft.searchTitle, draft.seasonNumber, draft.episodeNumber),
-          expected, reason: name);
-      expect((info?.resolution, info?.source, info?.releaseGroup),
-          (resolution, source, group), reason: name);
+      expect(
+          (info?.seriesName, info?.seasonNumber, info?.episodeNumber), expected,
+          reason: name);
+      expect((
+        remote.seriesName,
+        remote.seasonNumber,
+        remote.episodeNumber
+      ), expected, reason: name);
+      expect((
+        draft.searchTitle,
+        draft.seasonNumber,
+        draft.episodeNumber
+      ), expected, reason: name);
+      expect((
+        info?.resolution,
+        info?.source,
+        info?.releaseGroup
+      ), (
+        resolution,
+        source,
+        group
+      ), reason: name);
       expect(draft.originalName, name);
     }
   });
@@ -77,7 +107,8 @@ void main() {
       '/其他/龙珠Z005.mkv',
     ]);
     expect(ambiguous.values.any((e) => e.isEpisode), isFalse);
-    final corroborated = analyzer.analyze([...ambiguous.keys, '/动漫/龙珠Z010.mkv']);
+    final corroborated =
+        analyzer.analyze([...ambiguous.keys, '/动漫/龙珠Z010.mkv']);
     expect(corroborated[path]?.isEpisode, isTrue);
     expect(corroborated[path]?.evidence, contains('sibling-episodes'));
     expect(corroborated.values.where((e) => e.isEpisode), hasLength(3));

@@ -72,8 +72,8 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
       requestedIds: group.videos.map((video) => video.id).toSet(),
       loadDetails: (id, mediaType, language) async {
         final details = await engine.details(id, mediaType, language: language);
-        final seasonNumber =
-            group.pendingSectionFor(details)?.seasonNumber ?? group.seasonNumber;
+        final seasonNumber = group.pendingSectionFor(details)?.seasonNumber ??
+            group.seasonNumber;
         return engine.hydrateSeasons(
           details,
           seasonNumbers:
@@ -141,10 +141,12 @@ mixin _CloudEpisodeMatchMixin on _CloudResourcesControllerBase {
         indexSynced: outcome.indexSynced,
         workSynced: synced,
         workPersisted: true,
-        undoAutomatic: undo == null ? null : () async {
-          await undo();
-          await refresh();
-        },
+        undoAutomatic: undo == null
+            ? null
+            : () async {
+                await undo();
+                await refresh();
+              },
       );
     }
 

@@ -751,7 +751,8 @@ void main() {
     ]);
     for (final entry in invalid.entries) {
       expect(entry.value.matched, isFalse,
-          reason: '${entry.key} 不应匹配为第 ${entry.value.episodeNumber} 集，${entry.value.reason}');
+          reason:
+              '${entry.key} 不应匹配为第 ${entry.value.episodeNumber} 集，${entry.value.reason}');
     }
   });
 

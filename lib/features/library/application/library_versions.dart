@@ -126,11 +126,14 @@ class LibraryVersionIndex {
       if (local == null) continue;
       final item = local.tmdb;
       if (local.episodeMatchPending ||
-          local.effectiveTmdbIdentity != '${metadata.mediaType.name}:${metadata.id}' ||
+          local.effectiveTmdbIdentity !=
+              '${metadata.mediaType.name}:${metadata.id}' ||
           (item != null &&
-              (item.id != metadata.id || item.mediaType != metadata.mediaType ||
+              (item.id != metadata.id ||
+                  item.mediaType != metadata.mediaType ||
                   !item.matchConfidence.isFinite ||
-                  item.matchConfidence < .8 || item.matchConfidence > 1))) {
+                  item.matchConfidence < .8 ||
+                  item.matchConfidence > 1))) {
         return null;
       }
     }
@@ -159,7 +162,8 @@ class LibraryVersionIndex {
       ..._versions.putIfAbsent(original, () => versionsOf(original)),
       for (final other in matches)
         if (other.key != original.key || other.sourceId != original.sourceId)
-          for (final version in _versions.putIfAbsent(other, () => versionsOf(other)))
+          for (final version
+              in _versions.putIfAbsent(other, () => versionsOf(other)))
             if (episodes == null ||
                 _episodeNumbers(version.episodes).any(episodes.contains))
               version,
@@ -172,7 +176,10 @@ class LibraryVersionIndex {
     for (final episode in episodes) {
       final season = episode.seasonNumber;
       final number = episode.episodeNumber;
-      if (season != null && season >= 0 && number != null && number > 0 &&
+      if (season != null &&
+          season >= 0 &&
+          number != null &&
+          number > 0 &&
           episode.sharedFromVersionLabel == null) {
         yield (season, number);
       }
@@ -225,7 +232,10 @@ class LibraryVersionIndex {
         groups.putIfAbsent(profile, () => []).add(episode);
         final season = episode.seasonNumber;
         final number = episode.episodeNumber;
-        if (season == null || number == null || season < 0 || number <= 0 ||
+        if (season == null ||
+            number == null ||
+            season < 0 ||
+            number <= 0 ||
             episode.sharedFromVersionLabel != null) {
           continue;
         }

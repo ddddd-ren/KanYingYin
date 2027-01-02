@@ -129,8 +129,8 @@ final class _FileEvidence {
           _separatedSeasonEpisode, (match) => 'S${match[1]}E'),
     );
     hasSeasonEpisode = parsed?.seasonNumber != null;
-    final fileSeason = parsed?.seasonNumber ??
-        TmdbEpisodeSection.seasonFromName(stem);
+    final fileSeason =
+        parsed?.seasonNumber ?? TmdbEpisodeSection.seasonFromName(stem);
     parentSeason = MediaNameAnalyzer.isMultiSeasonDirectory(parent)
         ? null
         : TmdbEpisodeSection.seasonFromName(parent) ??
@@ -393,8 +393,7 @@ final class _Catalog {
   int? directorySeason(List<_FileEvidence> batch) {
     // 同一目录可以同时放正剧和带独立季名的续季，两组的 01 不能互相抵消。
     final files = batch
-        .where((f) =>
-            !f.special && !f.multiEpisode && _namedSeasons(f).isEmpty)
+        .where((f) => !f.special && !f.multiEpisode && _namedSeasons(f).isEmpty)
         .toList();
     if (files.isEmpty || files.any((f) => f.conflicting)) return null;
     final anchors = <int>{};
@@ -426,15 +425,14 @@ final class _Catalog {
       final byYear = possible.where((s) => s.airDate?.startsWith(year) == true);
       if (byYear.length == 1) return byYear.single.seasonNumber;
     }
-    final exactSeries = files.every(
-        (file) => seriesNames.any(file.titleParts.contains));
+    final exactSeries =
+        files.every((file) => seriesNames.any(file.titleParts.contains));
     if (!exactSeries && !seriesNames.any(parent.contains)) return null;
     final complete = possible.where((s) => s.episodeCount == numbers.length);
     if (complete.length != 1) return null;
     // 仅靠集数容易把缺集目录误判为较短季度，必须再有剧名或唯一范围佐证。
     final season = complete.single;
-    if (possible.length == 1 ||
-        exactSeries && season.seasonNumber == 1) {
+    if (possible.length == 1 || exactSeries && season.seasonNumber == 1) {
       return season.seasonNumber;
     }
     return null;
@@ -586,8 +584,9 @@ final class _Catalog {
       final key = entry.key;
       if (seriesNames.contains(key) || key.length < longest) continue;
       if (!file.titleParts.any((part) => part.contains(key))) continue;
-      if (_endsInDigit.hasMatch(key) && !file.titleParts.any((part) =>
-          part.endsWith(key) || part.contains('$key第'))) {
+      if (_endsInDigit.hasMatch(key) &&
+          !file.titleParts
+              .any((part) => part.endsWith(key) || part.contains('$key第'))) {
         continue;
       }
       if (key.length > longest) result.clear();
@@ -679,8 +678,8 @@ final class _Catalog {
     for (final section in candidates) {
       if (file.special != (section.seasonNumber == 0)) continue;
       final items = number == null
-          ? section.items.where((item) => titled.contains(
-              (section.seasonNumber, item.entry.episodeNumber)))
+          ? section.items.where((item) =>
+              titled.contains((section.seasonNumber, item.entry.episodeNumber)))
           : [
               if (section.byOrdinal[number] case final item?) item,
               if (section.byEpisode[number] case final item?) item,

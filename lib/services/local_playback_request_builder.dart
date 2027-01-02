@@ -279,7 +279,8 @@ class LocalPlaybackRequestBuilder {
     LocalSubtitleScanSession create() =>
         LocalSubtitleScanSession(sourcePath: file.sourcePath);
     return _subtitleMatcher.findForVideo(file.path,
-        scanSession: sessions?.putIfAbsent(file.sourcePath, create) ?? create());
+        scanSession:
+            sessions?.putIfAbsent(file.sourcePath, create) ?? create());
   }
 
   _PlaylistFile _findCurrentFile(

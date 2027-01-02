@@ -47,7 +47,8 @@ void main() {
 
   test('观看历史从同一播放列表补齐当前集缺失的海报', () async {
     final controller = LocalVideoController(
-      resolveCloudPlayback: (target, {requestToken}) async => CloudResolvedPlayback(
+      resolveCloudPlayback: (target, {requestToken}) async =>
+          CloudResolvedPlayback(
         target: target,
         videoUrl: 'https://cdn.example.com${target.remotePath}',
         httpHeaders: const <String, String>{},
@@ -193,7 +194,9 @@ void main() {
       resolveCloudPlayback: (target, {requestToken}) async {
         requests.add(target.stableId);
         return CloudResolvedPlayback(
-            target: target, videoUrl: 'https://cdn/file', httpHeaders: const {});
+            target: target,
+            videoUrl: 'https://cdn/file',
+            httpHeaders: const {});
       },
     );
     await controller.openCloudPlayback(
@@ -848,7 +851,8 @@ void main() {
         r'C:\cache\fcfbab7f75d5bce9db75428927450312e36554be0123456789abcdef01234567.ass';
     final initialized = <PlaybackInitParams>[];
     final controller = LocalVideoController(
-      resolveCloudPlayback: (target, {requestToken}) async => CloudResolvedPlayback(
+      resolveCloudPlayback: (target, {requestToken}) async =>
+          CloudResolvedPlayback(
         target: target,
         videoUrl: 'https://cdn/episode',
         httpHeaders: const <String, String>{},

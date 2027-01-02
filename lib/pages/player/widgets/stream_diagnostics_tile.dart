@@ -12,17 +12,18 @@ class PlaybackDiagnosticsTile extends StatelessWidget {
     final change = delta == null
         ? ''
         : '（${delta > 0 ? '+' : ''}${delta.toStringAsFixed(1)} 秒）';
-    String count(int? total, int recent) => total == null
-        ? '暂不可用'
-        : '$total 帧，近 5 秒 $recent 帧';
+    String count(int? total, int recent) =>
+        total == null ? '暂不可用' : '$total 帧，近 5 秒 $recent 帧';
     return ListTile(
       leading: const Icon(Icons.monitor_heart_outlined),
       title: Text('播放诊断 · ${sample.status}'),
-      subtitle: Text([
-        '连续缓存 ${sample.bufferSeconds.toStringAsFixed(1)} 秒$change',
-        '解码掉帧 ${count(sample.decoderDrops, sample.recentDecoderDrops)}',
-        '画面呈现掉帧 ${count(sample.presentationDrops, sample.recentPresentationDrops)}',
-      ].join('\n'), style: const TextStyle(height: 1.6)),
+      subtitle: Text(
+          [
+            '连续缓存 ${sample.bufferSeconds.toStringAsFixed(1)} 秒$change',
+            '解码掉帧 ${count(sample.decoderDrops, sample.recentDecoderDrops)}',
+            '画面呈现掉帧 ${count(sample.presentationDrops, sample.recentPresentationDrops)}',
+          ].join('\n'),
+          style: const TextStyle(height: 1.6)),
     );
   }
 }

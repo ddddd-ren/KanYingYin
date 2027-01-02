@@ -353,7 +353,8 @@ class LibraryMediaGrid extends StatelessWidget {
         return EmptyState(
           icon: Icons.filter_alt_off_outlined,
           title: '没有符合筛选条件的作品',
-          description: data.hasSearchFilter ? '可以重置筛选，保留当前搜索内容。' : '可以更换筛选条件或显示全部作品。',
+          description:
+              data.hasSearchFilter ? '可以重置筛选，保留当前搜索内容。' : '可以更换筛选条件或显示全部作品。',
           actionLabel: '重置筛选',
           actionIcon: Icons.filter_list_off,
           action: onResetDirectoryFilter,

@@ -1198,7 +1198,8 @@ class _LocalPageState extends State<LocalPage>
           request,
           itemIds: itemIds,
         ),
-        onReviewSeries: paths.length == 1 ? (series) => seriesToReview = series : null,
+        onReviewSeries:
+            paths.length == 1 ? (series) => seriesToReview = series : null,
         onApply: (candidate, options) async {
           final selected = await localController.selectTmdbCandidate(
             seriesName,
@@ -1218,8 +1219,11 @@ class _LocalPageState extends State<LocalPage>
     );
     if (!context.mounted) return;
     if (seriesToReview case final series?) {
-      await confirmLocalEpisodeMatch(context: context,
-          controller: localController, paths: paths, selected: series);
+      await confirmLocalEpisodeMatch(
+          context: context,
+          controller: localController,
+          paths: paths,
+          selected: series);
       return;
     }
     if (result == null) return;
@@ -1311,7 +1315,8 @@ class _LocalPageState extends State<LocalPage>
             ),
           ]),
           LinearProgressIndicator(
-            value: progress.total > 0 ? progress.current / progress.total : null,
+            value:
+                progress.total > 0 ? progress.current / progress.total : null,
             minHeight: 2,
           ),
         ],

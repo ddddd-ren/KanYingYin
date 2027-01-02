@@ -17,7 +17,8 @@ void main() {
       final fixture = await _Fixture.create();
       final anchor = _target('episode-1', '/剧集/Show.S01E01.mkv');
       final saved = _target('episode-2', '/剧集/Show.S01E02.mkv');
-      await fixture.recordRepository.upsert(_matchedRecord(saved, metadata: _otherMetadata));
+      await fixture.recordRepository
+          .upsert(_matchedRecord(saved, metadata: _otherMetadata));
       final other = [
         _target('season-2', '/剧集/Show.S02E01.mkv'),
         _target('special', '/剧集/Show.S00E01.mkv'),
@@ -33,7 +34,8 @@ void main() {
 
       expect(result.records.map((record) => record.remoteId),
           [for (var episode = 3; episode <= 8; episode++) 'episode-$episode']);
-      expect((await fixture.recordRepository.get(saved.stableKey))?.tmdbId, _otherMetadata.id);
+      expect((await fixture.recordRepository.get(saved.stableKey))?.tmdbId,
+          _otherMetadata.id);
       for (final target in other) {
         expect(await fixture.service.applyRule(target: target), isNull);
         expect(await fixture.recordRepository.get(target.stableKey), isNull);

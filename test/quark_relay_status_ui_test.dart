@@ -155,7 +155,9 @@ void main() {
         resolveCloudPlayback: (target, {requestToken}) async {
           if (++attempts == 1) return first.future;
           return CloudResolvedPlayback(
-              target: target, videoUrl: 'https://cdn/file', httpHeaders: const {});
+              target: target,
+              videoUrl: 'https://cdn/file',
+              httpHeaders: const {});
         },
       );
       await controller.openCloudPlayback(
@@ -186,7 +188,8 @@ void main() {
       expect(find.text('正在获取网盘播放地址…'), findsOneWidget);
       expect(find.byTooltip('返回'), findsOneWidget);
       expect(attempts, 1);
-      first.completeError(const CloudDriveException(CloudDriveErrorType.timeout));
+      first.completeError(
+          const CloudDriveException(CloudDriveErrorType.timeout));
       await tester.pump();
       expect(find.textContaining('网盘连接超时'), findsOneWidget);
       expect(initialized, isEmpty);
@@ -538,7 +541,8 @@ class _PlayerUiTestModule extends Module {
     i.addInstance<PlayerController>(playerController);
     i.addInstance<LocalVideoController>(videoController);
     i.addInstance<IVideoPageController>(videoController);
-    i.addInstance<PlaybackHistoryController>(history ?? PlaybackHistoryController());
+    i.addInstance<PlaybackHistoryController>(
+        history ?? PlaybackHistoryController());
     if (cloud != null) i.addInstance<CloudResourcesController>(cloud!);
   }
 }

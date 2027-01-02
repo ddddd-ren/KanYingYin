@@ -14,44 +14,69 @@ void main() {
   test('同一作品根中的正剧、独立 OVA 和电影按类型、编号和季号分开取资料', () {
     final work = _workIdentity();
     final root = CloudWorkTmdbRecord.matched(
-      sourceId: work.sourceId, workKey: work.workKey,
-      workRootId: work.root.id, workRootPath: work.root.remotePath,
-      remoteName: work.remoteName, metadata: _workMetadata,
-      posterCachePath: '正剧.jpg', checkedAt: DateTime.utc(2026),
+      sourceId: work.sourceId,
+      workKey: work.workKey,
+      workRootId: work.root.id,
+      workRootPath: work.root.remotePath,
+      remoteName: work.remoteName,
+      metadata: _workMetadata,
+      posterCachePath: '正剧.jpg',
+      checkedAt: DateTime.utc(2026),
     );
     CloudMediaIndexItem item(String key, int id, {int? season = 1}) =>
         CloudMediaIndexItem(
-          sourceId: work.sourceId, remoteId: key,
-          remotePath: '${work.root.remotePath}/$key.mkv', name: '$key.mkv',
-          workKey: work.workKey, workRootId: work.root.id,
+          sourceId: work.sourceId,
+          remoteId: key,
+          remotePath: '${work.root.remotePath}/$key.mkv',
+          name: '$key.mkv',
+          workKey: work.workKey,
+          workRootId: work.root.id,
           workRootPath: work.root.remotePath,
-          size: 1000, modifiedAt: null, seriesName: '正剧',
-          mediaType: season == null ? CloudMediaType.movie : CloudMediaType.episode,
-          seasonNumber: season, episodeNumber: season == null ? null : 1,
+          size: 1000,
+          modifiedAt: null,
+          seriesName: '正剧',
+          mediaType:
+              season == null ? CloudMediaType.movie : CloudMediaType.episode,
+          seasonNumber: season,
+          episodeNumber: season == null ? null : 1,
           manualEpisodeOverride: season != null,
-          tmdbId: id, tmdbTitle: '索引标题 $id', tmdbPosterUrl: '/$id.jpg',
+          tmdbId: id,
+          tmdbTitle: '索引标题 $id',
+          tmdbPosterUrl: '/$id.jpg',
           posterCachePath: '正剧.jpg',
         );
     final ova = item('OVA1', 295182);
     final movie = item('演出', 42, season: null);
     CloudResourceTmdbRecord file(
-        CloudMediaIndexItem video, TmdbMediaType type, String title) =>
+            CloudMediaIndexItem video, TmdbMediaType type, String title) =>
         CloudResourceTmdbRecord.matched(
-          sourceId: work.sourceId, remoteId: video.remoteId,
-          remotePath: video.remotePath, displayName: video.name,
+          sourceId: work.sourceId,
+          remoteId: video.remoteId,
+          remotePath: video.remotePath,
+          displayName: video.name,
           resourceKind: CloudResourceKind.standaloneVideo,
-          tmdbMatchOrigin: TmdbMatchOrigin.manual, checkedAt: DateTime.utc(2026),
+          tmdbMatchOrigin: TmdbMatchOrigin.manual,
+          checkedAt: DateTime.utc(2026),
           posterCachePath: '$title.jpg',
           metadata: TmdbMetadata(
-            id: video.tmdbId!, mediaType: type, title: title,
-            posterUrl: '/$title.jpg', language: 'zh-CN',
-            matchedAt: DateTime.utc(2026), matchConfidence: 1,
+            id: video.tmdbId!,
+            mediaType: type,
+            title: title,
+            posterUrl: '/$title.jpg',
+            language: 'zh-CN',
+            matchedAt: DateTime.utc(2026),
+            matchConfidence: 1,
             seasons: [
               if (type == TmdbMediaType.tv)
                 const TmdbSeasonMetadata(
-                  id: 4, seasonNumber: 1, episodeCount: 2, name: '第一季',
+                  id: 4,
+                  seasonNumber: 1,
+                  episodeCount: 2,
+                  name: '第一季',
                   posterUrl: '/ova-season.jpg',
-                  episodes: [TmdbEpisodeMetadata(id: 8, episodeNumber: 1, name: '山篇')],
+                  episodes: [
+                    TmdbEpisodeMetadata(id: 8, episodeNumber: 1, name: '山篇')
+                  ],
                 ),
             ],
           ),
@@ -59,8 +84,13 @@ void main() {
     final ovaFile = file(ova, TmdbMediaType.tv, '魔神山篇');
     final movieFile = file(movie, TmdbMediaType.movie, '独立电影');
     final groups = CloudResourceCollectionGrouper().group(
-      items: [item('正剧', 42), item('第二季', 42, season: 2),
-        ova, item('OVA2', 241319), movie],
+      items: [
+        item('正剧', 42),
+        item('第二季', 42, season: 2),
+        ova,
+        item('OVA2', 241319),
+        movie
+      ],
       works: [work],
       recordsByWorkKey: {work.workKey: root},
       records: {ovaFile.stableKey: ovaFile, movieFile.stableKey: movieFile},
@@ -86,32 +116,52 @@ void main() {
   test('旧剧集索引和重刮的电影记录冲突时提示确认，不沿用电影海报或集名', () {
     final work = _workIdentity();
     final root = CloudWorkTmdbRecord.matched(
-      sourceId: work.sourceId, workKey: work.workKey,
-      workRootId: work.root.id, workRootPath: work.root.remotePath,
-      remoteName: work.remoteName, posterCachePath: 'live.jpg',
+      sourceId: work.sourceId,
+      workKey: work.workKey,
+      workRootId: work.root.id,
+      workRootPath: work.root.remotePath,
+      remoteName: work.remoteName,
+      posterCachePath: 'live.jpg',
       checkedAt: DateTime.utc(2026),
       metadata: TmdbMetadata(
-        id: 985946, mediaType: TmdbMediaType.movie, title: '独立演出',
-        posterUrl: '/live.jpg', language: 'zh-CN',
-        matchedAt: DateTime.utc(2026), matchConfidence: 1,
+        id: 985946,
+        mediaType: TmdbMediaType.movie,
+        title: '独立演出',
+        posterUrl: '/live.jpg',
+        language: 'zh-CN',
+        matchedAt: DateTime.utc(2026),
+        matchConfidence: 1,
       ),
     );
     for (final id in [985946, 16347]) {
       final video = CloudMediaIndexItem(
-        sourceId: work.sourceId, remoteId: 'episode',
-        remotePath: '${work.root.remotePath}/第一幕.mkv', name: '第一幕.mkv',
-        workKey: work.workKey, workRootId: work.root.id,
+        sourceId: work.sourceId,
+        remoteId: 'episode',
+        remotePath: '${work.root.remotePath}/第一幕.mkv',
+        name: '第一幕.mkv',
+        workKey: work.workKey,
+        workRootId: work.root.id,
         workRootPath: work.root.remotePath,
-        size: 1000, modifiedAt: null, seriesName: '侍战队真剑者',
-        mediaType: CloudMediaType.episode, seasonNumber: 1, episodeNumber: 1,
-        tmdbId: id, tmdbTitle: id == 985946 ? '独立演出' : '侍战队真剑者',
+        size: 1000,
+        modifiedAt: null,
+        seriesName: '侍战队真剑者',
+        mediaType: CloudMediaType.episode,
+        seasonNumber: 1,
+        episodeNumber: 1,
+        tmdbId: id,
+        tmdbTitle: id == 985946 ? '独立演出' : '侍战队真剑者',
         tmdbPosterUrl: id == 985946 ? '/live.jpg' : '/tv.jpg',
         posterCachePath: 'live.jpg',
       );
-      final group = CloudResourceCollectionGrouper().group(
-        items: [video], works: [work],
-        recordsByWorkKey: {work.workKey: root}, query: '',
-      ).groups.single;
+      final group = CloudResourceCollectionGrouper()
+          .group(
+            items: [video],
+            works: [work],
+            recordsByWorkKey: {work.workKey: root},
+            query: '',
+          )
+          .groups
+          .single;
       expect(group.hasConflictingWork, isTrue);
       expect(group.isSeries, isTrue);
       expect(group.workRecord, isNull);
@@ -1008,54 +1058,57 @@ void main() {
     final other = _workIdentity(workId: 'old');
     CloudResourceMediaGroup group(int seasonId, int episodeId) {
       final works = [first, other];
-      return CloudResourceCollectionGrouper().group(
-        query: '',
-        works: works,
-        items: [
-          for (final work in works)
-            CloudMediaIndexItem(
-              sourceId: work.sourceId,
-              remoteId: work.root.id,
-              remotePath: '${work.root.remotePath}/01.mkv',
-              name: '01.mkv',
-              workKey: work.workKey,
-              size: 200,
-              modifiedAt: null,
-              seriesName: work.displayTitle,
-              seasonNumber: 1,
-              episodeNumber: 1,
-              mediaType: CloudMediaType.episode,
-            ),
-        ],
-        recordsByWorkKey: {
-          for (final work in works)
-            work.workKey: CloudWorkTmdbRecord.matched(
-              sourceId: work.sourceId,
-              workKey: work.workKey,
-              workRootId: work.root.id,
-              workRootPath: work.root.remotePath,
-              remoteName: work.remoteName,
-              checkedAt: DateTime.utc(2026),
-              metadata: _workMetadata.copyWith(seasons: [
-                TmdbSeasonMetadata(
-                  id: work == first ? 10 : seasonId,
+      return CloudResourceCollectionGrouper()
+          .group(
+            query: '',
+            works: works,
+            items: [
+              for (final work in works)
+                CloudMediaIndexItem(
+                  sourceId: work.sourceId,
+                  remoteId: work.root.id,
+                  remotePath: '${work.root.remotePath}/01.mkv',
+                  name: '01.mkv',
+                  workKey: work.workKey,
+                  size: 200,
+                  modifiedAt: null,
+                  seriesName: work.displayTitle,
                   seasonNumber: 1,
-                  name: '第 1 季',
-                  episodeCount: 1,
-                  posterUrl: work == first ? null : '/other.jpg',
-                  posterCachePath: work == first ? null : 'other.jpg',
-                  episodes: [
-                    TmdbEpisodeMetadata(
-                      id: work == first ? 100 : episodeId,
-                      episodeNumber: 1,
-                      name: work == first ? '' : '另一目录的集名',
-                    ),
-                  ],
+                  episodeNumber: 1,
+                  mediaType: CloudMediaType.episode,
                 ),
-              ]),
-            ),
-        },
-      ).groups.single;
+            ],
+            recordsByWorkKey: {
+              for (final work in works)
+                work.workKey: CloudWorkTmdbRecord.matched(
+                  sourceId: work.sourceId,
+                  workKey: work.workKey,
+                  workRootId: work.root.id,
+                  workRootPath: work.root.remotePath,
+                  remoteName: work.remoteName,
+                  checkedAt: DateTime.utc(2026),
+                  metadata: _workMetadata.copyWith(seasons: [
+                    TmdbSeasonMetadata(
+                      id: work == first ? 10 : seasonId,
+                      seasonNumber: 1,
+                      name: '第 1 季',
+                      episodeCount: 1,
+                      posterUrl: work == first ? null : '/other.jpg',
+                      posterCachePath: work == first ? null : 'other.jpg',
+                      episodes: [
+                        TmdbEpisodeMetadata(
+                          id: work == first ? 100 : episodeId,
+                          episodeNumber: 1,
+                          name: work == first ? '' : '另一目录的集名',
+                        ),
+                      ],
+                    ),
+                  ]),
+                ),
+            },
+          )
+          .groups
+          .single;
     }
 
     final differentSeason = group(11, 100).seasonMetadata!;
@@ -1192,11 +1245,13 @@ void main() {
     );
 
     expect(collection.groups, hasLength(2));
-    final group = collection.groups.singleWhere((g) => g.workKey == matchedWork.workKey);
+    final group =
+        collection.groups.singleWhere((g) => g.workKey == matchedWork.workKey);
     expect(group.stableKey, 'quark|tmdb|tv|42|season:2');
     expect(group.videos.single.id, matchedItem.remoteId);
     expect(group.seasonMetadata?.posterUrl, '/season-2.jpg');
-    final orphan = collection.groups.singleWhere((g) => g.workKey == orphanItem.workKey);
+    final orphan =
+        collection.groups.singleWhere((g) => g.workKey == orphanItem.workKey);
     expect(orphan.workRecord, isNull);
     expect(orphan.seasonMetadata, isNull);
   });

@@ -70,8 +70,12 @@ Future<void> openLocalManualEpisodeMatch({
       ),
     );
     if (!context.mounted || selected == null) return;
-    await confirmLocalEpisodeMatch(context: context, controller: controller,
-        paths: paths, selected: selected, seriesNameOverride:
+    await confirmLocalEpisodeMatch(
+        context: context,
+        controller: controller,
+        paths: paths,
+        selected: selected,
+        seriesNameOverride:
             reassignSeriesName ? selected.title : seriesNameOverride);
   } on Object catch (error) {
     if (!context.mounted) return;
@@ -114,12 +118,13 @@ Future<void> confirmLocalEpisodeMatch({
       ),
     );
     if (context.mounted && saved != null) {
-      showEpisodeMatchResult(context, matchController, undoAutomatic: saved?.undoAutomatic);
+      showEpisodeMatchResult(context, matchController,
+          undoAutomatic: saved?.undoAutomatic);
     }
     matchController.dispose();
   } on Object catch (error) {
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(tmdbErrorMessage(error, fallback: '剧集匹配失败，请重试'))));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(tmdbErrorMessage(error, fallback: '剧集匹配失败，请重试'))));
   }
 }

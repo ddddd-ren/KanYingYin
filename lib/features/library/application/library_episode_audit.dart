@@ -104,7 +104,9 @@ class LibraryEpisodeAudit {
         for (final version in versionGroups) {
           final seen = <int>{};
           for (final episode in version.episodes.where(
-            (item) => item.displaySeasonNumber == number && item.displayEpisodeNumber != null,
+            (item) =>
+                item.displaySeasonNumber == number &&
+                item.displayEpisodeNumber != null,
           )) {
             final current = episode.displayEpisodeNumber!;
             if (!seen.add(current)) duplicates.add(current);
@@ -114,7 +116,8 @@ class LibraryEpisodeAudit {
       // 缺集只检查当前展示组，播出日期仍从对应的标准单集读取。
       final section = episodes.first.episodeSection;
       final expectedMetadata = expectedSeasons[number];
-      final int? expected = section?.items.length ?? expectedMetadata?.episodeCount;
+      final int? expected =
+          section?.items.length ?? expectedMetadata?.episodeCount;
       final missing = <int>[];
       final unaired = <int>[];
       final uncertain = <int>[];

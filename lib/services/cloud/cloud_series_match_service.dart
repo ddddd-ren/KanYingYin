@@ -128,7 +128,8 @@ class CloudSeriesMatchService {
       sourceId: anchorIdentity.sourceId,
       parentPath: anchorIdentity.parentPath,
       normalizedSeriesName: anchorIdentity.normalizedSeriesName,
-      numberingPattern: CloudSeriesIdentityResolver.numberingPattern(anchor.remote.path),
+      numberingPattern:
+          CloudSeriesIdentityResolver.numberingPattern(anchor.remote.path),
       metadata: metadata,
       posterCachePath: anchorRecord.posterCachePath,
       updatedAt: _now(),
@@ -165,14 +166,18 @@ class CloudSeriesMatchService {
       );
     }
     final conflicts = await _recordRepository.patchRecords(
-      {for (final entry in propagationEntries) entry.record.stableKey: entry.record},
+      {
+        for (final entry in propagationEntries)
+          entry.record.stableKey: entry.record
+      },
       originals: {
         for (final entry in propagationEntries)
           entry.record.stableKey: originals[entry.record.stableKey],
       },
       skipConflicts: true,
     );
-    propagationEntries.removeWhere((entry) => conflicts.contains(entry.record.stableKey));
+    propagationEntries
+        .removeWhere((entry) => conflicts.contains(entry.record.stableKey));
     final records = [for (final entry in propagationEntries) entry.record];
     final keys = records.map((record) => record.stableKey).toSet();
     final pendingTargets = <CloudResourceTmdbTarget>[];
@@ -180,11 +185,13 @@ class CloudSeriesMatchService {
       try {
         await _indexRepository.updateMatchingBatch(
           anchor.sourceId,
-          (item) => item.workKey == anchorItem?.workKey &&
+          (item) =>
+              item.workKey == anchorItem?.workKey &&
               ((_key(item) == anchor.stableKey &&
-                  (item.tmdbId == null || item.tmdbId == metadata.id)) ||
+                      (item.tmdbId == null || item.tmdbId == metadata.id)) ||
                   (keys.contains(_key(item)) && !item.hasSavedMatch)),
-          (items) => CloudEpisodeBinding.sync(items, metadata, anchorRecord.posterCachePath,
+          (items) => CloudEpisodeBinding.sync(
+              items, metadata, anchorRecord.posterCachePath,
               preserveExisting: true),
         );
       } on Object {
@@ -208,7 +215,8 @@ class CloudSeriesMatchService {
     final identity = identityFor(target);
     if (identity == null) return null;
     final rule = await _ruleRepository.get(identity.stableKey);
-    if (rule == null || rule.metadata.mediaType != TmdbMediaType.tv ||
+    if (rule == null ||
+        rule.metadata.mediaType != TmdbMediaType.tv ||
         !rule.accepts(target.remote.path)) {
       return null;
     }
@@ -216,12 +224,13 @@ class CloudSeriesMatchService {
     if (_mustPreserve(original, target)) return null;
     final indexed = await _indexRepository.getBySource(target.sourceId);
     try {
-      CloudEpisodeBinding.checkTargetCatalog(indexed, rule.metadata, target.remote);
+      CloudEpisodeBinding.checkTargetCatalog(
+          indexed, rule.metadata, target.remote);
     } on CloudEpisodeCatalogConflict {
       return null;
     }
-    if (indexed.any((item) => _key(item) == target.stableKey &&
-        item.hasSavedMatch)) {
+    if (indexed
+        .any((item) => _key(item) == target.stableKey && item.hasSavedMatch)) {
       return null;
     }
     final record = _matchedRecord(
@@ -230,7 +239,8 @@ class CloudSeriesMatchService {
       posterCachePath: rule.posterCachePath,
     );
     final conflicts = await _recordRepository.patchRecords(
-      {record.stableKey: record}, originals: {record.stableKey: original},
+      {record.stableKey: record},
+      originals: {record.stableKey: original},
       skipConflicts: true,
     );
     if (conflicts.isNotEmpty) return null;
@@ -251,15 +261,18 @@ class CloudSeriesMatchService {
     required CloudResourceTmdbRecord record,
     TmdbMetadata? fullMetadata,
   }) async {
-    final metadata = fullMetadata ?? _metadataFromRecord(record, language: 'zh-CN');
+    final metadata =
+        fullMetadata ?? _metadataFromRecord(record, language: 'zh-CN');
     if (metadata == null) return false;
     try {
       await _indexRepository.updateMatchingBatch(
         target.sourceId,
-        (item) => _key(item) == target.stableKey &&
+        (item) =>
+            _key(item) == target.stableKey &&
             (item.tmdbId == null || item.tmdbId == metadata.id) &&
             !item.manualEpisodeOverride,
-        (items) => CloudEpisodeBinding.sync(items, metadata, record.posterCachePath,
+        (items) => CloudEpisodeBinding.sync(
+            items, metadata, record.posterCachePath,
             preserveExisting: true),
       );
       return true;
@@ -278,7 +291,9 @@ class CloudSeriesMatchService {
   }
 
   static String _key(CloudMediaIndexItem item) => cloudResourceTmdbKey(
-      sourceId: item.sourceId, remoteId: item.remoteId, remotePath: item.remotePath);
+      sourceId: item.sourceId,
+      remoteId: item.remoteId,
+      remotePath: item.remotePath);
 
   List<CloudResourceTmdbTarget> _targetsFromIndex({
     required List<CloudMediaIndexItem> items,

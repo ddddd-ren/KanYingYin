@@ -405,8 +405,8 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
 
     _streamDemandTimer?.cancel();
     final lease = initParams.lease;
-    final adaptive = lease is PlaybackDemandSink &&
-        lease?.currentStatus.diagnostics != null;
+    final adaptive =
+        lease is PlaybackDemandSink && lease?.currentStatus.diagnostics != null;
     if (_capabilities.isWindows || adaptive) {
       final monitor = PlaybackDiagnosticsMonitor();
       var polling = false;
@@ -419,7 +419,8 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
         }
       }
 
-      _streamDemandTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
+      _streamDemandTimer =
+          Timer.periodic(const Duration(seconds: 1), (_) async {
         if (!isCurrent() || polling) return;
         polling = true;
         try {
@@ -429,7 +430,8 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
           final paused = await read('paused-for-cache');
           final seeking = await read('seeking') == 'yes' ||
               (_recentSeek.isRunning && _recentSeek.elapsed.inSeconds < 2);
-          final video = adaptive ? double.tryParse(await read('video-bitrate')) : null;
+          final video =
+              adaptive ? double.tryParse(await read('video-bitrate')) : null;
           if (!isCurrent()) return;
           final state = player.state;
           final buffering = paused == 'yes' ||
@@ -438,12 +440,13 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
           final sample = monitor.sample(
             decoderDrops: decoder,
             presentationDrops: presented,
-            bufferSeconds: cache ??
-                (state.buffer - state.position).inMilliseconds / 1000,
+            bufferSeconds:
+                cache ?? (state.buffer - state.position).inMilliseconds / 1000,
             buffering: buffering,
             playing: state.playing && !state.completed,
             seeking: seeking,
-            supplyLimited: lease?.currentStatus.diagnostics?.supplyLimited ?? false,
+            supplyLimited:
+                lease?.currentStatus.diagnostics?.supplyLimited ?? false,
           );
           runInAction(() => playbackDiagnostics.value = sample);
           if (adaptive) {
@@ -460,8 +463,10 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
             ));
           }
           if (previous?.status != sample.status ||
-              (sample.playing && !seeking && (decoder != previous?.decoderDrops ||
-                  presented != previous?.presentationDrops))) {
+              (sample.playing &&
+                  !seeking &&
+                  (decoder != previous?.decoderDrops ||
+                      presented != previous?.presentationDrops))) {
             AppLogger().i('PlaybackDiagnostics status=${sample.status} '
                 'cacheSec=${sample.bufferSeconds.toStringAsFixed(2)} '
                 'deltaSec=${sample.bufferDelta?.toStringAsFixed(2) ?? "unknown"} '
@@ -2023,9 +2028,11 @@ mixin _PlayerPlaybackApplicationCoordinator on _PlayerController {
     _recentSeek
       ..reset()
       ..start();
-    final afterTrack = trackRefresh && _recentTrackChange.isRunning &&
+    final afterTrack = trackRefresh &&
+        _recentTrackChange.isRunning &&
         _recentTrackChange.elapsed.inSeconds < 3;
-    AppLogger().i('PlaybackDiagnostics event=${trackRefresh ? "refresh_seek" : "seek"} '
+    AppLogger().i(
+        'PlaybackDiagnostics event=${trackRefresh ? "refresh_seek" : "seek"} '
         'afterTrackChange=$afterTrack '
         'cacheSec=${playbackDiagnostics.value?.bufferSeconds.toStringAsFixed(2) ?? "unknown"}');
   }

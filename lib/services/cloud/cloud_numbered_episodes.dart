@@ -37,7 +37,9 @@ class CloudNumberedEpisodes {
 
   CloudMediaIndexItem map(CloudMediaIndexItem item) {
     final number = item.absoluteEpisodeNumber;
-    if (number == null || item.manualEpisodeOverride || item.episodeLinkExcluded) {
+    if (number == null ||
+        item.manualEpisodeOverride ||
+        item.episodeLinkExcluded) {
       return item;
     }
     final mapped = position(number);
@@ -104,7 +106,8 @@ class CloudNumberedEpisodes {
             continue;
           }
         } else if (item.mediaType == CloudMediaType.episode &&
-            NumberedEpisodeName.parse(item.remoteName)?.number != item.episodeNumber) {
+            NumberedEpisodeName.parse(item.remoteName)?.number !=
+                item.episodeNumber) {
           continue;
         }
         result[item.remotePath] = CloudMediaIndexItem(

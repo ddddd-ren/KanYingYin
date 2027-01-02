@@ -3148,7 +3148,8 @@ class _RuleApplyingAutoOrganizeTmdbCoordinator
   final protectedRecords = <CloudResourceTmdbRecord>[];
 
   @override
-  Future<List<CloudResourceTmdbRecord>> storedForSource(String sourceId) async =>
+  Future<List<CloudResourceTmdbRecord>> storedForSource(
+          String sourceId) async =>
       protectedRecords;
 
   @override

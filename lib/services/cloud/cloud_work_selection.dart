@@ -87,6 +87,7 @@ class CloudWorkSelection {
         final id = (entry.id, entry.remotePath);
         if (detached[id]?.workKey == work.workKey) detached.remove(id);
       }
+
       work.standaloneVideos.forEach(check);
       for (final season in work.seasons) {
         for (final episode in season.episodes) {
@@ -95,12 +96,15 @@ class CloudWorkSelection {
       }
     }
     if (detached.isEmpty) return tree;
-    final pending = detached.values.map((file) => file.workKey).nonNulls.toSet();
+    final pending =
+        detached.values.map((file) => file.workKey).nonNulls.toSet();
     final byWork = <String, List<CloudMediaIndexItem>>{};
     for (final file in items) {
       final key = file.workKey;
       if (file.sourceId == tree.sourceId &&
-          key != null && key.isNotEmpty && pending.contains(key) &&
+          key != null &&
+          key.isNotEmpty &&
+          pending.contains(key) &&
           LocalVideoFileTypes.isRecognizedVideoSize(file.size,
               minSizeBytes: threshold)) {
         (byWork[key] ??= []).add(file);
@@ -169,7 +173,8 @@ class CloudWorkSelection {
   }
 
   static CloudWorkIdentity _work(List<CloudMediaIndexItem> files, String key,
-      String title, TmdbMediaType type, {CloudWorkIdentity? original}) {
+      String title, TmdbMediaType type,
+      {CloudWorkIdentity? original}) {
     final seasons = <int?, List<CloudEpisodeIdentity>>{};
     final videos = <CloudFileEntry>[];
     for (final file in files) {

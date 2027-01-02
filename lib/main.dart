@@ -138,7 +138,8 @@ Future<void> _startApplication() async {
     await bootstrap.prepareStorageFailureWindow();
     runApp(MaterialApp(
         title: '初始化失败',
-        localizationsDelegates: GlobalMaterialLocalizations.delegates, // ignore: deprecated_member_use
+        // ignore: deprecated_member_use
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
         supportedLocales: const [
           Locale.fromSubtags(
               languageCode: 'zh', scriptCode: 'Hans', countryCode: "CN")

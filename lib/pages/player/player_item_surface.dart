@@ -83,35 +83,35 @@ class _PlayerItemSurfaceState extends State<PlayerItemSurface> {
       );
 
       final surface = Stack(
-            children: <Widget>[
-              Video(
+        children: <Widget>[
+          Video(
+            controller: videoController,
+            controls: null,
+            pauseUponEnteringBackgroundMode: false,
+            fit: playerController.aspectRatioType == 1
+                ? BoxFit.contain
+                : playerController.aspectRatioType == 2
+                    ? BoxFit.cover
+                    : BoxFit.fill,
+            subtitleViewConfiguration: const SubtitleViewConfiguration(
+              visible: false,
+            ),
+          ),
+          if (showSubtitle)
+            Positioned.fill(
+              child: _PrimarySubtitleView(
                 controller: videoController,
-                controls: null,
-                pauseUponEnteringBackgroundMode: false,
-                fit: playerController.aspectRatioType == 1
-                    ? BoxFit.contain
-                    : playerController.aspectRatioType == 2
-                        ? BoxFit.cover
-                        : BoxFit.fill,
-                subtitleViewConfiguration: const SubtitleViewConfiguration(
-                  visible: false,
+                textStyle: subtitleTextStyle,
+                padding: EdgeInsets.fromLTRB(
+                  24.0,
+                  0,
+                  24.0,
+                  subtitlePaddingBottom,
                 ),
               ),
-              if (showSubtitle)
-                Positioned.fill(
-                  child: _PrimarySubtitleView(
-                    controller: videoController,
-                    textStyle: subtitleTextStyle,
-                    padding: EdgeInsets.fromLTRB(
-                      24.0,
-                      0,
-                      24.0,
-                      subtitlePaddingBottom,
-                    ),
-                  ),
-                ),
-            ],
-          );
+            ),
+        ],
+      );
 
       return LayoutBuilder(
         builder: (context, constraints) {

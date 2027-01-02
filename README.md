@@ -10,13 +10,13 @@
 
 ## 下载正式版
 
-当前正式版为 Windows 1.0.19 和 Android 1.0.15。你可以在 [看影音 v1.0.19 Release](https://github.com/ddddd-ren/KanYingYin/releases/tag/v1.0.19) 查看更新说明和文件校验信息。
+当前正式版为 Windows 1.0.21 和 Android 1.0.17。你可以在 [看影音 v1.0.21 Release](https://github.com/ddddd-ren/KanYingYin/releases/tag/v1.0.21) 查看更新说明和文件校验信息。
 
 | 平台 | 当前版本 | 下载文件 | 用途 |
 | --- | --- | --- | --- |
-| Windows 10/11 x64 | 1.0.19 | [KanYingYin-1.0.19.exe](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.19/KanYingYin-1.0.19.exe) | 普通用户安装程序 |
-| Android 7.0+ | 1.0.15 (10015) | [KanYingYin-1.0.15.apk](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.19/KanYingYin-1.0.15.apk) | Android 手机安装包 |
-| Android 应用商店 | 1.0.15 (10015) | [KanYingYin-1.0.15.aab](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.19/KanYingYin-1.0.15.aab) | 应用分发包，不用于直接安装 |
+| Windows 10/11 x64 | 1.0.21 | [KanYingYin-1.0.21.exe](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.21/KanYingYin-1.0.21.exe) | 普通用户安装程序 |
+| Android 7.0+ | 1.0.17 (10017) | [KanYingYin-1.0.17.apk](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.21/KanYingYin-1.0.17.apk) | Android 手机安装包 |
+| Android 应用商店 | 1.0.17 (10017) | [KanYingYin-1.0.17.aab](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.21/KanYingYin-1.0.17.aab) | 应用分发包，不用于直接安装 |
 
 手机上请直接下载 APK。公开安装包未内置迅雷登录参数，迅雷网盘登录可能不可用。
 
@@ -28,8 +28,9 @@
 
 ### 本地与个人网盘媒体库
 
-- 扫描本地文件夹，将电影、电视剧、季度、集数和特别篇整理成海报墙与选集
-- 接入 OpenList、夸克、百度和迅雷个人网盘，汇总多个媒体目录
+- 扫描本地文件夹，将电影、动漫、电视剧和综艺整理成海报墙与选集
+- 接入 OpenList、115、夸克、百度和迅雷个人网盘。115 官方扫码授权需要已获批的开放平台 AppID，Windows 也可直接选择 OpenList 已挂载的 115 目录
+- Windows 支持跨网盘搜索、筛选和排序，同一作品可合并展示并记住偏好的播放版本
 - 根据文件名和目录结构识别作品，支持重新识别和手动修正季集信息
 - 在后台刷新网盘索引，刷新期间仍可浏览已有海报和播放视频
 - 使用本地封面、自定义封面或视频缩略图，并按媒体来源筛选
@@ -47,7 +48,7 @@
 ### TMDB 中文元数据
 
 - 获取中文标题、原始标题、简介、评分、海报、背景图和季集名称
-- 自动匹配电影、电视剧和剧场版，也可修改搜索词并手动选择候选
+- 自动匹配作品，也可输入 TMDB ID 直接匹配，或切换标准季度与剧集分组来核对集数
 - 本地和个人网盘共用匹配规则，减少发布标签和音视频规格对识别结果的干扰
 - 支持单独重新识别剧集、修正季度与集数，并保留已确认的元数据
 - 动画电影同时显示在动漫和电影入口，动画电视剧同时显示在动漫和电视剧入口
@@ -66,7 +67,7 @@
 ### 字幕与音轨
 
 - 查看并切换内嵌音轨、内嵌字幕和外挂字幕
-- 自动关联同目录或网盘中的 ASS、SSA、SRT 和 VTT 字幕
+- 支持 SUP 蓝光外挂字幕及 ASS、SSA、SRT 和 VTT 字幕，可选择网盘字幕文件或关联字幕文件夹，按集数自动匹配
 - Android 支持通过图形处理器合成 PGS 图形字幕
 - 调整字幕字体、字号、颜色、描边、位置和时间偏移
 - 显示网盘外挂字幕的原始文件名，并修复部分重复 UTF-8 BOM 的 ASS 字幕
@@ -95,8 +96,8 @@
 | --- | --- |
 | 支持平台 | Windows 10/11 x64；Android 7.0+（API 24+） |
 | 安装格式 | EXE / APK |
-| 当前版本 | 1.0.19 |
-| Android 版本 | 1.0.15 (10015) |
+| 当前版本 | 1.0.21 |
+| Android 版本 | 1.0.17 (10017) |
 | Dart 包名 | `kanyingyin` |
 | Windows 包标识 | `com.kanyingyin.player` |
 | Android 应用标识 | `com.kanyingyin.player` |
@@ -108,13 +109,13 @@ Windows 安装目录、应用数据目录和缓存目录均可由你选择，不
 
 ### Windows
 
-1. 下载 [KanYingYin-1.0.19.exe](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.19/KanYingYin-1.0.19.exe)
+1. 下载 [KanYingYin-1.0.21.exe](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.21/KanYingYin-1.0.21.exe)
 2. 运行安装程序，在安装向导中选择安装目录
 3. 首次启动时，如桌面或开始菜单没有快捷方式，按弹窗提示决定是否创建
 
 ### Android 手机
 
-1. 下载 [KanYingYin-1.0.15.apk](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.19/KanYingYin-1.0.15.apk)
+1. 下载 [KanYingYin-1.0.17.apk](https://github.com/ddddd-ren/KanYingYin/releases/download/v1.0.21/KanYingYin-1.0.17.apk)
 2. 允许当前文件管理器安装未知来源应用
 3. 按 Android 系统提示完成安装
 

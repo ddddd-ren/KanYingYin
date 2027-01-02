@@ -56,7 +56,8 @@ void main() {
     expect(data.posterCachePath, r'C:\cache\poster.jpg');
     expect(data.badges.single.label, '需要确认');
     expect(data.unifiedBadges.map((badge) => badge.label), contains('需要确认'));
-    expect(data.unifiedBadges.map((badge) => badge.label), isNot(contains('已刮削')));
+    expect(
+        data.unifiedBadges.map((badge) => badge.label), isNot(contains('已刮削')));
   });
 
   test('季度卡优先使用季度海报和季度名称', () {

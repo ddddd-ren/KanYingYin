@@ -40,7 +40,8 @@ mixin _CloudScanMixin on _CloudResourcesControllerBase {
           sourceId: source.id,
           items: scopedItems,
           ruleRepository: _episodeMatchService.ruleRepository,
-          workRepository: _workTmdbRepository ?? _workTmdbCoordinator?.repository,
+          workRepository:
+              _workTmdbRepository ?? _workTmdbCoordinator?.repository,
         );
         if (!current()) return null;
         final repairs = repair.repairs(scopedItems, works: tree.works);
@@ -48,7 +49,8 @@ mixin _CloudScanMixin on _CloudResourcesControllerBase {
           var useRepairs = true;
           try {
             useRepairs = await repair.save(
-                _mediaIndexRepository, scopedItems, repairs, isCurrent: current);
+                _mediaIndexRepository, scopedItems, repairs,
+                isCurrent: current);
           } on Object {
             // 写入失败时本次仍显示正确分组，下次加载重新核对并尝试保存。
             AppLogger().w('网盘剧集索引未能保存，将在下次加载时重试');

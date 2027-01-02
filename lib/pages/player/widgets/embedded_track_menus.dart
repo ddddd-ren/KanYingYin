@@ -39,22 +39,22 @@ class EmbeddedTrackMenus extends StatelessWidget {
         consumeOutsideTap: true,
         onOpen: onMenuOpen,
         onClose: onMenuClose,
-      builder: (_, controller, __) => _keyboardDismissibleTrigger(
-        controller: controller,
-        child: TextButton(
-          style: PlayerControlStyle.trigger(controller.isOpen),
-          onPressed: () =>
-              controller.isOpen ? controller.close() : controller.open(),
-          child: Text(
-            '字幕',
-            style: PlayerControlStyle.label.copyWith(
-              color: !controller.isOpen &&
-                      (playerController
-                              .selectedEmbeddedSubtitleTrackId.isNotEmpty ||
-                          playerController.currentSubtitlePath.isNotEmpty)
-                  ? PlayerControlStyle.progress(context)
-                  : Colors.white,
-            ),
+        builder: (_, controller, __) => _keyboardDismissibleTrigger(
+          controller: controller,
+          child: TextButton(
+            style: PlayerControlStyle.trigger(controller.isOpen),
+            onPressed: () =>
+                controller.isOpen ? controller.close() : controller.open(),
+            child: Text(
+              '字幕',
+              style: PlayerControlStyle.label.copyWith(
+                color: !controller.isOpen &&
+                        (playerController
+                                .selectedEmbeddedSubtitleTrackId.isNotEmpty ||
+                            playerController.currentSubtitlePath.isNotEmpty)
+                    ? PlayerControlStyle.progress(context)
+                    : Colors.white,
+              ),
             ),
           ),
         ),
@@ -140,14 +140,14 @@ class EmbeddedTrackMenus extends StatelessWidget {
         onClose: onMenuClose,
         builder: (_, controller, __) => Tooltip(
           message: '选择影片配音语言和音轨',
-        child: _keyboardDismissibleTrigger(
-          controller: controller,
-          child: TextButton(
-            style: PlayerControlStyle.trigger(controller.isOpen),
-            onPressed: () =>
-                controller.isOpen ? controller.close() : controller.open(),
-            child: const Text('配音/音轨', style: PlayerControlStyle.label),
-          ),
+          child: _keyboardDismissibleTrigger(
+            controller: controller,
+            child: TextButton(
+              style: PlayerControlStyle.trigger(controller.isOpen),
+              onPressed: () =>
+                  controller.isOpen ? controller.close() : controller.open(),
+              child: const Text('配音/音轨', style: PlayerControlStyle.label),
+            ),
           ),
         ),
         menuChildren: playerController.availableAudioTracks.isEmpty

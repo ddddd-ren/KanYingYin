@@ -2,11 +2,11 @@
 
 ## 构建与包体
 
-- [ ] Flutter SDK 为 `D:\flutter` 3.41.9。
+- [ ] Flutter SDK 为 `D:\flutter` 3.50.4。
 - [ ] `flutter test --no-pub` 全部通过。
 - [ ] `flutter analyze --no-pub` 无错误。
 - [ ] Release APK 与 AAB 使用正式发布密钥签名。
-- [ ] APK 的包名、`versionName`、`versionCode` 与 `pubspec.yaml` 一致。
+- [ ] APK 的包名、`versionName`、`versionCode` 与本次 Android 手机正式版配置一致。
 - [ ] APK 通过 `apksigner verify`。
 - [ ] AAB 通过 `jarsigner -verify -strict`。
 - [ ] Android Manifest 不含 `MANAGE_EXTERNAL_STORAGE` 或

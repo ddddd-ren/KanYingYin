@@ -25,8 +25,11 @@ final class CloudSubtitleIndex {
         root = path;
       }
     }
-    return SubtitleSearchScope(dir, paths: p.posix, allows: (path) =>
-        root != null && (path == root || root == '/' || path.startsWith('$root/')));
+    return SubtitleSearchScope(dir,
+        paths: p.posix,
+        allows: (path) =>
+            root != null &&
+            (path == root || root == '/' || path.startsWith('$root/')));
   }
 
   void add(CloudFileEntry file) {
@@ -57,7 +60,8 @@ final class CloudSubtitleIndex {
     final subs = <String, CloudFileEntry>{};
     late final keys = {
       for (final file in videos) ...[
-        SubtitleSearchScope.nameKey(p.posix.basenameWithoutExtension(file.name)),
+        SubtitleSearchScope.nameKey(
+            p.posix.basenameWithoutExtension(file.name)),
         ...scope.workKeys(file.name),
       ],
     };
@@ -74,7 +78,8 @@ final class CloudSubtitleIndex {
       }
     }
     if (subs.isEmpty) return null;
-    return CloudSubtitleMatcher(videos, subs.values, parser: parser, scope: scope);
+    return CloudSubtitleMatcher(videos, subs.values,
+        parser: parser, scope: scope);
   }
 }
 
@@ -116,7 +121,8 @@ class CloudSubtitleMatcher {
   late final bool _singleSeries;
   final _pairedWords = <String, Set<int>>{};
 
-  static bool isFolder(String name) => SubtitleSearchScope.isSubtitleFolder(name);
+  static bool isFolder(String name) =>
+      SubtitleSearchScope.isSubtitleFolder(name);
 
   static int preference(String name) {
     final lower = name.toLowerCase();
@@ -139,7 +145,8 @@ class CloudSubtitleMatcher {
       final named = exact || sub.subtitleKey == video.nameKey;
       final work = !named &&
           (scope?.workKeys(video.file.name).contains(sub.subtitleKey) ?? false);
-      final nearby = linkedFolder || sub.directory == video.directory ||
+      final nearby = linkedFolder ||
+          sub.directory == video.directory ||
           (isFolder(p.posix.basename(sub.directory)) &&
               p.posix.dirname(sub.directory) == video.directory);
       if (!named && !work) {
@@ -183,8 +190,10 @@ class CloudSubtitleMatcher {
       }
       results.add((
         ref: CloudRemoteRef(id: sub.file.id, path: sub.file.remotePath),
-        score: (named ? 100 : 0) + (nearby ? 40 : 0) +
-            preference(sub.file.name) * 2 + (exact ? 1 : 0),
+        score: (named ? 100 : 0) +
+            (nearby ? 40 : 0) +
+            preference(sub.file.name) * 2 +
+            (exact ? 1 : 0),
       ));
     }
     results.sort((a, b) => a.score == b.score

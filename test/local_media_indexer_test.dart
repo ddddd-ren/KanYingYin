@@ -69,7 +69,8 @@ void main() {
     addTearDown(() => root.delete(recursive: true));
     final work = p.join(root.path, '太阳之歌');
     final stream = p.join(work, 'Disc 1', 'BDMV', 'STREAM');
-    final video = await File(p.join(stream, '00001.m2ts')).create(recursive: true);
+    final video =
+        await File(p.join(stream, '00001.m2ts')).create(recursive: true);
     await video.writeAsString('video');
     final repository = _MemoryMediaIndexRepository();
     final indexer = _testIndexer(
@@ -84,7 +85,8 @@ void main() {
       repository: _MemoryMediaIndexRepository(),
       mediaProbe: const _FakeMediaProbe({}),
     );
-    expect((await scoped.indexSource(stream)).items.single.subtitlePath, isNull);
+    expect(
+        (await scoped.indexSource(stream)).items.single.subtitlePath, isNull);
     await File(path).rename('$path.bak');
     expect((await indexer.indexSource(work)).items.single.subtitlePath, isNull);
   });

@@ -106,15 +106,25 @@ String cloudPlaybackErrorMessage(Object error) => switch (error) {
       CloudPlaybackCancelled() ||
       CloudDriveException(type: CloudDriveErrorType.cancelled) =>
         '已取消播放',
-      CloudDriveException(addressIssue: CloudPlaybackAddressIssue.missingLink) =>
+      CloudDriveException(
+        addressIssue: CloudPlaybackAddressIssue.missingLink
+      ) =>
         'OpenList 未返回播放直链，请检查挂载目录的下载或代理设置',
-      CloudDriveException(addressIssue: CloudPlaybackAddressIssue.malformedLink) =>
+      CloudDriveException(
+        addressIssue: CloudPlaybackAddressIssue.malformedLink
+      ) =>
         'OpenList 返回的直链格式无效，请检查服务地址和挂载设置',
-      CloudDriveException(addressIssue: CloudPlaybackAddressIssue.unsupportedProtocol) =>
+      CloudDriveException(
+        addressIssue: CloudPlaybackAddressIssue.unsupportedProtocol
+      ) =>
         'OpenList 直链协议不支持，请使用 HTTP 或 HTTPS 播放地址',
-      CloudDriveException(addressIssue: CloudPlaybackAddressIssue.unsupported115Source) =>
+      CloudDriveException(
+        addressIssue: CloudPlaybackAddressIssue.unsupported115Source
+      ) =>
         '当前 OpenList 服务地址不支持 115 取链，请检查来源设置',
-      CloudDriveException(addressIssue: CloudPlaybackAddressIssue.unsupported115Download) =>
+      CloudDriveException(
+        addressIssue: CloudPlaybackAddressIssue.unsupported115Download
+      ) =>
         'OpenList 返回的 115 下载地址不受支持，请检查 115 挂载或同源代理设置',
       CloudDriveException(
         type: CloudDriveErrorType.authentication ||
@@ -425,8 +435,7 @@ class CloudPlaybackResolver {
                         type: clientFactory,
                     },
             ),
-        _subtitleCache =
-            subtitleCache ?? CloudSubtitleCache(),
+        _subtitleCache = subtitleCache ?? CloudSubtitleCache(),
         _relayStarter = relayStarter ?? CloudRangeRelayService().start;
 
   final CloudSourceRepository _sourceRepository;
@@ -531,8 +540,10 @@ class CloudPlaybackResolver {
           reader = _providerRegistry.createRangeReader(
             source: source,
             resource: resource,
-            refreshResource: () => CloudBackgroundWork.shared.prioritizePlayback(
-              () => _refreshRangeResource(source, target, resource, requestToken),
+            refreshResource: () =>
+                CloudBackgroundWork.shared.prioritizePlayback(
+              () =>
+                  _refreshRangeResource(source, target, resource, requestToken),
             ),
             credentialStore: _credentialStore,
           );
@@ -646,5 +657,4 @@ class CloudPlaybackResolver {
         id: target.remoteId.isEmpty ? target.remotePath : target.remoteId,
         path: target.remotePath,
       );
-
 }
